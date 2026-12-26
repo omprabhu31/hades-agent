@@ -605,6 +605,13 @@ _SWING_ROOTS = 0.25  # a swing on their line needs this long before he can walk 
 _NUMBSKULL_CUE = "EnemyWretchSwarmerAttackCharge"
 _NUMBSKULLS = {"Swarmer", "SwarmerElite"}
 
+# A plain Bloodless (BloodlessMelee, handoff 241) lunges too: it does not turn in
+# the pose (1,860 pairs of rows), fires 0.52 s after it starts and gets 216 units
+# in the 0.15 s that the blow lasts (p90 of 192). The box is 60 to 90 to each side
+# and 200 ahead: 18 of 56 lunges hit him within 90 of the line, 1 of 111 farther off.
+_BLOODLESS_CUE = "EnemySkellyAttackCharge"
+_BLOODLESS = {"BloodlessNaked", "BloodlessNakedElite"}
+
 
 @dataclass(frozen=True)
 class _Lunge:
@@ -620,7 +627,8 @@ class _Lunge:
 
 _LOUT_LUNGE = _Lunge(_LOUT_CUE, _LOUT_CHARGE, _LOUT_SOONEST, _LOUT_RELEASE, _LOUT_AGAIN, _LOUT_HALF_WIDTH, _LOUT_ALONG)
 _LUNGES = {**dict.fromkeys(_LOUTS, _LOUT_LUNGE),
-           **dict.fromkeys(_NUMBSKULLS, _Lunge(_NUMBSKULL_CUE, 0.50, 0.3, 0.33, 0.6, 45.0, (-40.0, 580.0)))}
+           **dict.fromkeys(_NUMBSKULLS, _Lunge(_NUMBSKULL_CUE, 0.50, 0.3, 0.33, 0.6, 45.0, (-40.0, 580.0))),
+           **dict.fromkeys(_BLOODLESS, _Lunge(_BLOODLESS_CUE, 0.52, 0.3, 0.20, 0.7, 90.0, (-20.0, 450.0)))}
 # Sword Shades (handoff 232), from 45 recorded wind-ups and 61 pairs of swings.
 _BLADE_CUE = "ShadeSword_PreAttack"
 _BLADE_FIRST = 0.52  # from the wind-up to the first swing
