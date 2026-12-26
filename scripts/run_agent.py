@@ -408,6 +408,10 @@ def _refocus(backend, env, macro, check_stop=None) -> dict:
 
 
 FOCUS_SETTLE_S = 0.5  # between bringing Hades to the front and sending keys
+# The quiet asked for after a stall that nobody caused. The game goes on at a
+# tenth of its speed meanwhile, and the hero may be standing in lava: the usual
+# 20 s cost him 31 health in live114 (handoff 254).
+STALL_QUIET_S = 1.0
 
 
 class PauseStopped(InputStopped):
@@ -475,6 +479,7 @@ class InterruptionPause:
         self.log("interrupted", reason=str(reason), **context)
         next_game_check = started
         stalled = isinstance(reason, ObservationStalled)
+        disturbed = not stalled  # someone else has used, or covered, the game
 
         def remaining():
             nonlocal next_game_check
@@ -498,9 +503,19 @@ class InterruptionPause:
             return (message is not None and message.frame != reason.frame
                     and time.time() - message.t < max(2.0, self.observation_timeout))
 
+        def quiet_s():
+            """How long the Mac must be left alone before the game goes on."""
+            nonlocal disturbed
+            if not disturbed:
+                try:
+                    self.controller.ensure_safe()
+                except InputOverride:
+                    disturbed = True
+            return self.idle_s if disturbed else min(self.idle_s, STALL_QUIET_S)
+
         def check_activation():
             remaining()
-            if hid_idle_seconds() < self.idle_s:
+            if hid_idle_seconds() < quiet_s():
                 raise HumanActivityResumed
             if not observations_resumed():
                 raise ObservationStalled(reason.frame, None)
@@ -516,7 +531,8 @@ class InterruptionPause:
                 self.log("pause_speed_unacknowledged", **context)
             while True:
                 remaining()
-                if (time.monotonic() - started >= self.idle_s and hid_idle_seconds() >= self.idle_s
+                quiet = quiet_s()
+                if (time.monotonic() - started >= quiet and hid_idle_seconds() >= quiet
                         and observations_resumed()):
                     try:
                         target = self.refocus(check_activation)
