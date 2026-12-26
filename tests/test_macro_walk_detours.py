@@ -104,22 +104,30 @@ def test_door_route_is_the_whole_logged_route():
 
 def test_an_unreachable_blocking_pickup_tries_every_side_then_starts_again():
     # live111: the tries ran out without a press, and he stood there for the 240 s limit.
-    from agent.macro.driver import MAX_BLOCKING_PICKUP_TRIES
+    from agent.macro.driver import MAX_BLOCKING_PICKUP_TRIES, MAX_PICKUP_RESTARTS
     macro = Macro.__new__(Macro)
     item = {"id": 9, "kind": "consumable", "blocking": True, "x": 500, "y": 0}
-    macro.obs = lambda: {"room": {"name": "A_Combat08A"}, "pickups": [item], "hero": {"x": 0, "y": 0}}
+    hero = {"x": 0, "y": 0}
+    macro.obs = lambda: {"room": {"name": "A_Combat08A"}, "pickups": [item], "hero": dict(hero)}
     walks = []
     macro.walk_with_detours = lambda *a, **k: walks.append(a) or False
     for _ in range(MAX_BLOCKING_PICKUP_TRIES):
         assert macro.collect_pickups() == 0
     assert len(walks) == MAX_BLOCKING_PICKUP_TRIES
     assert walks[0] == (500, 0) and len(set(walks)) == len(walks)
-    macro._geometry_failures = {(("A_Combat08A", None), 600.0, 0.0)}
+    assert walks[1] == pytest.approx((400, 0))  # the near side first
+    fountain, side = (("A_Combat08A", None), 900.0, 0.0), (("A_Combat08A", None), 600.0, 0.0)
+    macro._geometry_failures = {fountain, side}
+    hero["x"] = 1000
     assert macro.collect_pickups() == 0 and len(walks) == MAX_BLOCKING_PICKUP_TRIES  # one pass for doors and fountains
-    assert not macro._geometry_failures
+    assert macro._geometry_failures == {fountain}  # only what was given up round the reward
     for _ in range(MAX_BLOCKING_PICKUP_TRIES):
         assert macro.collect_pickups() == 0
-    assert walks[MAX_BLOCKING_PICKUP_TRIES:] == walks[:MAX_BLOCKING_PICKUP_TRIES]
+    again = walks[MAX_BLOCKING_PICKUP_TRIES:]
+    assert again[0] == (500, 0) and again[1] == pytest.approx((600, 0)) and len(set(again)) == MAX_BLOCKING_PICKUP_TRIES  # from where he is now
+    for _ in range(100):
+        assert macro.collect_pickups() == 0
+    assert len(walks) == MAX_BLOCKING_PICKUP_TRIES * (1 + MAX_PICKUP_RESTARTS)
 
 
 def test_planned_walk_has_an_overall_time_limit(monkeypatch):

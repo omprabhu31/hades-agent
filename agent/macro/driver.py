@@ -81,6 +81,7 @@ BLOCKING_PICKUP_USE_DISTANCE = 140
 # from some sides (live107 to live111), so a walk to PICKUP_WALK_RADIUS never
 # arrived and circled for its whole 25 s before the first press.
 BLOCKING_PICKUP_WALK_RADIUS = 100
+MAX_PICKUP_RESTARTS = 3  # rounds of tries on a visit's rewards after the first
 # _press_pickup: longest wait, in game seconds, for a pressed pickup to vanish
 # or open its menu; a god boon's presentation took 1.87 s at 1x in live069.
 PICKUP_CONFIRM_S = 2.6
@@ -1611,6 +1612,10 @@ class Macro:
             if any(math.dist(here, (d["x"], d["y"])) <= reach for d in current.get("doors") or ()
                    if d.get("x") is not None and d.get("y") is not None):
                 return current, False
+            # A character's or fountain's drawn prompt means the press goes to
+            # it, and its dialogue would pass for the reward's (reviews of 223).
+            if any(other.get("usePrompt") for key in ("npcs", "interactables") for other in current.get(key) or ()):
+                return current, False
         if ware and self._past_walk_stop():
             return current, False
         if self.interact() is False:
@@ -1797,14 +1802,20 @@ class Macro:
             # The exits stay shut until a blocking pickup is taken, so there is
             # nothing better than to start again from where he stands now, on
             # the next pass (live111: all tries went by without one press, out
-            # of reach, and he stood there for the 240 s limit).
-            for p in collectable_pickups(obs):
-                if p.get("blocking"):
-                    tries.pop((room, p.get("id")), None)
+            # of reach, and he stood there for the 240 s limit). Not for ever:
+            # a dialogue in between would reset that limit (reviews of 223).
+            spent = [p for p in collectable_pickups(obs) if p.get("blocking")
+                     and tries.get((room, p.get("id")), 0) >= MAX_BLOCKING_PICKUP_TRIES]
+            if spent and self.__dict__.setdefault("_pickup_restarts", 0) < MAX_PICKUP_RESTARTS:
+                self._pickup_restarts += 1
+                for p in spent:
+                    del tries[(room, p.get("id"))]
                     self.__dict__.get("_pickup_rings", {}).pop((room, p.get("id")), None)
                     # A side given up for lack of a route from the old place
                     # may have one from here.
-                    self.__dict__.get("_geometry_failures", set()).clear()
+                    failures = self.__dict__.get("_geometry_failures", set())
+                    failures -= {key for key in failures if key[0] == visit
+                                 and math.dist(key[1:3], (p["x"], p["y"])) <= BLOCKING_PICKUP_RING_RADIUS + 1}
 
         def priority(pickup, here):
             if not is_ware(pickup, obs):
@@ -2483,6 +2494,7 @@ class Macro:
         # watchdog then ended PPO cycle 2 in RoomOpening.
         self._pickup_tries = {}
         self._pickup_rings = {}
+        self._pickup_restarts = 0
         self.__dict__.pop("_shop_deadline", None)
         self._ware_skipped = set()
         self._shop_counter = None

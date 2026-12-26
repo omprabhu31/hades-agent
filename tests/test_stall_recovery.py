@@ -287,6 +287,8 @@ def test_live_training_passes_its_slot_to_stall_recovery(monkeypatch, tmp_path):
     ([("AUSED", .5, .31), ("CONTINUE", .5, .38), ("GIVE UP", .5, .595)], "pause"),  # no P
     ([row for row in CUT_TITLE if row[0] != "DISPLAY"], "pause"),  # nor the whole menu
     ([*CUT_TITLE, ("OK", .38, .52)], "pause"),  # a dialog's button
+    ([*CUT_TITLE, ("CANCEL", .62, .52)], "pause"),
+    ([("GIVE UP", .43, .48), *CUT_TITLE], "pause"),  # two to choose from
     ([(text, x, 1 - y) for text, x, y in CUT_TITLE], "pause"),  # another order
     ([("P", .43, .5), ("AUSED", .5, .31), ("CONTINUE", .5, .38), ("GIVE UP", .5, .595)], "pause"),  # another line
 ])

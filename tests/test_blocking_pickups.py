@@ -157,6 +157,23 @@ def test_press_gives_up_when_the_pickup_never_goes(monkeypatch, pressable):
     assert presses == ["E"]
 
 
+@pytest.mark.parametrize("other", ["npcs", "interactables"])
+@pytest.mark.parametrize("prompt", [True, False])
+def test_no_press_while_another_prompt_is_drawn(monkeypatch, pressable, other, prompt):
+    # The press would talk to the character, and its dialogue pass for the boon's.
+    macro = driver.Macro.__new__(driver.Macro)
+    monkeypatch.setattr(driver, "_wait", lambda _: None)
+    clock = iter(range(0, 1000))
+    monkeypatch.setattr(driver.time, "monotonic", lambda: float(next(clock)))
+    boon = {"id": 2000845, "kind": "loot", "blocking": True, "x": 5410.8, "y": 5189.4}
+    obs = {**pressable, "pickups": [boon], other: [{"id": 5, "x": 5320.0, "y": 5190.0, "usePrompt": prompt}]}
+    frame, presses = iter(range(100, 1000)), []
+    macro._snapshot = lambda: ({**obs, "screens": ["Dialog"] if presses else []}, next(frame), 1, 0)
+    macro.interact = lambda: presses.append("E")
+    _, confirmed = macro._press_pickup(boon, ("A_Combat09", 2))
+    assert (confirmed, presses) == ((False, []) if prompt else (True, ["E"]))
+
+
 def test_alternate_sides_avoid_the_door_first(monkeypatch, key_stall):
     macro = driver.Macro.__new__(driver.Macro)
     goals = []
@@ -661,3 +678,4 @@ def test_a_reward_whose_body_stops_him_short_is_pressed_at_once(monkeypatch, pre
     macro.interact = lambda: pressed.append(driver.time.monotonic() - began)
     assert macro.collect_pickups() == 1
     assert len(pressed) == 1 and pressed[0] < 3
+    assert 75 <= math.dist(movement["pos"], (boon["x"], boon["y"])) <= driver.BLOCKING_PICKUP_USE_DISTANCE

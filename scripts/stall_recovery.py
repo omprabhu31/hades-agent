@@ -44,7 +44,9 @@ def menu_target(rows, screen, slot):
         # there, in its order from top to bottom, and no button of a dialog.
         menu = [rest, *(find(label, 0.45, 0.55)
                         for label in ("CONTINUE", "SETTINGS", "CONTROLS", "DISPLAY", "GIVEUP", "QUIT"))]
+        # Give Up must be read once only: it is the one to be clicked.
         if (not pause and all(menu) and all(a[1] < b[1] for a, b in zip(menu, menu[1:]))
+                and sum(text == "GIVEUP" for text, _, _ in labels) == 1
                 and not any(text in ("OK", "CANCEL") for text, _, _ in labels)):
             pause = rest
     paused = pause and find("CONTINUE", 0.35, 0.65)
