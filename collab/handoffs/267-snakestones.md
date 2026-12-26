@@ -13,7 +13,10 @@ In the Temple of Styx Zagreus leaves a Snakestone's fan of beams before it close
 
 ## Change
 - `agent/policy/snakestones.py`: `Fans` keeps the beams of every launch he saw (`firedAgo` after `CueView`; a crystal out of the picture stays where he last saw it). `burns` plays a way forward against the turning beams and counts the ticks.
-- `HeuristicPolicy._out_of_fans`, last of the steps that may replace an action in a fight before the special's own timing: eight walks and standing still are played 1.2 s forward, and so is what he meant to do followed by the best of these. He does what he meant unless another way saves a tick (a swing may cost one). He dashes when that saves two ticks or more. Walks keep the checks for walls, pits, fuses and spawns; the dash is `_safe_dash` (266).
+- `HeuristicPolicy._out_of_fans`, last of the steps that may replace an action in a fight before the special's own timing: eight walks and standing still are played 1.2 s forward, and so is what he meant to do followed by the best of these. He does what he meant unless another way saves a tick (a swing may cost one). He dashes when that saves two ticks or more. Walks keep the checks for walls, pits, fuses, spawns, shots in flight and remembered blasts; the dash is `_safe_dash` (266).
+- Emergencies, the way out of a Brimstone beam or of lava and a chosen dash stay as they are. Another dodge gives way only when four ticks are at stake (a tick is 2 HP), and never to standing still.
+- Behind a wall no beam reaches him, every way out costs a tick and some crystal is always firing: in the model he once waited there for 30 s. When a fan has kept him standing for 3 s since his last swing, a way may cost six ticks for the next 3 s.
+- Beams end at walls. How far each gets is kept for the visit, once the room's walls are known.
 - Only in the Temple, only for the two ordinary kinds. The mini-boss Snakestone (twelve beams, turning by itself) is left alone.
 
 ## Scope
@@ -29,15 +32,15 @@ Closed loop: the whole policy on the rooms' real maps, only Snakestones, three o
 
 | Room, crystals | HP before | HP now | Seconds before | Seconds now |
 | --- | ---: | ---: | ---: | ---: |
-| D_Mini01, 3 | 176.5 | 50.8 | 15.0 | 21.8 |
-| D_Mini01, 2 elite | 189.8 | 54.0 | 16.3 | 27.8 |
-| D_Mini05, 3 | 205.8 | 108.8 | 15.6 | 22.5 |
-| D_Mini05, 2 elite | 193.2 | 100.2 | 16.9 | 27.9 |
-| D_Combat02, 3 | 169.0 | 40.0 | 16.2 | 20.8 |
-| D_Combat02, 2 elite | 167.2 | 57.8 | 17.2 | 25.6 |
-| D_Combat03, 3 | 198.8 | 72.8 | 16.2 | 22.1 |
-| D_Combat03, 2 elite | 167.0 | 47.2 | 17.5 | 27.9 |
-| all | 183.4 | 66.4 | 16.4 | 24.5 |
+| D_Mini01, 3 | 176.5 | 66.5 | 15.0 | 21.0 |
+| D_Mini01, 2 elite | 189.8 | 69.0 | 16.3 | 29.1 |
+| D_Mini05, 3 | 205.8 | 106.2 | 15.6 | 24.0 |
+| D_Mini05, 2 elite | 193.2 | 63.8 | 16.9 | 26.8 |
+| D_Combat02, 3 | 169.0 | 48.8 | 16.2 | 20.4 |
+| D_Combat02, 2 elite | 167.2 | 50.8 | 17.2 | 26.9 |
+| D_Combat03, 3 | 198.8 | 81.0 | 16.2 | 23.4 |
+| D_Combat03, 2 elite | 167.0 | 39.0 | 17.5 | 27.3 |
+| all | 183.4 | 65.6 | 16.4 | 24.9 |
 
 The fights take half as long again. With other enemies about, that time costs health too, which this model leaves out. The model's own numbers (a swing 100 HP after 0.2 s, rooted for 0.4 s, reach 250; two crystals firing at once) are rough.
 
@@ -47,7 +50,20 @@ Open loop, recorded decisions in the Temple:
 
 | Session | Decisions | With a fan out | Changed | HP by Snakestones | ms p50 / p95 before | ms p50 / p95 now |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| live114 | 895 | 173 | 70 | 25 | 0.28 / 5.41 | 0.28 / 16.62 |
-| live117 | 507 | 159 | 96 | 177 | 0.22 / 0.92 | 0.35 / 4.37 |
+| live114 | 895 | 165 | 54 | 25 | 0.32 / 6.14 | 0.35 / 19.78 |
+| live117 | 507 | 150 | 88 | 177 | 0.23 / 1.05 | 0.38 / 5.16 |
 
-live116 (5,187 decisions, 3,432 with a fan out, 770 changed, p95 3.83 to 8.71 ms) was one long visit to D_Mini08.
+live116 (5,187 decisions, 3,425 with a fan out, 411 changed, p95 4.15 to 5.35 ms) was one long visit to D_Mini08. The first version changed 770 there, because it could keep "no walls" for beams that end at one. The wall test is right in that room: with a beam on him that it calls blocked he was burnt in 1% of 3,578 frames, with a free one in 65% of 384 (`267/los.py`).
+
+Times were measured while the game ran. A full look at the ways takes about 20 ms, so live114's p95 sits just under the budget of 20; most decisions stop at the first way that costs nothing.
+
+## Reviews
+Both of `47715488`.
+
+Antigravity: merge after fixes. Fixed by the lead, with tests: the step overrode emergencies and other dodges and did not look at shots or blasts; walls were kept across rooms and before they were known; it ran outside fights; what he meant to do ignored walls; crystals before the first picture; a test that passed without its rule.
+
+Grok: merge after fixes. The same override, the same test, and the time for a decision. Not changed:
+- Launches in the picture but outside the box in which `CueView` lets cues be read start no fan (6 of the 398 hits in live114, live116 and live117 have no other explanation). A rule on what counts as seen is not loosened for that.
+- The dash does not know a Satyr's dart lanes; that is so for every use of `_safe_dash`.
+- The model has only Snakestones. The check in the game has to show what the longer fights cost.
+

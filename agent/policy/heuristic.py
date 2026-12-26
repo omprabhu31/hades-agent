@@ -309,7 +309,11 @@ _FAN_AHEAD = 1.2  # seconds of a way played forward
 _FAN_ROOM = (600.0, 450.0, 300.0, 200.0, 120.0, 60.0)
 _FAN_DASH = 2  # burns that a dash must save
 _FAN_SWING = 1  # burns that a swing may cost
+_FAN_DODGE = 4  # burns that must be at stake to turn another dodge (a burn is 2 HP)
 _FAN_LAG = 0.1  # seconds from a decision to the first step
+# Behind a wall he is safe and would wait there for good. Kept standing for so
+# many seconds, he lets a way cost some burns for as many again.
+_FAN_PATIENCE, _FAN_BOLD = 3.0, 6
 _SHARDS_DASH = (0.03, 0.24)  # the shards of a Splitter's orb (handoff 266): a try at the last moment costs nothing
 _EDGE_LEAP = 160.0  # the furthest a Shade gets between two decisions, in a leap
 _SPEAR_VIEWED = 1.2  # an elite in view for less may be at its second thrust, not its first
@@ -2718,7 +2722,9 @@ class HeuristicPolicy:
         self._brim_side: dict = {}  # brimstone id -> +1 or -1 while leaving its beam
         self._brimstones = brimstones.Brimstones()
         self._fans = snakestones.Fans()
-        self._fan_walls: dict = {}  # (crystal's place, bearing) -> how far a beam gets
+        self._fan_kept = None, 0.0  # (visit, seconds) for which a fan kept him standing since his last swing
+        self._fan_bold = -math.inf  # until when a way may cost _FAN_BOLD burns
+        self._fan_walls: dict = {}  # (visit, crystal's place, bearing) -> how far a beam gets
         self._brim_hp = None, None  # room visit, health in the HUD at the last decision
         self.escape_reason = None  # (branch, trap id, hold seconds) while that escape is the action
         self._chariot_move = 0
@@ -3742,7 +3748,9 @@ class HeuristicPolicy:
                         self._brimstones.came_from, position) for beam in beams))
             self._brim_hp = here
             if self._in_styx():
-                self._fans.observe(_room_visit(raw_obs), self._game_now, position, raw_obs.get("enemies"),
+                # Before the bridge's first picture a row may be of a crystal he has never seen.
+                self._fans.observe(_room_visit(raw_obs), self._game_now, position,
+                                   raw_obs.get("enemies") if self._cue_view.pictured else (),
                                    self._cue_view.lost_sight, self._fell)
         if hero.get("petrified"):
             self._lava_bank_tap = 0
@@ -10695,17 +10703,23 @@ class HeuristicPolicy:
 
         Every way is played forward against the turning beams. What he meant to
         do stays unless another way saves him a burn."""
-        if button == DASH:
+        frame = obs.get("room") or {}
+        if (button == DASH or frame.get("combat") is not True or obs.get("screen") not in (None, "InGameUI")
+                or self._emergency_move or self._brimstone_escape or self._leaving_lava):
             return movement, button
+        dodging = self.reflex_movement and bool(movement) and not self._plain_approach(movement)
         now, fans, stride = self._game_now, self._fans, self._brimstone_stride()
+        aligned, visit = self._combat_approach.terrain_view(obs)[2][0], _room_visit(obs)
         until = min(_FAN_AHEAD, max(fan.launch for fan in fans.fans.values()) + snakestones.FUSE - now)
 
         def wall(place, bearing, reach):
-            key = round(place[0]), round(place[1]), round(bearing % 360)
+            key = visit, round(place[0]), round(place[1]), round(bearing) % 360
+            if not aligned:
+                return reach  # no walls known yet: nothing to keep
             if key not in self._fan_walls:
                 if len(self._fan_walls) > 2000:
                     self._fan_walls.clear()
-                self._fan_walls[key] = self._projectile_wall_stop(obs, place, key[2], reach)
+                self._fan_walls[key] = self._projectile_wall_stop(obs, place, key[3], reach)
             return self._fan_walls[key]
 
         def room(start, move):
@@ -10721,29 +10735,40 @@ class HeuristicPolicy:
                 return start[0] + dx * gone, start[1] + dy * gone
             return way
 
+        # What he meant to do for this decision, then the best way from there.
+        roots = button in (ATTACK, SPECIAL, CAST)
+        if roots or self._fan_kept[0] != visit:
+            self._fan_kept, self._fan_bold = (visit, 0.0), -math.inf
+        spare = max(_FAN_BOLD if now < self._fan_bold else 0, _FAN_DODGE - 1 if dodging else _FAN_SWING if roots else 0)
+        held = _FAN_LAG + (max(self._held_decision_seconds, _SWORD_COMMIT_S) if roots
+                           else self._held_decision_seconds)
+        lead = walk(position, 0 if roots else movement, room(position, movement) if movement and not roots else 0.0)
+        first = lead(held)
+
+        def then(move):
+            after = walk(first, move, room(first, move) if move else 0.0, held)
+            return lambda at: after(at) if at > held else lead(at)
+
+        meant = math.inf
+        for move in (0, *sorted(range(1, AIM_SECTORS + 1), key=lambda move: abs(move - movement))):
+            meant = min(meant, fans.burns(now, then(move), until, wall))
+            if meant <= spare:
+                return movement, button
+
         hazards = nearest_units(obs.get("hero") or {}, [*(obs.get("traps") or ()), *(obs.get("breakables") or ())])
         fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
-        steps = {0: fans.burns(now, walk(position, 0, 0.0), until, wall)}
+        # Standing still takes the place of no dodge.
+        steps = {} if dodging else {0: fans.burns(now, walk(position, 0, 0.0), until, wall)}
         for move in range(1, AIM_SECTORS + 1):
             if (move in self._failed_moves or self._spawn_walks is not None and move not in self._spawn_walks
+                    or self._enters_shot(position, move) or not self._touchdown_step_safe(position, move, IDLE)
                     or not self._brimstone_step_clear(obs, position, move, stride, fuses)
                     or not self._dash_clears_pits(obs, position, move, reach=stride)):
                 continue
             steps[move] = fans.burns(now, walk(position, move, max(stride, room(position, move)), _FAN_LAG), until, wall)
-
-        # What he meant to do for this decision, then the best way from there.
-        roots = button in (ATTACK, SPECIAL, CAST)
-        held = _FAN_LAG + (max(self._held_decision_seconds, _SWORD_COMMIT_S) if roots
-                           else self._held_decision_seconds)
-        first = position if roots or not movement else LavaView.end(position, movement, _HERO_SPEED * held)
-
-        def then(move):
-            after = walk(first, move, room(first, move) if move else 0.0, held)
-            return lambda at: after(at) if at > held else walk(position, 0 if roots else movement, math.inf)(at)
-
-        meant = min(fans.burns(now, then(move), until, wall) for move in range(AIM_SECTORS + 1))
-        least = min(steps.values())
-        if meant <= least + (_FAN_SWING if roots else 0):
+        least = min(meant, *steps.values())
+        keep = meant <= least + spare
+        if keep and least < _FAN_DASH:
             return movement, button
 
         wish = movement or self._previous_move
@@ -10751,7 +10776,7 @@ class HeuristicPolicy:
         def turn(move):
             return min((move - wish) % AIM_SECTORS, (wish - move) % AIM_SECTORS) if move and wish else 0
 
-        best = min(steps, key=lambda move: (steps[move], turn(move)))
+        dash = 0
         if least >= _FAN_DASH and self._protective_dash_ready and self._previous_button != DASH:
             burns = {}
 
@@ -10768,16 +10793,22 @@ class HeuristicPolicy:
                 return burns[move], turn(move)
 
             dash = self._safe_dash(obs, position, rank)
-            if dash and burns[dash] <= least - _FAN_DASH:
-                best, button = dash, DASH
-        if button != DASH:
-            button = IDLE
-        self.escape_reason = None
+            if dash and burns[dash] > least - _FAN_DASH:
+                dash = 0
+        if keep and not dash:
+            return movement, button
+        best = dash or min(steps, key=lambda move: (steps[move], turn(move)))
+        if movement and not best:
+            self._fan_kept = visit, self._fan_kept[1] + self._decision_seconds
+            if self._fan_kept[1] >= _FAN_PATIENCE:
+                self._fan_kept, self._fan_bold = (visit, 0.0), now + _FAN_PATIENCE
+        if best != movement:
+            self.escape_reason = None  # of the walk it replaces
         self.reflex_movement = True
         self.approach_pulse = self._following_approach = False
         self._skirt_trail.clear()
         self._combat_approach.interrupt()
-        return best, button
+        return best, DASH if dash else IDLE
 
     def _splitshot_step(self, obs, position, move, button, check_walk):
         room = obs.get("room") or {}
