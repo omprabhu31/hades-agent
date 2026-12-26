@@ -77,6 +77,10 @@ PICKUP_WALK_RADIUS = 60
 # BaseLoot's use distance is 140 (Gameplay.sjson). Leave room for the
 # waypoint tolerance and use eight distinct poses after a refused approach.
 BLOCKING_PICKUP_USE_DISTANCE = 140
+# A boon's or miniboss reward's own body keeps him 75 units from its centre
+# from some sides (live107 to live111), so a walk to PICKUP_WALK_RADIUS never
+# arrived and circled for its whole 25 s before the first press.
+BLOCKING_PICKUP_WALK_RADIUS = 100
 # _press_pickup: longest wait, in game seconds, for a pressed pickup to vanish
 # or open its menu; a god boon's presentation took 1.87 s at 1x in live069.
 PICKUP_CONFIRM_S = 2.6
@@ -1360,17 +1364,6 @@ class Macro:
         self._guard_observations()
         return self.c.tap("interact", hold_s=0.08) is not False
 
-    def _free_keys(self) -> None:
-        """Release every key in the game after a press that did nothing.
-
-        live111: nine presses beside a boon, its "Accept" drawn all the time,
-        had no effect while the movement keys worked. A game that missed a
-        release takes the key for held and sees no new press (live083)."""
-        resync = getattr(self.__dict__.get("c"), "resync", None)
-        if resync is not None:
-            self._guard_observations()
-            resync()
-
     def close_screen(self) -> None:
         """Close the open overlay (Esc), e.g. a shop the hero walked into."""
         self._guard_observations()
@@ -1655,14 +1648,13 @@ class Macro:
             if fresh and (current.get("screens") or current.get("boonMenu")):
                 return current, False
             if time.monotonic() >= give_up:
-                self._free_keys()
                 return current, False
             _wait(0.1)
 
     def _walk_to_blocking_pickup(self, pickup, key, attempt, here, doors=()):
         target = pickup["x"], pickup["y"]
         if attempt == 1:
-            return self.walk_with_detours(*target, radius=PICKUP_WALK_RADIUS, timeout=10,
+            return self.walk_with_detours(*target, radius=BLOCKING_PICKUP_WALK_RADIUS, timeout=10,
                                           deadline=time.monotonic() + 25)
         if None in here:
             return False
@@ -1801,6 +1793,18 @@ class Macro:
                 < (MAX_BLOCKING_PICKUP_TRIES if p.get("blocking") else MAX_PICKUP_TRIES)
                 and (room, p.get("id")) not in skipped
                 and pressed.get((room, p.get("id")), 0) < MAX_WARE_PRESSES]
+        if not rows:
+            # The exits stay shut until a blocking pickup is taken, so there is
+            # nothing better than to start again from where he stands now, on
+            # the next pass (live111: all tries went by without one press, out
+            # of reach, and he stood there for the 240 s limit).
+            for p in collectable_pickups(obs):
+                if p.get("blocking"):
+                    tries.pop((room, p.get("id")), None)
+                    self.__dict__.get("_pickup_rings", {}).pop((room, p.get("id")), None)
+                    # A side given up for lack of a route from the old place
+                    # may have one from here.
+                    self.__dict__.get("_geometry_failures", set()).clear()
 
         def priority(pickup, here):
             if not is_ware(pickup, obs):
@@ -3111,8 +3115,6 @@ class Macro:
         if door_in_range(here, target) and left(1.0) > 0:
             if before_press is not None:
                 before_press()  # e.g. mark the room clip's end once there is footage (review)
-            if presses.get(press_key):
-                self._free_keys()  # the press before did not open it
             self.interact()
             presses[press_key] = presses.get(press_key, 0) + 1
             return door

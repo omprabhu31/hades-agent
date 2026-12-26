@@ -157,33 +157,6 @@ def test_press_gives_up_when_the_pickup_never_goes(monkeypatch, pressable):
     assert presses == ["E"]
 
 
-def test_a_press_without_effect_frees_the_keys_for_the_next(monkeypatch, pressable):
-    """live111: the game took the interact key for held, so nine presses beside a boon did nothing."""
-    macro = driver.Macro.__new__(driver.Macro)
-    monkeypatch.setattr(driver, "_wait", lambda _: None)
-    clock = iter(range(0, 1000))
-    monkeypatch.setattr(driver.time, "monotonic", lambda: next(clock) * 0.25)
-    item, = pressable["pickups"]
-    frame, calls = iter(range(100, 1000)), []
-
-    class Keys:
-        held = True  # in the game, unknown to the controller
-
-        def tap(self, button, hold_s):
-            calls.append((button, self.held))
-
-        def resync(self):
-            self.held = False
-            calls.append("resync")
-
-    macro.c, macro._guard_observations = Keys(), lambda: None
-    macro._snapshot = lambda: (pressable if calls[-1:] != [("interact", False)] else {**pressable, "pickups": []},
-                               next(frame), 1, 0)
-    assert macro._press_pickup(item, ("A_Combat09", 2))[1] is False
-    assert macro._press_pickup(item, ("A_Combat09", 2))[1] is True
-    assert calls == [("interact", True), "resync", ("interact", False)]
-
-
 def test_alternate_sides_avoid_the_door_first(monkeypatch, key_stall):
     macro = driver.Macro.__new__(driver.Macro)
     goals = []
@@ -662,3 +635,29 @@ def test_no_press_on_an_ordinary_pickup_beside_a_lit_door(monkeypatch, pressable
     presses = []
     macro.interact = lambda: presses.append("E")
     assert macro._press_pickup(heart, ("A_Combat09", 2)) == (room, False) and presses == []
+
+
+def test_a_reward_whose_body_stops_him_short_is_pressed_at_once(monkeypatch, pressable):
+    """live111, A_MiniBoss04 and C_Combat11: the boon's body holds him 75 units
+    from its centre, so a walk to within 60 circled for 25 s before a press."""
+    boon = {"id": 2000526, "kind": "loot", "blocking": True, "x": 1000.0, "y": 0.0}
+    macro, movement = _plate_world(monkeypatch, speed=1, rate=540, captures_every=0.058, transport=0.034,
+                                   plate=(0, 0), start=(700.0, 0.0), traps=False,
+                                   direction=navigation.combat_direction, updates=120, sampled=True)
+    monkeypatch.setattr(planner, "load", lambda room: None)
+    monkeypatch.setattr(driver.time, "time", lambda: FAKE_WALL)
+    snapshot, began, pressed = macro._snapshot, driver.time.monotonic(), []
+
+    def observed():
+        x, y = movement["pos"]
+        distance = math.dist((x, y), (boon["x"], boon["y"]))
+        if distance < 75:  # the body
+            scale = 75 / distance
+            movement["pos"] = [boon["x"] + (x - boon["x"]) * scale, boon["y"] + (y - boon["y"]) * scale]
+        current, frame, speed, captured = snapshot()
+        return {**pressable, **current, "doors": [], "pickups": [] if pressed else [boon]}, frame, speed, captured
+
+    macro._snapshot, macro.obs = observed, lambda: observed()[0]
+    macro.interact = lambda: pressed.append(driver.time.monotonic() - began)
+    assert macro.collect_pickups() == 1
+    assert len(pressed) == 1 and pressed[0] < 3

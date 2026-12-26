@@ -102,17 +102,24 @@ def test_door_route_is_the_whole_logged_route():
     assert door_route("A_Combat01", 2709.9, 7750.8, 0, 0) == []
 
 
-def test_an_unreachable_blocking_pickup_tries_every_side_once():
+def test_an_unreachable_blocking_pickup_tries_every_side_then_starts_again():
+    # live111: the tries ran out without a press, and he stood there for the 240 s limit.
     from agent.macro.driver import MAX_BLOCKING_PICKUP_TRIES
     macro = Macro.__new__(Macro)
     item = {"id": 9, "kind": "consumable", "blocking": True, "x": 500, "y": 0}
     macro.obs = lambda: {"room": {"name": "A_Combat08A"}, "pickups": [item], "hero": {"x": 0, "y": 0}}
     walks = []
     macro.walk_with_detours = lambda *a, **k: walks.append(a) or False
-    for _ in range(MAX_BLOCKING_PICKUP_TRIES + 3):
+    for _ in range(MAX_BLOCKING_PICKUP_TRIES):
         assert macro.collect_pickups() == 0
     assert len(walks) == MAX_BLOCKING_PICKUP_TRIES
     assert walks[0] == (500, 0) and len(set(walks)) == len(walks)
+    macro._geometry_failures = {(("A_Combat08A", None), 600.0, 0.0)}
+    assert macro.collect_pickups() == 0 and len(walks) == MAX_BLOCKING_PICKUP_TRIES  # one pass for doors and fountains
+    assert not macro._geometry_failures
+    for _ in range(MAX_BLOCKING_PICKUP_TRIES):
+        assert macro.collect_pickups() == 0
+    assert walks[MAX_BLOCKING_PICKUP_TRIES:] == walks[:MAX_BLOCKING_PICKUP_TRIES]
 
 
 def test_planned_walk_has_an_overall_time_limit(monkeypatch):
