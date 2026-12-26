@@ -1360,6 +1360,17 @@ class Macro:
         self._guard_observations()
         return self.c.tap("interact", hold_s=0.08) is not False
 
+    def _free_keys(self) -> None:
+        """Release every key in the game after a press that did nothing.
+
+        live111: nine presses beside a boon, its "Accept" drawn all the time,
+        had no effect while the movement keys worked. A game that missed a
+        release takes the key for held and sees no new press (live083)."""
+        resync = getattr(self.__dict__.get("c"), "resync", None)
+        if resync is not None:
+            self._guard_observations()
+            resync()
+
     def close_screen(self) -> None:
         """Close the open overlay (Esc), e.g. a shop the hero walked into."""
         self._guard_observations()
@@ -1644,6 +1655,7 @@ class Macro:
             if fresh and (current.get("screens") or current.get("boonMenu")):
                 return current, False
             if time.monotonic() >= give_up:
+                self._free_keys()
                 return current, False
             _wait(0.1)
 
@@ -3099,6 +3111,8 @@ class Macro:
         if door_in_range(here, target) and left(1.0) > 0:
             if before_press is not None:
                 before_press()  # e.g. mark the room clip's end once there is footage (review)
+            if presses.get(press_key):
+                self._free_keys()  # the press before did not open it
             self.interact()
             presses[press_key] = presses.get(press_key, 0) + 1
             return door

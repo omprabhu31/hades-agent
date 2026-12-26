@@ -157,6 +157,33 @@ def test_press_gives_up_when_the_pickup_never_goes(monkeypatch, pressable):
     assert presses == ["E"]
 
 
+def test_a_press_without_effect_frees_the_keys_for_the_next(monkeypatch, pressable):
+    """live111: the game took the interact key for held, so nine presses beside a boon did nothing."""
+    macro = driver.Macro.__new__(driver.Macro)
+    monkeypatch.setattr(driver, "_wait", lambda _: None)
+    clock = iter(range(0, 1000))
+    monkeypatch.setattr(driver.time, "monotonic", lambda: next(clock) * 0.25)
+    item, = pressable["pickups"]
+    frame, calls = iter(range(100, 1000)), []
+
+    class Keys:
+        held = True  # in the game, unknown to the controller
+
+        def tap(self, button, hold_s):
+            calls.append((button, self.held))
+
+        def resync(self):
+            self.held = False
+            calls.append("resync")
+
+    macro.c, macro._guard_observations = Keys(), lambda: None
+    macro._snapshot = lambda: (pressable if calls[-1:] != [("interact", False)] else {**pressable, "pickups": []},
+                               next(frame), 1, 0)
+    assert macro._press_pickup(item, ("A_Combat09", 2))[1] is False
+    assert macro._press_pickup(item, ("A_Combat09", 2))[1] is True
+    assert calls == [("interact", True), "resync", ("interact", False)]
+
+
 def test_alternate_sides_avoid_the_door_first(monkeypatch, key_stall):
     macro = driver.Macro.__new__(driver.Macro)
     goals = []

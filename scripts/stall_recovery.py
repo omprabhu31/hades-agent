@@ -40,6 +40,9 @@ def menu_target(rows, screen, slot):
         # Vision can split the title: live106 read "P" and "AUSED" on one line.
         pause = next((rest for text, x, y in labels
                       if text == "P" and 0 < rest[0] - x < 0.15 and abs(rest[1] - y) < 0.02), None)
+        # live111: the P was not read at all. Then the rest of the menu must be there.
+        if not pause and all(find(label, 0.45, 0.55) for label in ("SETTINGS", "CONTROLS", "DISPLAY", "QUIT")):
+            pause = rest
     paused = pause and find("CONTINUE", 0.35, 0.65)
     dialog = any(text.startswith("GIVEUP") and text.endswith("RETURNTOMAINMENU")
                  and 0.35 < x < 0.65 for text, x, _ in labels)
