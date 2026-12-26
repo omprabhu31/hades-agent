@@ -171,3 +171,65 @@ def test_he_dashes_as_the_bombs_go_off_if_no_walk_gets_him_out():
         now += STEP
     assert len(ages) == 1
     assert ages[0] + 0.052 <= 0.75 and ages[0] + 0.292 >= 0.90
+
+
+def test_a_shot_after_a_blind_spell_is_no_burst():
+    # Near the picture's edge its poses cannot be read, so a lob's charge may have gone unseen.
+    bomber = _bomber(100.0, 0.0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    _watch(policy, bomber)
+    policy._cue_view.lost_sight = lambda ident: True
+    bomber["firedAgo"] = 2.3
+    policy.act(_obs(bomber))
+    del policy._cue_view.lost_sight
+    bomber["firedAgo"] = 0.03
+    policy.act(_obs(bomber))
+    assert not policy._cluster_launches
+
+
+def test_a_burst_is_known_from_beyond_its_selection_range():
+    # 11 of 45 recorded bursts were thrown with him 305 to 453 away: he had walked off in its last half second.
+    bomber = _bomber(400.0, 0.0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    _watch(policy, bomber)
+    bomber["firedAgo"] = 0.04
+    policy.act(_obs(bomber))
+    assert policy._cluster_launches
+
+
+@pytest.mark.parametrize("delay", [0.0, 0.1, 0.2])
+def test_two_bursts_at_once(delay):
+    """Both Grenadiers beside him, closed loop: no bomb of the first, at most one of the second."""
+    spots, facing = ((120.0, 0.0), (-120.0, 30.0)), (180.0, 0.0)
+    bombers = [_bomber(*spot, angle=angle, ident=i + 1) for i, (spot, angle) in enumerate(zip(spots, facing))]
+    policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(7):
+        for bomber in bombers:
+            bomber["firedAgo"] = 1.5 + tick * STEP
+        policy.act(_obs(*bombers))
+    x, y, now, track, dash = 0.0, 0.0, 0.04, [(0.0, 0.0, 0.0)], None
+    while now < 1.25:
+        for bomber, start in zip(bombers, (0.0, delay)):
+            bomber["firedAgo"] = round(now - start, 2) if now >= start else 2.2 + now
+        move, button, _ = policy.act(_obs(*bombers, hero=(x, y)))
+        speed = _HERO_SPEED if button not in (ATTACK, DASH) else 0.0
+        if button == DASH and move:
+            dash, speed = now, policy.config.dash_distance / STEP
+        dx, dy = combat_direction(move - 1) if move else (0.0, 0.0)
+        x, y, now = x + dx * speed * STEP, y + dy * speed * STEP, now + STEP
+        track.append((now + 0.05, x, y))
+
+    def where(after):
+        if dash is not None and dash + 0.052 <= after <= dash + 0.292:
+            return None
+        (t0, x0, y0), (t1, x1, y1) = next((a, b) for a, b in zip(track, track[1:]) if b[0] >= after)
+        part = (after - t0) / (t1 - t0)
+        return x0 + part * (x1 - x0), y0 + part * (y1 - y0)
+    hits = [_hits(lambda after, start=start: where(after + start), spot, angle)
+            for spot, angle, start in zip(spots, facing, (0.0, delay))]
+    assert hits[0] == 0 and hits[1] <= 1
+    for _ in range(3):
+        for bomber in bombers:
+            bomber["firedAgo"] = 1.6
+        policy.act(_obs(*bombers, hero=(x, y)))
+    assert not policy._cluster_launches

@@ -340,6 +340,7 @@ _BURST_STILL = 12.0
 _BURST_BLIND = 0.4  # a gap this long between two looks can hide a charge
 _BURST_DASH = (0.06, 0.28)  # a blast this many seconds after the decision meets the dash
 _BURST_SWING = 0.45
+_BURST_LATE = 0.15  # from the first bomb of a burst to the last
 _BURST_STRIKE = 290.0  # the blast itself, with a little for rounding
 _WITCH_SPREAD = math.tan(math.radians(20))
 _WITCH_CHARGE_CLEARANCE = 105.0
@@ -8198,6 +8199,8 @@ class HeuristicPolicy:
                 previous_age, previous_origin, prev_now, previous_axis, since = (
                     prev if prev is not None else (math.inf, origin, self._game_now - _DECISION_GAME_SECONDS,
                                                    None, self._game_now))
+                if self._cue_view.lost_sight(enemy.get("id")):
+                    since = self._game_now  # near the picture's edge no charge would show
                 dt = max(0.0, self._game_now - prev_now)
                 axis = math.radians(enemy["angle"]) if enemy.get("angle") is not None else None
                 bomber_samples[key] = age, origin, self._game_now, axis, since
@@ -8674,8 +8677,11 @@ class HeuristicPolicy:
                        if isinstance(zone, _BombZone) and gap < 1), default=0.0) - self._decision_seconds
             if due <= _BURST_DASH[0] and any(zone.left <= _BURST_DASH[1] and bomb_bursts.caught(position, zone.origin, 0)
                                              for zone in threats if isinstance(zone, _BombZone)):
-                # Now or never. If no dash gets him past all three, one that misses the first will do.
-                for blasts_missed in (_BURST_DASH[1], _BURST_DASH[1] + 0.15):
+                # Now or never. If every landing lies on a bomb that is due after the
+                # dash, he takes as few of those as he can: staying costs the first ones.
+                late = sorted(zone.left + 1e-6 for zone in threats if isinstance(zone, _BombZone)
+                              and _BURST_DASH[1] <= zone.left < _BURST_DASH[1] + _BURST_LATE)
+                for blasts_missed in (_BURST_DASH[1], *late):
                     if (dash := escape_dash()) is not None:
                         return dash, False
                 blasts_missed = _BURST_DASH[1]
@@ -8879,7 +8885,9 @@ class HeuristicPolicy:
                                    require_in_range=not (release_dash or close_damage or damage))
                 if dash is not None:
                     return dash
-            if not await_blast and ((exposed and (damage or close_damage or release_dash)) or stone_damage or close_damage):
+            # Another attack that calls for the dash now still gets it.
+            if (exposed and release_dash) or not await_blast and (
+                    (exposed and damage) or stone_damage or close_damage):
                 dash = escape_dash(prefer_away=bool(close_damage and not exposed), allow_equal=not exposed)
                 if dash is not None:
                     return dash
