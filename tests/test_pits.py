@@ -170,3 +170,24 @@ def test_he_neither_walks_through_a_hazard_nor_lands_on_a_mine():
     assert free[1] is False and crossing.step(ROOM, None, (500.0, 500.0), (500.0, -350.0), [hot])[0] != free[0]
     mine = (500.0, -140.0, 300.0, 0.58)  # an ellipse, as the planner gives them
     assert crossing.step(ROOM, None, (500.0, 170.0), (500.0, -350.0), [mine]) != (3, True)
+
+
+@pytest.mark.parametrize("ammo, ahead, button", [(0, 220.0, DASH), (3, 450.0, CAST), (3, 530.0, DASH), (0, 450.0, DASH)])
+def test_near_the_edge_he_crosses_and_from_far_off_he_does_not_cast(ammo, ahead, button):
+    """Grok's review: banks are 168 and 224 units apart at the narrowest, his sword starts at 240."""
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy._combat_approach.terrain_view = lambda obs: (("room", 1), ROOM, (True, None))
+    action = policy.act({
+        "room": {"name": "D_Mini08", "depth": 48, "combat": True}, "hud": {}, "elapsed_frames": 2,
+        "hero": {"x": 500.0, "y": 180.0, "angle": 0, "hp": 200, "castAmmo": ammo},
+        "enemies": [{"id": 1, "name": "HeavyRangedForked", "angle": 180, "hpFrac": 0.4, "los": True, "x": 500.0, "y": 180.0 - ahead}],
+        "view": {"x": 500.0, "y": 180.0, "halfWidth": 960, "halfHeight": 540}})
+    assert int(action[1]) == button
+
+
+def test_every_length_of_dash_counts_and_the_usual_ones_after_a_while():
+    crossing = PitCrossing()
+    crossing.banks(ROOM, (500.0, 300.0), (500.0, -200.0))
+    hole = [(500.0, -165.0, 8.0)]  # where only a dash of about 335 units ends
+    assert crossing._launch((500.0, 170.0), 1, False, hole) is None
+    assert crossing._launch((500.0, 170.0), 1, True, hole) == 2

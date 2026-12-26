@@ -15,7 +15,7 @@ SECTORS = 8
 # From the decision to the end of a dash 251 of them in live116 went 278 to 320
 # units (10% and 90%), 353 at the 98th percentile. The second row is for a bank
 # that has no place for all of these: half of them end between 292 and 310.
-LANDINGS = (280.0, 300.0, 320.0, 350.0), (290.0, 300.0, 310.0)
+LANDINGS = tuple(range(280, 351, 10)), (290, 300, 310)
 STEP = 54.0  # units he walks from one decision to the next
 MAX_STEPS = 400  # places looked at in one decision
 

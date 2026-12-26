@@ -1194,6 +1194,9 @@ _HYDRA_DART_SIDESTEP = 0.2
 # navigator dash, so the same bound works with or without Greater Reflex.
 _DASH_RECHARGE = 0.85  # game seconds
 _PIT_STRICT = 20  # decisions he looks for a place with room for every length of dash
+# Over the pit his casts hit from up to 546 units and missed from 541 on, 101 of
+# 105 in all (live116). Those from farther off kept him on his bank.
+_PIT_CAST = 500.0
 _PIT_STEPS = 60  # decisions on the way to a dash over a pit; as many again without it, then anew
 # A press locks him for up to 0.4 s (navigation.LOCK_FRAMES) and a stall takes
 # two decisions to show, so one that ends within this time of the first look
@@ -7068,8 +7071,7 @@ class HeuristicPolicy:
 
     def _cross_pit(self, obs, position, target, targets):
         """Over the pit of a room cut in two, once nobody is left on his bank (handoff 261)."""
-        if ((obs.get("room") or {}).get("name") not in temple.PITS or position is None
-                or target[0] <= self.config.attack_range):
+        if (obs.get("room") or {}).get("name") not in temple.PITS or position is None:
             return None
         _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
         if not aligned:
@@ -12058,7 +12060,7 @@ class HeuristicPolicy:
                 if pot_aim is not None:
                     self.reflex_movement = True
                     return 0, IDLE if self._attack_cooldown else ATTACK, pot_aim
-        crossing = None if can_cast else self._cross_pit(obs, position, target, targets)
+        crossing = None if can_cast and distance <= _PIT_CAST else self._cross_pit(obs, position, target, targets)
         if crossing is not None:
             return *crossing, aim
         island = (mapped_lava and not (target[3].get("name") or "").startswith("CrusherUnit")
