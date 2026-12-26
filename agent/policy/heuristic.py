@@ -145,11 +145,13 @@ _CHARIOT_CLOSING_SPEED = 320.0
 _CHARIOT_RUSH_SPEED = 450.0
 _CHARIOT_TURN_GRACE = 0.18
 _CHARIOT_CONTACT = 160.0
-# The ram runs at 850, turns up to 283 degrees a second and is over once within
-# 80 of him (RamDistance); then the Chariot stands for 2 s. Recorded hits land
-# from about 110 (handoff 219).
-_RAM_SPEED, _RAM_HITS_FROM = 850.0, 110.0
-_RAM_DASH_LEAD = 0.15  # the dash starts about 0.08 s after its decision, and decisions vary
+# The ram is over once within 80 of him (RamDistance); then the Chariot stands
+# for 2 s. Its box reaches 160 ahead (handoff 219). Speeds from Enemies.sjson plus
+# 600; recorded: 850.
+_RAM_SPEEDS = {"Chariot": 900.0, "ChariotElite": 1000.0, "ChariotSuperElite": 1100.0}
+_RAM_HITS_FROM = 160.0
+_RAM_DASH_LEAD = 0.15  # the dash starts about 0.05 s after its decision, seldom 0.11, and decisions vary
+_RAM_EARLIEST = 0.12  # left of the wind-up: a dash made sooner is over before the ram starts
 # Elysium ballista. The muzzle is 180 in front of the sprite (EnemyWeapons
 # ArcherTrapWeapon BarrelLength) and the bolt moves at 500. The two matched
 # live086 hits sat 52 and 56 off the logged line.
@@ -4506,6 +4508,12 @@ class HeuristicPolicy:
             ident = enemy.get("id")
             if enemy.get("name") not in _CHARIOTS or ident is None:
                 continue
+            if self._cue_view.lost_sight(ident):
+                # Where it is and how it stands is not to be seen: only the
+                # last sight of it is kept, for when it comes back.
+                if ident in self._chariot_samples:
+                    samples[ident] = self._chariot_samples[ident]
+                continue
             origin = unit_position(enemy)
             pose = enemy.get("windup") or {}
             age = pose.get("ago", 0.0)
@@ -4563,8 +4571,22 @@ class HeuristicPolicy:
         return zones
 
     def _chariot_escape(self, obs, position, facing, threats, hazards, fuses, check_reflex):
-        distance, dx, dy, enemy = threats[0]
-        aim = aim_sector(_bearing(threats[0], facing))
+        def waits(row):
+            """Seconds left of its drawn wind-up."""
+            pose = row[3].get("windup") or {}
+            return max(0.0, _CHARIOT_WINDUP - (pose.get("ago") or 0.0)) if pose.get("name") == _CHARIOT_CUE else 0.0
+
+        def contact(row):
+            """Seconds until this ram can hit him if he stays, or inf while it faces elsewhere."""
+            if row[0] and row[3].get("angle") is not None and abs(math.remainder(
+                    math.radians(row[3]["angle"]) - math.atan2(row[2], -row[1]), math.tau)) > math.radians(75):
+                return math.inf
+            return waits(row) + max(0.0, row[0] - _RAM_HITS_FROM) / _RAM_SPEEDS[row[3]["name"]]
+
+        # The one that can hit him first; the nearest if none faces him.
+        first = min(threats, key=contact)
+        distance, dx, dy, enemy = first
+        aim = aim_sector(_bearing(first, facing))
         # A winding Chariot can face away before it turns towards the hero.
         # Cross the current line between them, using the actual key movement
         # vectors (diagonals travel farther in X than in Y).
@@ -4610,18 +4632,10 @@ class HeuristicPolicy:
         order.sort(key=lambda move: move in self._failed_moves)
         dash_reach = self.config.dash_distance * _LANDING_FRACTIONS[-1]
 
-        def contact(row):
-            """Seconds until this ram can hit him if he stays, or inf while it faces elsewhere."""
-            pose = row[3].get("windup") or {}
-            facing_him = row[3].get("angle") is None or not row[0] or abs(math.remainder(
-                math.radians(row[3]["angle"]) - math.atan2(row[2], -row[1]), math.tau)) <= math.radians(75)
-            if not facing_him:
-                return math.inf
-            waits = max(0.0, _CHARIOT_WINDUP - (pose.get("ago") or 0.0)) if pose.get("name") == _CHARIOT_CUE else 0.0
-            return waits + max(0.0, row[0] - _RAM_HITS_FROM) / _RAM_SPEED
-
         def through(move):
-            """How far beside the Chariot this dash passes, or None if it leads away or is not safe."""
+            """How far beside the Chariot this dash passes, or None if it leads away or is not safe.
+
+            No limit: the ram turns after him, so it meets him all the same."""
             (x, y), (cx, cy) = directions[move], (first[1], first[2])
             length = math.hypot(x, y)
             ahead, beside = (x * cx + y * cy) / length, abs(x * cy - y * cx) / length
@@ -4632,20 +4646,28 @@ class HeuristicPolicy:
                 return None
             return beside
 
-        first = min(threats, key=contact)
         # A dash away from it, or before it runs, is wasted: the ram turns and
         # catches him while the dash recharges. Wait until one more decision
         # would be too late, then go through it: he cannot be hurt for 0.24 s,
         # and the ram ends (handoff 219).
         candidates = []
-        if (contact(first) <= _RAM_DASH_LEAD + self._decision_seconds and self._protective_dash_ready
-                and self._previous_button != DASH):
-            straight = {move: beside for move in order if move not in self._failed_moves
-                        and self._dash_clear(move - 1, landing) and (beside := through(move)) is not None}
+        if (contact(first) <= _RAM_DASH_LEAD + self._decision_seconds and waits(first) <= _RAM_EARLIEST
+                and self._protective_dash_ready and self._previous_button != DASH):
+            spears = [trap for trap in obs.get("traps") or () if isinstance(trap, dict) and self._phalanx_hot(trap)]
+            wheels = [unit_position(unit) for unit in obs.get("enemies") or () if isinstance(unit, dict)
+                      and (unit.get("windup") or {}).get("name") == _FLAME_WHEEL_POSE and unit_position(unit)]
+
+            def lands_clear(move):
+                """Not under a hoplite's spear, in a Flame Wheel's blast or on a ballista's line."""
+                ends = [endpoint(move, self.config.dash_distance * part) for part in _LANDING_FRACTIONS]
+                return self._dash_clear(move - 1, landing) and not any(
+                    self._on_bolt_line(end) or any(self._phalanx_contains(trap, end) for trap in spears)
+                    or any(_flame_wheel_contains(end[0] - x, end[1] - y) for x, y in wheels) for end in ends)
+
+            landings = [move for move in order if move not in self._failed_moves and lands_clear(move)]
+            straight = {move: beside for move in landings if (beside := through(move)) is not None}
             candidates.extend((move, DASH) for move in sorted(straight, key=straight.get))
-            candidates.extend((move, DASH) for move in order
-                              if move not in self._failed_moves and rank(move)[0]
-                              and self._dash_clear(move - 1, landing) and clear(move, dash_reach))
+            candidates.extend((move, DASH) for move in landings if rank(move)[0] and clear(move, dash_reach))
         for reach in (stride, stride / 2):
             walks = [(move, IDLE) for move in order if clear(move, reach)]
             if walks:
