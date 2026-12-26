@@ -648,6 +648,7 @@ class CombatApproach:
         self._paused_stride = None
         self._trail = deque(maxlen=8)
         self._stalls = 0
+        self._blocked_walks = {}  # last blocked pose for each heading on the current dry route
 
     def fresh_attempt(self):
         """Reset steering after an episode ends, keeping this visit's search budget."""
@@ -738,6 +739,7 @@ class CombatApproach:
         self._last_move = None
         self._paused_stride = None
         self._trail.clear()
+        self._blocked_walks.clear()
 
     def pause(self) -> None:
         """Interrupt for a dodge, but keep a crossing or the search for one.
@@ -1026,7 +1028,17 @@ class CombatApproach:
         stalls = (STALLS_AFTER_HELD_WALKS if held_walk_room(obs)
                   else STALLS_TO_PLAN)
         if self._stalls >= stalls and not inside_zone and not self._island_pending:
-            return self._fallback(stalled_at=position if self._legs else None)
+            # Asphodel also has moving lava and held walks on maps without
+            # baked lava polygons. Keep its stall and crossing rules intact.
+            if ((visit[0] or "").startswith("B_") or grid.lava_ids or island
+                    or not self._legs or self._last_move is None
+                    or any(leg.takeoff is not None for leg in self._legs)):
+                return self._fallback(stalled_at=position if self._legs else None)
+            # A clear map segment can still stop against a wall in the game.
+            # Try a different checked heading from this pose before giving
+            # up the route and letting the direct pursuit undo the detour.
+            self._blocked_walks[self._last_move[1]] = start
+            self._stalls = 0
 
         launch_radius = 2 * COMBAT_GUARD_STEP if island else planner.DASH_RADIUS
         if self._legs:
@@ -1378,6 +1390,12 @@ class CombatApproach:
             break
         leg = self._legs[0]
         waypoint = leg.takeoff or leg.point
+        if self._blocked_walks:
+            # Keep the failed heading out of the next pulse even if the
+            # sidestep moved partway clear of the original pose.
+            self._blocked_walks = {sector: pose for sector, pose in self._blocked_walks.items()
+                                   if math.dist(start, pose) <= COMBAT_WALK_STEP}
+            steps = [(end, sector) for end, sector in steps if sector not in self._blocked_walks]
         skip = 0
         narrow = planner.cell_at(*waypoint) in grid.cells or planner.cell_at(*start) in grid.cells
         for i, leg in enumerate(self._legs[1:], 1):
@@ -1587,6 +1605,7 @@ class CombatApproach:
         self._last_move = None
         self._stalls = 0
         self._trail.clear()
+        self._blocked_walks.clear()
         self._retry = 0 if self._island_attempt is not None else SUPPRESS_DECISIONS
         return None
 
