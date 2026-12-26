@@ -5,6 +5,7 @@ import pytest
 
 from agent.env.actions import ATTACK, DASH
 from agent.env.navigation import combat_direction
+from agent.macro import planner
 from agent.policy import HeuristicPolicy
 from agent.policy.heuristic import _hero_half_width
 
@@ -107,3 +108,54 @@ def test_on_the_line_he_swings_only_with_time_left_to_walk_off(age, swings):
     policy = HeuristicPolicy()
     _, button, _ = act(policy, skull(age, x=120, angle=180))
     assert (button == ATTACK) is swings
+
+
+def test_a_second_pose_soon_after_the_first_has_its_own_line():
+    # The shortest gap between two poses of one of them was 0.71 s.
+    policy = HeuristicPolicy()
+    for tick in range(7):
+        act(policy, skull(tick / 10 if tick < 5 else None), at=(0, 300))
+    act(policy, skull(0.0, angle=90), at=(0, 300))
+    (lane,) = policy._lout_lunges.values()
+    assert lane.began == pytest.approx(policy._game_now) and abs(lane.zone.normals[0][0]) == pytest.approx(1)
+
+
+def test_one_that_lunges_out_of_the_picture_keeps_its_lane():
+    def last_seen(age, x, gone):
+        policy = HeuristicPolicy()
+        obs = {"room": {"name": "A_Combat11", "depth": 5, "combat": True}, "hud": {}, "elapsed_frames": 6,
+               "hero": {"x": 0, "y": 40, "angle": 0, "hp": 100}, "view": {"x": 0, "y": 0, "halfWidth": 1066, "halfHeight": 600}}
+        policy.act({**obs, "enemies": [skull(age, x=x)]})
+        policy.act({**obs, "enemies": gone})
+        return bool(policy._lout_lunges)
+    for gone in ([], [skull(x=1300)]):  # with or without a row: he can't tell
+        assert last_seen(0.4, 650, gone)
+        assert not last_seen(0.1, 300, gone)  # rooted in the middle of the picture: it fell
+
+
+def test_without_an_id_the_reflex_stays():
+    policy = HeuristicPolicy()
+    act(policy, skull(0.1, x=150, ident=None), skull(0.1, x=-150, angle=0, ident=None))
+    assert not policy._lout_lunges and policy._recovery_target is not None
+
+
+def test_he_leaves_a_beam_although_he_stands_on_the_line(monkeypatch):
+    monkeypatch.setattr(planner, "load", lambda _: None)
+    policy, beam = HeuristicPolicy(infer_stalls=False), {"x": -100, "y": 55, "estBearing": 0, "est": True, "id": 5}
+    for tick in range(3):
+        move, button, _ = policy.act({
+            "room": {"name": "A_Boss01", "depth": 14, "combat": True}, "hud": {}, "elapsed_frames": 2,
+            "hero": {"x": 0, "y": 55, "angle": 0, "hp": 100}, "enemies": [skull(0.1 + tick / 10, x=300)],
+            "beams": [beam | {"firedAt": 0.3 + tick / 10}]})
+        assert policy._lout_lunges and move and combat_direction(move - 1)[1] > 0.3
+
+
+def test_he_does_not_swing_on_the_line_of_one_first_seen_in_its_pose():
+    policy = HeuristicPolicy()
+    policy._previous_button = DASH  # no dash is left for it
+    act(policy, skull(0.0, x=120))
+    (lane,) = policy._lout_lunges.values()
+    assert not policy._skull_soon
+    lane.late = True
+    policy._lout_lanes([(120.0, 120.0, 0.0, skull(0.0, x=120))], (0.0, 0.0))
+    assert policy._skull_soon

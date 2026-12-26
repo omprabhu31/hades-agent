@@ -560,7 +560,7 @@ class _Lunge:
 
 _LOUT_LUNGE = _Lunge(_LOUT_CUE, _LOUT_CHARGE, _LOUT_SOONEST, _LOUT_RELEASE, _LOUT_AGAIN, _LOUT_HALF_WIDTH, _LOUT_ALONG)
 _LUNGES = {**dict.fromkeys(_LOUTS, _LOUT_LUNGE),
-           **dict.fromkeys(_NUMBSKULLS, _Lunge(_NUMBSKULL_CUE, 0.50, 0.3, 0.33, 0.9, 45.0, (-40.0, 580.0)))}
+           **dict.fromkeys(_NUMBSKULLS, _Lunge(_NUMBSKULL_CUE, 0.50, 0.3, 0.33, 0.6, 45.0, (-40.0, 580.0)))}
 # The ten rage bolts can overlap near their source before the one-frame
 # AlectoRageBuild_Start pose is sampled (live052c 128010-128011).
 _ALECTO_RAGE_SPACING = 120.0
@@ -3976,7 +3976,7 @@ class HeuristicPolicy:
         for row in targets:
             enemy = row[3]
             lunge = self._lunge_of(enemy)
-            if lunge is None or self._cue_view.lost_sight(enemy.get("id")):
+            if lunge is None or enemy.get("id") is None or self._cue_view.lost_sight(enemy["id"]):
                 continue
             key, windup = (enemy.get("id"), enemy["name"]), enemy.get("windup") or {}
             louts[key] = windup.get("name") == lunge.cue
@@ -3997,7 +3997,8 @@ class HeuristicPolicy:
         for key, lane in list(self._lout_lunges.items()):
             lunge = _LUNGES[key[1]]
             if key not in louts and lane.place is not None:
-                if self._fell(lane.place):
+                # Rooted until it fires; then it may lunge out of the picture.
+                if self._fell(lane.place, _EDGE_LEAP if now < lane.fires else lunge.along[1]):
                     del self._lout_lunges[key]
                     continue
                 lane.place = None  # out of view: the lane stands until its time is over
@@ -4023,7 +4024,8 @@ class HeuristicPolicy:
             if gap < 1:
                 walk = (1 - gap) * zone.margin / _HERO_SPEED + self._decision_seconds
                 urgent |= lane.late or walk >= lane.fires - now
-                self._skull_soon |= key[1] in _NUMBSKULLS and lane.fires - now < walk + _SWING_ROOTS
+                self._skull_soon |= key[1] in _NUMBSKULLS and (
+                    lane.late or lane.fires - now < walk + _SWING_ROOTS)
             elif all(zone.clearance(position, LavaView.end(position, move, reach)) >= 1
                      for move in range(1, AIM_SECTORS + 1)):
                 continue  # no step of his can enter it: it must not change what he does
@@ -5111,7 +5113,7 @@ class HeuristicPolicy:
                     and name == "Fury2LungeCharge" and enemy.get("angle") is not None):
                 continue  # Alecto's lunge lane is scored with the other ranged threats.
             if ((lunge := self._lunge_of(enemy)) is not None and name == lunge.cue and enemy.get("angle") is not None
-                    and position is not None):
+                    and enemy.get("id") is not None and position is not None):
                 continue  # its lane is kept with the other ranged threats until the lunge is over
             if name == _DIVE_CHARGE and enemy.get("name") in _DIVE_UNITS and position is not None:
                 continue  # score the offset blast with the ranged threats
@@ -8161,7 +8163,7 @@ class HeuristicPolicy:
         self.approach_pulse = False
         return move, button
 
-    def _fell(self, place) -> bool:
+    def _fell(self, place, leap=_EDGE_LEAP) -> bool:
         """Whether an enemy no longer drawn must have fallen: he last saw it
         too far inside the picture for it to have walked or leapt out since.
 
@@ -8169,7 +8171,7 @@ class HeuristicPolicy:
         asked (hard rule 5)."""
         box = self._cue_view.box
         return box is not None and cue_in_view(
-            (box[0] + _EDGE_LEAP, box[1] - _EDGE_LEAP, box[2] + _EDGE_LEAP, box[3] - _EDGE_LEAP), place)
+            (box[0] + leap, box[1] - leap, box[2] + leap, box[3] - leap), place)
 
     def _spear_timed(self, enemy) -> bool:
         """Whether the hit of the thrust now drawn has a time of its own.
@@ -8857,7 +8859,9 @@ class HeuristicPolicy:
             return False
         ranged = getattr(self, "_lava_ranged", ()) or ()
         lanes = getattr(self, "_wave_lanes", ()) or ()
-        return all(zone.clearance(position, end) >= 1 for zone in (*ranged, *lanes))
+        # A step that starts inside another threat may leave it.
+        return all(zone.clearance(position, end) >= 1 or (inside := zone.clearance(position, position)) < 1
+                   and _exit_clearance(zone, position, end) > inside for zone in (*ranged, *lanes))
 
     def _off_brimstone(self, obs, position, action, fuses):
         """Stay off the estimated beam, and swing while it cannot arrive.
