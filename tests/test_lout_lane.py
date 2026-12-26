@@ -37,6 +37,18 @@ def test_the_lane_lasts_from_the_pose_to_the_end_of_the_lunge(name):
     assert seen == [True] * 11 + [False] * 2
 
 
+@pytest.mark.parametrize("name", ["PunchingBagUnit", "PunchingBagUnitElite"])
+def test_a_turn_in_the_pose_is_a_new_wind_up(name):
+    """58 of 396 recorded lunges were wound up anew under the same pose: 0.65 s after he turned (handoff 241)."""
+    policy, axes = HeuristicPolicy(), []
+    for tick in range(20):
+        age = tick / 10
+        act(policy, lout(age if age < 1.35 else None, angle=180 if age < 0.7 else 90, name=name), at=(0, 400))
+        lane = policy._lout_lunges.get((1, name))
+        axes.append(lane and lane.angle)
+    assert axes == [180] * 7 + [90] * 11 + [None] * 2
+
+
 @pytest.mark.parametrize("angle", range(0, 360, 45))
 def test_the_lane_is_the_box_that_hits(angle):
     # The box rides on him: 120 behind his start to 730 in front of it.
@@ -129,7 +141,7 @@ def test_a_lane_keeps_its_place_and_time_through_the_pose():
     act(policy, lout(0.1), at=(0, 300))
     lane = policy._lout_lunges[1, "PunchingBagUnit"]
     before = lane.zone, lane.fires
-    act(policy, lout(0.2, x=520, angle=170), at=(0, 300))
+    act(policy, lout(0.2, x=520, angle=178), at=(0, 300))
     assert (policy._lout_lunges[1, "PunchingBagUnit"].zone, lane.fires) == before
 
 
