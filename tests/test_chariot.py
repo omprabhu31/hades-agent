@@ -171,3 +171,125 @@ def test_zero_frame_delta_cannot_renew_ram_motion(monkeypatch):
     policy.act(duplicate)
     policy.act(scene(hero, chariot(-350, 0, 0)))
     assert not policy.reflex_movement
+
+
+def ram(hero, distance, age, angle=0.0, policy=None, **options):
+    """He at `hero`, a Chariot `distance` to the west facing east, `age` into its pose."""
+    enemy = chariot(hero[0] - distance, hero[1], angle, age)
+    return (policy or HeuristicPolicy(infer_stalls=False)).act(scene((*hero, 180), enemy, **options))
+
+
+@pytest.mark.parametrize("distance, age, dashes", [
+    (200, 0.1, False),  # not running yet: the dash would be spent before the ram starts
+    (400, 0.7, False),  # still 0.34 s away: it would turn after him
+    (300, 0.7, True),
+    (120, 0.32, False),  # next to him: he would be past it before it starts, and not protected any more
+    (120, 0.42, True),
+])
+def test_the_dash_waits_for_the_ram_and_goes_through_it(monkeypatch, distance, age, dashes):
+    monkeypatch.setattr(planner, "load", lambda _: None)
+    move, button, _ = ram((9500, 16700), distance, age)
+    assert button == (DASH if dashes else IDLE)
+    if dashes:
+        assert move == 5  # west, straight at it
+
+
+def test_no_dash_at_a_chariot_that_faces_away(monkeypatch):
+    monkeypatch.setattr(planner, "load", lambda _: None)
+    assert ram((9500, 16700), 200, 0.7, angle=180.0)[1] == IDLE
+
+
+def test_round_the_ram_when_the_way_through_is_blocked(monkeypatch):
+    monkeypatch.setattr(planner, "load", lambda _: None)
+    policy = HeuristicPolicy(infer_stalls=False)
+    monkeypatch.setattr(policy, "_dash_clear", lambda sector, rows: sector not in (3, 4, 5))
+    move, button, _ = ram((9500, 16700), 200, 0.7, policy=policy)
+    assert button == DASH and move in (3, 7)
+
+
+def act_at(monkeypatch, *enemies, traps=(), hero=(9500, 16700)):
+    monkeypatch.setattr(planner, "load", lambda _: None)
+    policy = HeuristicPolicy(infer_stalls=False)
+    return policy, policy.act({**scene((*hero, 180), *enemies), "traps": list(traps)})
+
+
+def test_not_through_one_ram_into_another(monkeypatch):
+    first, second = chariot(9300, 16700, 0.0, 0.7), chariot(9180, 16700, 0.0, 0.7, ident=3)
+    _, (move, button, _) = act_at(monkeypatch, first, second)
+    assert button == DASH and move in (3, 7)  # across both
+
+
+def test_the_ram_that_hits_first_leads(monkeypatch):
+    """The nearer one is still winding up; the dash goes at the one that runs."""
+    winding, running = chariot(9350, 16700, 0.0, 0.1), chariot(9500, 16950, 90.0, 0.7, ident=3)
+    _, (move, button, _) = act_at(monkeypatch, winding, running)
+    assert (move, button) == (7, DASH)  # south
+
+
+def test_no_landing_under_a_spear_or_in_a_flame_wheels_blast(monkeypatch):
+    ram_ = chariot(9280, 16700, 0.0, 0.7)
+    assert act_at(monkeypatch, ram_)[1][:2].tolist() == [5, DASH]
+    spear = {"id": 8, "name": "PhalanxTrap", "x": 9000, "y": 16700, "angle": 0.0, "disabled": False,
+             "windup": {"kind": "pose", "name": "PhalanxTrapPreAttack", "ago": 0.3}}
+    policy, (move, button, _) = act_at(monkeypatch, ram_, traps=[spear])
+    assert button == DASH and move != 5
+    wheel = {"id": 9, "name": "ChariotSuicide", "x": 9030, "y": 16700, "angle": 0.0, "los": True,
+             "windup": {"kind": "pose", "name": "SuicideChariotAttackCharge", "ago": 0.3}}
+    _, (move, button, _) = act_at(monkeypatch, ram_, wheel)
+    assert button == DASH and move != 5
+
+
+def test_a_chariot_out_of_view_is_not_read(monkeypatch):
+    """Its place and facing are in the data, but he cannot see them (hard rule 5)."""
+    monkeypatch.setattr(planner, "load", lambda _: None)
+    actions = []
+    for angle, x in ((0.0, 7900), (180.0, 7900), (0.0, 7700)):
+        policy = HeuristicPolicy(infer_stalls=False)
+        policy.act(scene((9500, 16700, 180), chariot(9100, 16700, 0.0, 0.7)))
+        assert policy._chariot_samples
+        unseen = chariot(x, 16700, angle)
+        actions.append(policy.act(scene((9500, 16700, 180), unseen)).tolist())
+        assert policy._cue_view.lost_sight(2)
+        assert policy._chariot_samples[2][0] == (9100, 16700)  # the last sight of it
+        assert not policy._emergency_move
+    assert actions[0] == actions[1]
+
+
+def test_rams_in_the_open_miss_him(monkeypatch):
+    """A Chariot with the game's numbers against the policy: 900 a second,
+    280 degrees a second, a box 160 ahead, over within 80. The dash away lost
+    nearly every one of these."""
+    monkeypatch.setattr(planner, "load", lambda _: None)
+    hits = 0
+    for start in range(24):
+        policy = HeuristicPolicy(infer_stalls=False)
+        bearing, distance = math.tau * start / 24, 100 + 13 * start
+        hx, hy = 0.0, 0.0
+        cx, cy = distance * math.cos(bearing), distance * math.sin(bearing)
+        angle, dash, step = math.atan2(cy, -cx) + 0.5, None, 1 / 60
+        for tick in range(150):
+            now = tick * step
+            if tick % 6 == 0:
+                enemy = chariot(cx, cy, math.degrees(angle) % 360, now)
+                move, button, _ = policy.act(scene((hx, hy, 0), enemy))
+                heading = combat_direction(move - 1) if move else (0.0, 0.0)
+                if button == DASH:
+                    dash = now + 0.05, heading
+            if dash and dash[0] <= now < dash[0] + 0.21:
+                (ux, uy), speed = dash[1], 300 / 0.21 / math.hypot(*dash[1])
+            else:
+                (ux, uy), speed = heading, 540
+            hx, hy = hx + ux * speed * step, hy + uy * speed * step
+            turn = math.remainder(math.atan2(cy - hy, hx - cx) - angle, math.tau)
+            angle += max(-math.radians(280) * step, min(math.radians(280) * step, turn))
+            if now < 0.5:
+                continue
+            cx, cy = cx + 900 * step * math.cos(angle), cy - 900 * step * math.sin(angle)
+            ahead = (hx - cx) * math.cos(angle) - (hy - cy) * math.sin(angle)
+            beside = abs((hx - cx) * math.sin(angle) + (hy - cy) * math.cos(angle))
+            if 20 <= ahead <= 160 and beside <= 90 and not (dash and dash[0] <= now <= dash[0] + 0.24):
+                hits += 1
+                break
+            if math.dist((hx, hy), (cx, cy)) <= 80:
+                break
+    assert hits <= 1
