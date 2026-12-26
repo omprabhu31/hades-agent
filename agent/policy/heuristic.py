@@ -611,6 +611,11 @@ _NUMBSKULLS = {"Swarmer", "SwarmerElite"}
 # within 90 of the line, 1 of 111 farther off.
 _BLOODLESS_CUE = "EnemySkellyAttackCharge"
 _BLOODLESS = {"BloodlessNaked", "BloodlessNakedElite"}
+# A Thug (HeavyMelee, handoff 243) strikes 0.54 s after its pose starts, goes about
+# 100 units and hits for 0.18 s, 310 ahead and up to 80 to each side: 70 of 186
+# blows hit him within 120 of the line and up to 434 ahead, 1 of 344 elsewhere.
+_THUG_CUE = "EnemyWretchThugAttackCharge"
+_THUGS = {"HeavyMelee", "HeavyMeleeElite"}
 
 
 @dataclass(frozen=True)
@@ -627,13 +632,14 @@ class _Lunge:
 
 # Any of them may begin its wind-up anew while the pose stays drawn: it turns, and
 # fires as long after the turn as after the start of a pose (100 of 330 plain
-# Bloodless, 58 of 396 Louts, 21 of 805 Numbskulls; handoff 241). Every pose was
+# Bloodless, 58 of 396 Louts, 21 of 805 Numbskulls, 152 of 566 Thugs; handoff 241). Every pose was
 # drawn until 0.06 s before the shot or less.
 _LUNGE_TURN = 3.0  # degrees
 _LOUT_LUNGE = _Lunge(_LOUT_CUE, _LOUT_CHARGE, _LOUT_SOONEST, _LOUT_RELEASE, _LOUT_AGAIN, _LOUT_HALF_WIDTH, _LOUT_ALONG)
 _LUNGES = {**dict.fromkeys(_LOUTS, _LOUT_LUNGE),
            **dict.fromkeys(_NUMBSKULLS, _Lunge(_NUMBSKULL_CUE, 0.50, 0.3, 0.33, 0.6, 45.0, (-40.0, 580.0))),
-           **dict.fromkeys(_BLOODLESS, _Lunge(_BLOODLESS_CUE, 0.52, 0.3, 0.20, 0.7, 90.0, (-20.0, 450.0)))}
+           **dict.fromkeys(_BLOODLESS, _Lunge(_BLOODLESS_CUE, 0.52, 0.3, 0.20, 0.7, 90.0, (-20.0, 450.0))),
+           **dict.fromkeys(_THUGS, _Lunge(_THUG_CUE, 0.54, 0.3, 0.22, 0.9, 80.0, (-30.0, 440.0)))}
 # Sword Shades (handoff 232), from 45 recorded wind-ups and 61 pairs of swings.
 _BLADE_CUE = "ShadeSword_PreAttack"
 _BLADE_FIRST = 0.52  # from the wind-up to the first swing
