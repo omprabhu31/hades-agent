@@ -61,8 +61,8 @@ def game(monkeypatch):
 
 def test_the_key_stays_down_until_the_frames_of_the_step(game):
     assert game.step() == pytest.approx(0.1, abs=0.006)
-    game.frames = (0.08, 0.17)
-    assert game.step() == pytest.approx(0.17, abs=0.006)
+    game.frames = (0.08, 0.13)
+    assert game.step() == pytest.approx(0.13, abs=0.006)
 
 
 def test_the_step_does_not_wait_again_after_the_walk(game):
@@ -81,7 +81,16 @@ def test_late_frames_do_not_hold_the_key_longer_than_allowed(game):
 def test_the_other_asphodel_fights_have_it_too(monkeypatch, room):
     game = Game(monkeypatch, room=room)
     game.frames = (0.2, 0.25)
-    assert game.step() > 0.2
+    assert game.step() > 0.14
+
+
+def test_a_turn_is_a_short_press_but_for_the_circle(monkeypatch):
+    for room, turned in ((CIRCLE, 0.15), ("B_Combat02", 0.1)):
+        game = Game(monkeypatch, room=room)
+        game.frames = (0.2, 0.25)
+        assert game.step(EAST) > 0.14
+        assert game.step(WEST) == pytest.approx(turned, abs=0.006)
+        assert game.step(WEST) > 0.14  # he drifts no more
 
 
 @pytest.mark.parametrize("room", ["B_Wrapping01", "B_Boss01"])
@@ -100,7 +109,7 @@ def test_the_hold_shrinks_towards_the_lava(monkeypatch):
         holds.append(game.step())
         if holds[-1] > 0.101:
             assert x + combat.held_walk_reach(holds[-1] - 0.006) < 55
-    assert holds[0] > 0.25 and holds[-1] == pytest.approx(0.1)
+    assert holds[0] > 0.14 and holds[-1] == pytest.approx(0.1)
 
 
 def test_not_after_a_dash(game):
@@ -109,7 +118,7 @@ def test_not_after_a_dash(game):
     assert game.step() == pytest.approx(0.1)
     game.clock.now += combat.HELD_WALK_AFTER_DASH
     game.publish()
-    assert game.step() > 0.2
+    assert game.step() > 0.14
 
 
 def test_not_while_another_heading_is_still_held(game):
@@ -118,13 +127,13 @@ def test_not_while_another_heading_is_still_held(game):
     assert game.step(WEST) is None  # an ordinary walk keeps its key
     game.env.approach_pulse = True
     assert game.step(EAST) == pytest.approx(0.1)
-    assert game.step(EAST) > 0.2  # every key is up again
+    assert game.step(EAST) > 0.14  # every key is up again
 
 
 def test_a_held_walk_leaves_no_heading_behind(game):
     game.frames = (0.2, 0.25)
-    assert game.step(EAST) > 0.2
-    assert game.step(WEST) > 0.2
+    assert game.step(EAST) > 0.14
+    assert game.step(WEST) > 0.14
 
 
 def test_not_on_an_old_observation(game):
@@ -151,7 +160,7 @@ def test_not_into_a_magma_pool_while_it_burns(game):
     assert game.step() == pytest.approx(0.1)
     for _ in range(70):
         game.publish()
-    assert game.step() > 0.2
+    assert game.step() > 0.14
 
 
 def test_a_pool_of_another_room_or_off_the_path_does_not_count(game):
@@ -164,7 +173,7 @@ def test_a_pool_of_another_room_or_off_the_path_does_not_count(game):
     game.room = CIRCLE
     game.publish()
     game.bridge.recent_magma_observations = lambda: (far, elsewhere)
-    assert game.step() > 0.2
+    assert game.step() > 0.14
 
 
 @pytest.mark.parametrize("change", [
@@ -209,14 +218,14 @@ def test_a_new_fight_forgets_the_heading_of_the_last(game):
     game.env.approach_pulse = True
     game.clock.callbacks.clear()
     game.publish()
-    assert game.step(EAST) > 0.2
+    assert game.step(EAST) > 0.14
 
 
 @pytest.mark.parametrize("speed, held", [(1.0, True), (2.0, False), (None, False)])
 def test_only_at_normal_speed(monkeypatch, speed, held):
     game = Game(monkeypatch, game_speed=speed)
     game.frames = (0.2, 0.25)
-    assert (game.step() > 0.2) == held
+    assert (game.step() > 0.14) == held
 
 
 def test_the_key_is_released_when_the_walk_is_interrupted(game):
@@ -234,7 +243,7 @@ def test_the_walk_is_logged_for_the_live_check(monkeypatch):
     game.step()
     (_, row), = [event for event in game.events if event[0] == "held_walk"]
     assert row["movement"] == "right" and row["held"] == pytest.approx(0.1, abs=0.006)
-    assert row["allowed"] == pytest.approx(0.3)
+    assert row["allowed"] == pytest.approx(combat.HELD_WALK_LONGEST)
     action, = [fields for event, fields in game.events if event == "action"]
     assert action["movement"] == "right"
 

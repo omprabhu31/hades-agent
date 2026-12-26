@@ -55,7 +55,9 @@ def island_walk_seconds(speed: float | None) -> float:
 
 # The held walk (handoff 194). In navigation.HELD_WALK_ROOMS a timed island step may keep
 # its key down while he waits for the next frames, instead of standing still.
-HELD_WALK_LONGEST = 0.3
+# Of 601 live holds 95% ended within 0.153 s, when the frames came (handoff 226).
+# Late frames must not carry him past a turn or a takeoff.
+HELD_WALK_LONGEST = 0.15
 # From the pose the decision saw he went at most 80 units beyond the fastest
 # walk times the hold, until he rested: 1,303 recorded walks (live098 to
 # live104) on an observation at most HELD_WALK_AGE old, with no dash before.
@@ -519,6 +521,7 @@ class HadesCombatEnv(gym.Env):
         self._bank_rest: _Snapshot | None = None
         self._held_heading = 0  # the movement whose keys are still down after the last step
         self._last_dash = -math.inf
+        self._timed_heading = 0  # of the last step, if it was a timed one
         self._held_walk_frame: int | None = None  # the frame a held walk began on, for its step
         # Per-episode visible history (previous actions, motion), task 009.
         self._encoder = HistoryEncoder()
@@ -572,9 +575,12 @@ class HadesCombatEnv(gym.Env):
 
     def _held_walk_seconds(self, after: _Snapshot, move: int) -> float:
         """How long this island step may keep its key down, or 0 for the timed press."""
+        room = (after.visible.get("room") or {}).get("name")
         if (not held_walk_room(after.visible) or self._navigator is None
                 or self.config.game_speed != 1.0
                 or self._held_heading not in (0, move)  # the old heading would carry him sideways
+                # So can the last timed step's. Only the Circle's floor is wide enough.
+                or self._timed_heading not in (0, move) and room != "B_MiniBoss02"
                 or time.monotonic() - self._last_dash < HELD_WALK_AFTER_DASH
                 or not 0 <= time.time() - after.message.t <= HELD_WALK_AGE):
             return 0.0
@@ -900,6 +906,7 @@ class HadesCombatEnv(gym.Env):
             if pulse == self._apply_island_walk and held_walk_room(after.visible):
                 self._log_island_step(after.frame, decoded, 0.0, island_walk_seconds(self.config.game_speed))
             self._held_heading = int(applied[0]) if pulse is None else 0
+            self._timed_heading = int(applied[0]) if pulse is not None and bank_guard is None else 0
             if applied[1] == DASH:
                 self._last_dash = time.monotonic()
             applied_action = [int(value) for value in applied]
