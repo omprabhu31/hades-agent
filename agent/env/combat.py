@@ -22,11 +22,11 @@ from agent.input import Action
 from agent.input.watchdog import CombatInputWatchdog, RUSH_FIRES
 from agent.macro.driver import MIN_PRESS_S, SETTLE_LATENCY, WALK_FASTEST, timed_pulse_reach
 
-from .actions import AIM_SECTORS, BUTTONS, DASH, IDLE, MOVEMENTS, decode_action
+from .actions import AIM_SECTORS, BUTTONS, CALL, DASH, IDLE, MOVEMENTS, decode_action
 from .camera_view import enemy_view
 from .lightning import picture, visible_lightning
 from .navigation import COMBAT_GUARD_STEP, Navigator, held_walk_room
-from .observations import ATTACK_MEMORY_S, OBSERVATION_SIZE, HistoryEncoder
+from .observations import ATTACK_MEMORY_S, OBSERVATION_SIZE, HistoryEncoder, visible_hud
 from .shot_view import ShotView
 
 # The live032 pulse log measured a 5.10 ms maximum release call. At a
@@ -847,7 +847,13 @@ class HadesCombatEnv(gym.Env):
             raise
 
     def _step(self, before: _Snapshot, action: np.ndarray) -> tuple[np.ndarray, float, bool, bool, dict]:
-        if not self.action_space.contains(action):
+        # The scripted policy has one extra button. Keep Gym and the learned
+        # action heads on their original five-button space.
+        checked = action
+        if np.shape(action) == (3,) and action[1] == CALL:
+            checked = np.array(action)
+            checked[1] = IDLE
+        if not self.action_space.contains(checked):
             raise ValueError(f"Invalid combat action: {action!r}")
 
         self._last_seen = before
@@ -883,6 +889,8 @@ class HadesCombatEnv(gym.Env):
                 action, visible, frame=after.frame, paused=self.navigation_paused,
                 approach_pulse=self.approach_pulse, bank_guard=bank_guard,
                 guarded_spawn_wait=self.guarded_spawn_wait, spawn_wait_ranged_clear=self.spawn_wait_ranged_clear)
+            if applied[1] == CALL and (visible_hud(visible).get("callPips") or 0) < 1:
+                applied = np.array([applied[0], IDLE, applied[2]])
             decoded = (Action(movement=MOVEMENTS[int(applied[0])]) if bank_guard is not None
                        else decode_action(applied, self.window_size))
             pulse = None

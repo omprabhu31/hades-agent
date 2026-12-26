@@ -527,21 +527,47 @@ def test_an_exchange_of_unused_boons_scores_both_as_unused():
     assert boon_decision(menu, tray, use_special=True)[1] == 42 - 42 - 12
 
 
-@pytest.mark.parametrize("use_special", [False, True])
 @pytest.mark.parametrize("god", _GODS)
-def test_call_boons_rank_below_casts_because_no_action_calls(god, use_special):
-    call, cast = _card(god + "ShoutTrait", "Heroic"), _card(god + "RangedTrait")
-    assert choose_boon_option({"options": [call, cast]}, [], use_special=use_special) is cast
+def test_call_boons_rank_from_the_casts_up_to_a_first_attack_boon(god):
+    call = _card(god + "ShoutTrait", "Heroic")
+    for other in _GODS:
+        assert choose_boon_option({"options": [call, _card(other + "RangedTrait")]}, []) is call
+        attack = _card(other + "WeaponTrait")
+        assert choose_boon_option({"options": [call, attack]}, []) is attack
+    divine = _card("AthenaRushTrait")
+    assert choose_boon_option({"options": [call, divine]}, [_card("ZeusWeaponTrait")]) is divine
+
+
+def test_calls_are_ordered_by_their_worth_against_a_boss():
+    order = ["Athena", "Aphrodite", "Ares", "Artemis", "Zeus", "Poseidon", "Demeter", "Dionysus"]
+    bands = [boon_decision({"options": [_card(god + "ShoutTrait")]}, [])[1] for god in order]
+    assert bands == sorted(bands, reverse=True) and len(set(bands)) == len(order) == len(_GODS)
+
+
+def test_a_second_call_follows_the_rule_for_exchanges():
+    owned = _card("DionysusShoutTrait")
+    swap = _card("AphroditeShoutTrait", replaces=owned)
+    assert boon_decision({"options": [swap]}, [owned])[1] == 62 - 56 - 12
+    assert boon_decision({"options": [_card("AphroditeShoutTrait")]}, [owned])[1] == 25  # the old one is not shown
 
 
 @pytest.mark.parametrize("name", ["DefensiveSuperGenerationTrait", "SuperGenerationTrait",
                                   "PreloadSuperGenerationTrait", "CriticalSuperGenerationTrait",
-                                  "OnWrathDamageBuffTrait"])
-def test_passives_for_the_call_rank_with_it(name):
-    passive, other = _card(name, "Epic"), _card("CritBonusTrait")
+                                  "OnWrathDamageBuffTrait", "RegeneratingSuperTrait", "HermesShoutDodge",
+                                  "RegeneratingCappedSuperTrait"])
+def test_passives_for_the_call_count_only_with_one(name):
+    passive, other, call = _card(name, "Epic"), _card("CritBonusTrait"), _card("ZeusShoutTrait")
     assert choose_boon_option({"options": [passive, other]}, [], use_special=True) is other
     assert boon_decision({"options": [passive]}, [])[1] == 20
     assert choose_boon_option({"subject": "StackUpgrade", "options": [passive, other]}, []) is other
+    assert choose_boon_option({"options": [passive, other]}, [call]) is passive
+    assert choose_boon_option({"options": [passive, _card("ZeusRangedTrait")]}, [call])["name"] == "ZeusRangedTrait"
+
+
+def test_the_longer_surge_counts_only_with_poseidons_call():
+    longer = _card("PoseidonShoutDurationTrait")
+    assert boon_decision({"options": [longer]}, [_card("ZeusShoutTrait")])[1] == 20
+    assert boon_decision({"options": [longer]}, [_card("PoseidonShoutTrait")])[1] == 52
 
 
 def test_poms_follow_the_same_setting():
@@ -550,8 +576,10 @@ def test_poms_follow_the_same_setting():
     menu = {"subject": "StackUpgrade", "options": [special, call, cast]}
     assert choose_boon_option(menu, []) is cast
     assert choose_boon_option(menu, [], use_special=True) is special
-    menu["options"] = [special, call, other]
+    menu["options"] = [special, other]
     assert choose_boon_option(menu, []) is other
+    menu["options"] = [special, call, other]
+    assert choose_boon_option(menu, []) is call
 
 
 @pytest.mark.parametrize("god", _GODS)

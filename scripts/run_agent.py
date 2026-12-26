@@ -285,7 +285,8 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
                                                   revive_penalty=a.revive_penalty,
                                                   last_revive_penalty=a.last_revive_penalty,
                                                   dash_penalty=a.dash_penalty))
-    policy_cfg = HeuristicConfig(sword_combo=a.sword_combo, nova_weave=a.nova_weave, use_special=a.use_special)
+    policy_cfg = HeuristicConfig(sword_combo=a.sword_combo, nova_weave=a.nova_weave,
+                                 use_special=a.use_special, use_call=True)
     freeze_geometry = policy is None and episode_fn is None and gc.get_freeze_count() == 0
     geometry_frozen = False
 
