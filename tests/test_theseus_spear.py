@@ -121,3 +121,24 @@ def test_only_in_his_room(room):
     policy = HeuristicPolicy(infer_stalls=False)
     act(policy, bull(), room=room)
     assert policy._theseus_lines({"hero": {"targeted": True}, "enemies": []}, (0.0, 0.0), 2.0) == []
+
+
+@pytest.mark.parametrize("shown", [True, False])
+def test_he_does_not_walk_back_into_the_line_before_the_spear_has_come_back(shown):
+    """It returns to Theseus along the line of the throw 0.26 to 0.63 s after it (handoff 270)."""
+    policy = HeuristicPolicy(infer_stalls=False)
+    act(policy, theseus(), bull())
+    him = [theseus()] if shown else []  # else he stands beyond the edge: no row
+    for tick in range(16):
+        act(policy, *([theseus(ago=tick / 10)] if shown else []), bull(0.0, -400.0), aimed=True)
+    act(policy, *([theseus(fired=0.05)] if shown else []), bull(0.0, -400.0))  # let go; the line is y = 0
+    x, y = 0.0, 160.0
+    for tick in range(12):
+        move, button = act(policy, *him, bull(0.0, -400.0), at=(x, y))[:2]
+        assert button != DASH
+        if move:
+            ux, uy = combat_direction(move - 1)
+            x, y = x + 54 * ux, y + 54 * uy
+        if tick < 6:
+            assert y >= 95
+    assert y < 95  # then on to Asterius

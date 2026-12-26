@@ -1811,6 +1811,9 @@ _SPEAR_SPEED = 4000
 # None of 11 spears hit when he moved over 60 units across its line in flight,
 # 13 of 27 when he did not.
 _SPEAR_AIM = 1.30
+# The spear came back 0.26 to 0.63 s after the throw (45 throws, live116 and
+# live117), and flies up to 0.2 s. Theseus may stand outside the picture.
+_SPEAR_BACK = 0.75
 # Theseus' spin (handoff 229). The wind-up ends 0.6 s after it starts. He then
 # turns to the hero, lunges about 390 units in 0.3 s and strikes twice, each time
 # in an ellipse around the place he has reached (game data: 440 by 280). The
@@ -2613,6 +2616,7 @@ class HeuristicPolicy:
         self._stadium_spear: _StadiumSpear | None = None
         self._spear_aimed: float | None = None  # since when Theseus aims at him
         self._spear_flies = -math.inf  # until when his spear can still come
+        self._spear_back = None  # until when it can come back, and its lane
         self._theseus_place: tuple[float, float] | None = None  # last seen there
         self._spin: _Spin | None = None
         self._spin_due = False  # only a dash helps against it now
@@ -2950,6 +2954,7 @@ class HeuristicPolicy:
             self._pools_seen = set()
             self._blades = {}
             self._spear_flies = -math.inf
+            self._spear_back = None
             self._wave_commitment = None
             self._lob_pose_seen.clear()
             self._hero_trail.clear()
@@ -6858,6 +6863,9 @@ class HeuristicPolicy:
                 urgent |= late and zone.clearance(position, position) < 1
                 if name == "Theseus" and not late:
                     walk_spear = zone
+            elif name == "Theseus" and self._spear_back is not None and self._game_now <= self._spear_back[0]:
+                zones.append(self._spear_back[1])
+                walk_spear = walk_spear or self._spear_back[1]
         return zones, urgent, walk_spear
 
     def _stadium_opportunistic_swing(self, obs, position, facing, targets, goals, fuses, ranged):
@@ -10178,6 +10186,10 @@ class HeuristicPolicy:
         elif self._spear_aimed is not None:
             self._spear_aimed = None  # let go since the last look
             self._spear_flies = now + min(distance, _SPEAR_RANGE) / _SPEAR_SPEED
+            if place is not None and distance >= 1:
+                # It comes back to Theseus along the line of the throw.
+                self._spear_back = now + _SPEAR_BACK, _stadium_lane(
+                    place, math.atan2(place[1] - position[1], position[0] - place[0]), _SPEAR_RANGE, _SPEAR_WIDTH)
         if not aims and now >= self._spear_flies:
             return []
         return [None if place is None or distance < 1 else (
