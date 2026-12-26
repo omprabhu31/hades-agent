@@ -1228,10 +1228,10 @@ def test_house_rack_names_and_selection_follow_drawn_icons(house_lua):
     assert obs.house.equippedKeepsake is None and obs.awardMenu is None
 
 
-def fire(lua, owner, projectile=None):
+def fire(lua, owner, projectile=None, weapon="W"):
     proj = 'nil' if projectile is None else '"%s"' % projectile
-    lua.execute("for _, h in ipairs(firedHooks) do h({ OwnerTable = { ObjectId = %d }, name = 'W', ProjectileName = %s }) end"
-                % (owner, proj))
+    lua.execute("for _, h in ipairs(firedHooks) do h({ OwnerTable = { ObjectId = %d }, name = '%s', ProjectileName = %s }) end"
+                % (owner, weapon, proj))
 
 
 def test_only_visible_attackers_count_and_ages_use_world_time(lua):
@@ -1597,6 +1597,28 @@ def test_alecto_windup_unreadable_graphic_preserves_hook_cue(lua, failure):
     assert lua.eval("AgentBridge.Snapshot().enemies[1].windup.ago") == 0.05
     lua.execute('SetAnimation({ Id = 7, Name = "AlectoRageBuild_End" })')
     assert lua.eval("AgentBridge.Snapshot().enemies[1].windup") is None
+
+
+@pytest.mark.parametrize("weapon", [f"Theseus{god}UpgradePassive" for god in (
+    "Aphrodite", "Ares", "Artemis", "Athena", "Demeter", "Dionysus", "Poseidon", "Zeus")] + ["HarpyCollisionWeapon"])
+def test_shots_without_a_move_do_not_end_the_wind_up(lua, weapon):
+    """Athena strikes the arena 17 times, 0.06 s apart, while he winds up his spin (handoff 269)."""
+    lua.execute("_worldTime = 10")
+    run_one_tick(lua)  # enemy 7 is listed: a visible attacker
+    lua.execute("""
+      SetAnimation({ DestinationId = 7, Name = "ChargePose" })
+      CreateAnimation({ DestinationId = 7, Name = "TheseusSpinPreview" })
+    """)
+    for strike in range(1, 4):
+        lua.execute(f"_worldTime = {10 + 0.06 * strike}")
+        fire(lua, 7, "Bolt", weapon=weapon)
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert dict(obs.enemies[1].windup) == {"kind": "fx", "name": "TheseusSpinPreview", "ago": 0.18}
+    assert obs.enemies[1].firedAgo is None
+    assert len(info.shots) == 3  # still in the log
+    fire(lua, 7, weapon="TheseusSpearSpinAthena")
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert obs.enemies[1].windup is None and obs.enemies[1].firedAgo == 0
 
 
 def test_windup_tracks_draw_and_clears_on_stop_cancel_fire_death_and_load(lua):
