@@ -53,6 +53,7 @@ _SWORD_COMBO_TAP_TRAITS = frozenset({
 _SWORD_COMBO_FIRST_TIME = 0.3  # hit 1 charge plus its attack lock, rounded up
 _SWORD_COMBO_SECOND_TIME = 0.4  # hit 2 charge plus its attack lock
 _SWORD_COMBO_THRUST_RECOVERY = 0.85  # 0.3 s charge plus 33 frames of rotation lock
+_SWORD_COMBO_FIRED_WITHIN = 300  # an enemy this near that has just struck may strike again
 _SWORD_COMBO_THRUST_PATH = 240  # conservative clearance along the thrust heading
 
 _NOVA_HOLD = 4  # 0.4 s on the default decision grid, including a charge margin
@@ -2006,6 +2007,7 @@ def gap_step_clear(grid, start, end):
 class HeuristicPolicy:
     def __init__(self, config: HeuristicConfig | None = None, *, infer_stalls: bool = True) -> None:
         self.config = config or HeuristicConfig()
+        self.sword_combo = self.config.sword_combo  # a trial switches it from room to room (handoff 218)
         # Seconds per bridge frame depend on the machine, the game speed and
         # the bridge interval, not the room, so the calibration outlives
         # reset() (called for every room).
@@ -3281,7 +3283,7 @@ class HeuristicPolicy:
         # Insert a release between the other presses.
         # A special left held by the petrify escape must also come up first.
         continuing_sword = False
-        if self.config.sword_combo:
+        if self.sword_combo:
             button, continuing_sword = self._sword_combo_button(movement, button, aim)
         if (button == self._previous_button and not continuing_sword
                 and (button != SPECIAL or self._petrify_press)):
@@ -9596,7 +9598,7 @@ class HeuristicPolicy:
                 and self._nova_worthwhile(targets, fuses, aim)):
             return 0, SPECIAL, aim
 
-        if config.sword_combo and not (combined or lava or self._wave_lanes or self._wave_commitment):
+        if self.sword_combo and not (combined or lava or self._wave_lanes or self._wave_commitment):
             self._sword_opening = self._sword_combo_opening(obs, hud, position, target, threats, fuses, aim)
 
         can_cast = (threat not in _CLOSE_THREATS and cast_ammo
@@ -9804,8 +9806,10 @@ class HeuristicPolicy:
         if (hud.get("weapon") != "SwordWeapon" or hud.get("traits") is None
                 or position is None or enemy.get("id") is None or enemy.get("los") is not True
                 or enemy.get("invulnerable") or target[0] > min(200, self.config.attack_range)
-                or any(unit.get("windup") or ((age := unit.get("firedAgo")) is not None and 0 <= age <= 0.3)
-                       for *_, unit in targets)
+                # A shot from farther off is on its way already: its lane is judged as for any other step.
+                or any(unit.get("windup") or (away <= _SWORD_COMBO_FIRED_WITHIN
+                                              and (age := unit.get("firedAgo")) is not None and 0 <= age <= 0.3)
+                       for away, _, _, unit in targets)
                 or self._damage_steps or self._lightning_drawn or self._attack_blocked_by_hazard(position)
                 or not self._adjacent_attack_clear(obs, position, target)
                 or not _safe_to_fire(fuses, targets, aim, line_range=0, melee_facing=aim * SECTOR_ANGLE)):
@@ -9817,11 +9821,15 @@ class HeuristicPolicy:
         if not planner.RoomGrid.zones_clear(position, position, zones, tight=True):
             return None
         key = (_room_visit(obs), enemy["id"], aim, "SwordTwoComboTrait" in traits)
-        # The thrust moves Zagreus even with neutral movement. Check its path
+        # Swings 1 and 2 over again deal more than with the thrust (45 in 0.95 s
+        # against 75 in 1.7 s at the pace he decides) and never root him for
+        # long; Cruel Thrust makes the thrust pay (handoff 218). The thrust
+        # moves Zagreus even with neutral movement. Check its path
         # against the same walls, pits and hazard footprints as combat movement.
         end = LavaView.end(position, aim + 1, _SWORD_COMBO_THRUST_PATH)
         thrust_clear = (
-            self._walk_clears_walls(obs, position, aim + 1, _SWORD_COMBO_THRUST_PATH)
+            "SwordCriticalTrait" in traits
+            and self._walk_clears_walls(obs, position, aim + 1, _SWORD_COMBO_THRUST_PATH)
             and self._dash_clears_pits(obs, position, aim + 1, reach=_SWORD_COMBO_THRUST_PATH)
             and (self._lava_view is None or not self._lava_view.intervals(position, end))
             and planner.RoomGrid.zones_clear(position, end, zones, tight=True)

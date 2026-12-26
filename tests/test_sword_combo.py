@@ -19,18 +19,19 @@ def combo():
     return HeuristicPolicy(HeuristicConfig(sword_combo=True), infer_stalls=False)
 
 
-@pytest.mark.parametrize("traits", [(), ("SwordCriticalTrait",)])  # Cruel Thrust pays only on hit 3
-def test_base_sword_releases_between_swaps_and_holds_through_charges(traits):
-    policy, obs = combo(), opening(*traits)
+def test_cruel_thrust_releases_between_swaps_and_holds_through_charges():
+    policy, obs = combo(), opening("SwordCriticalTrait")  # it pays only on hit 3
     assert [policy.act(obs)[1] for _ in range(17)] == [
         ATTACK, IDLE, IDLE, ATTACK, ATTACK, IDLE, IDLE, ATTACK, ATTACK,
         ATTACK, ATTACK, IDLE, IDLE, IDLE, IDLE, IDLE, ATTACK,
     ]
 
 
-def test_blocked_thrust_restarts_after_two_hits(monkeypatch):
-    policy, obs = combo(), opening()
-    monkeypatch.setattr(policy, "_dash_clears_pits", lambda *args, **kwargs: False)
+@pytest.mark.parametrize("traits", [(), ("SwordCriticalTrait",)])
+def test_the_base_sword_and_a_blocked_thrust_restart_after_two_hits(traits, monkeypatch):
+    policy, obs = combo(), opening(*traits)
+    if traits:
+        monkeypatch.setattr(policy, "_dash_clears_pits", lambda *args, **kwargs: False)
     assert [policy.act(obs)[1] for _ in range(10)] == [
         ATTACK, IDLE, IDLE, ATTACK, ATTACK, IDLE, IDLE, IDLE, IDLE, ATTACK,
     ]
@@ -110,9 +111,21 @@ def test_nova_can_charge_with_combo_enabled():
     assert [policy.act(obs)[1] for _ in range(4)] == [SPECIAL] * 4
 
 
+@pytest.mark.parametrize("away, swings", [(280, 1), (320, 2)])
+def test_a_shot_from_farther_off_does_not_stop_the_chain(away, swings):
+    policy, obs = combo(), opening()
+    for step in range(5):
+        frame = deepcopy(obs)
+        if step == 3:
+            frame["enemies"].append({"id": 13, "name": "HeavyMelee", "x": 100, "y": 200 + away, "los": True,
+                                     "firedAgo": 0.1})
+        policy.act(frame)
+    assert (policy._sword_chain[1] if policy._sword_chain else 1) == swings
+
+
 @pytest.mark.parametrize("decisions", [7, 8])
 def test_drawn_threat_prevents_or_releases_thrust(decisions):
-    policy, obs = combo(), opening()
+    policy, obs = combo(), opening("SwordCriticalTrait")
     for _ in range(decisions):
         policy.act(obs)
     obs["enemies"].append({"id": 13, "x": 900, "y": 200, "los": True,
@@ -122,7 +135,7 @@ def test_drawn_threat_prevents_or_releases_thrust(decisions):
 
 
 def test_thrust_does_not_resume_when_its_path_clears(monkeypatch):
-    policy, obs = combo(), opening()
+    policy, obs = combo(), opening("SwordCriticalTrait")
     for _ in range(8):
         policy.act(obs)
     assert policy._sword_chain[1] == 3
@@ -131,3 +144,23 @@ def test_thrust_does_not_resume_when_its_path_clears(monkeypatch):
         assert policy.act(obs)[1] == IDLE
     assert policy.act(obs)[1] == IDLE
     assert policy._sword_chain is None
+
+
+def test_the_trial_switches_the_combo_from_room_to_room_and_a_retry_keeps_its_arm():
+    from types import SimpleNamespace
+
+    from agent.policy.unstick import UnstickPolicy
+    from scripts.run_agent import policy_episode
+
+    policy = UnstickPolicy(HeuristicPolicy(HeuristicConfig(), infer_stalls=False))
+    raw = opening()
+    env = SimpleNamespace(step=lambda action: (None, 0.0, True, False, {"raw_obs": raw}))
+    run, arms = policy_episode(policy, combo_trial=True), []
+    for retry in (False, False, True, False):
+        info, _, _ = run(env, None, {"raw_obs": raw, "retry_room": retry}, lambda step: None)
+        arms.append(info["sword_combo"])
+        assert policy.base.sword_combo is info["sword_combo"]
+    assert arms == [True, False, False, True]
+    policy.base.sword_combo = False
+    info, _, _ = policy_episode(policy)(env, None, {"raw_obs": raw}, lambda step: None)
+    assert "sword_combo" not in info and not policy.base.sword_combo

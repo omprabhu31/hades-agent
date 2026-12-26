@@ -143,17 +143,27 @@ def overlay_response(screens) -> str:
         return "wait"
     return "interact"
 
-def policy_episode(policy, *, prepare_geometry=None):
+def policy_episode(policy, *, prepare_geometry=None, combo_trial=False):
     """Default combat episode: step the env with a policy acting on raw_obs.
 
     An episode function receives (env, obs, info, after_step) right after
     env.reset(), must call after_step(info) after every env.step(), and
     returns (final_info, total_return, steps). PPO training plugs in its own
     function here (it can collect transitions and update between episodes).
+
+    `combo_trial` turns the sword combo on in every second room, so one
+    session holds both arms with the same runs and builds. A retry of a room
+    keeps its arm, and the final info names it (handoff 218).
     """
+    combo = False
+
     def run(env, obs, info, after_step, *, max_steps=None):
+        nonlocal combo
         reset = getattr(policy, "retry_room", policy.reset) if info.get("retry_room") else policy.reset
         reset()
+        if combo_trial:
+            combo = combo if info.get("retry_room") else not combo
+            policy.base.sword_combo = combo
         configure_bank_pulses = getattr(policy, "configure_bank_pulses", None)
         if configure_bank_pulses is not None:
             configure_bank_pulses(getattr(env, "bank_pulse_guard", None))
@@ -181,6 +191,8 @@ def policy_episode(policy, *, prepare_geometry=None):
                 reroutes += bool(info.get("rerouted"))
                 paused += env.navigation_paused
                 info["navigation"] = {"rerouted_steps": reroutes, "paused_steps": paused}
+                if combo_trial:
+                    info["sword_combo"] = combo
                 applied = info.get("applied_action")
                 note = getattr(policy, "note_applied_movement", None)
                 if note is not None and applied is not None:
@@ -249,6 +261,8 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
                    help="extra reward cost per HP lost to traps and other Neutral sources (0 = off)")
     p.add_argument("--dash-penalty", type=float, default=0.0, help="reward cost per dash (0 = off)")
     p.add_argument("--sword-combo", action="store_true", help="chain safe sword attacks")
+    p.add_argument("--sword-combo-trial", action="store_true",
+                   help="chain sword attacks in every second room only, to compare the two (handoff 218)")
     p.add_argument("--use-special", action="store_true", help="enable sword Nova")
     a = p.parse_args(argv)
 
@@ -282,7 +296,8 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
         rescue_fn = policy_episode(UnstickPolicy(HeuristicPolicy(policy_cfg), UnstickConfig()))
         configs = {"rescue": {"policy": asdict(policy_cfg), "unstick": asdict(UnstickConfig())}}
     if episode_fn is None:
-        episode_fn = policy_episode(policy, prepare_geometry=prepare_geometry if freeze_geometry else None)
+        episode_fn = policy_episode(policy, prepare_geometry=prepare_geometry if freeze_geometry else None,
+                                    combo_trial=a.sword_combo_trial and policy_name == "heuristic+unstick")
     configs = {"combat": asdict(combat_cfg), **configs, **(extra_configs or {})}
     rec = RunRecorder(a.name, args={**vars(a), "policy": policy_name or "custom", **(extra_meta or {})},
                       configs=configs, seed=a.seed, bridge_log=str(bridge.path), clips=not a.no_clips)
@@ -1002,6 +1017,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                   "max_hp": ((metrics.ledger.get("heroMaxHealth") if metrics is not None else None)
                                              or (raw.get("hero") or {}).get("maxHp")),
                                   "navigation": None if interrupted else info.get("navigation"),
+                                  **({"sword_combo": info["sword_combo"]}
+                                     if info is not None and "sword_combo" in info else {}),
                                   **(metrics.as_dict() if metrics is not None else {}),
                                   "time": datetime.now(timezone.utc).isoformat()}
                         if interrupted:
