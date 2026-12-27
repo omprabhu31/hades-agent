@@ -88,6 +88,17 @@ def test_splitter_windup_uses_the_wider_known_picture_only(point, drawn):
     assert not threat.observe(obs, (0, 0), 1.0, unobstructed)
 
 
+@pytest.mark.parametrize(("point", "drawn"), [
+    ((463, 0), True), ((-463, 0), True), ((0, -201), True), ((0, 201), True),
+    ((466, 0), False), ((-466, 0), False), ((0, -204), False), ((0, 204), False),
+])
+def test_splitter_windup_keeps_its_least_clearances_when_zoomed_in(point, drawn):
+    enemy = dict(id=7, name="SplitShotUnit", x=point[0], y=point[1], angle=180,
+                 windup=dict(name="EnemyWretchCasterAttackCharge_SplitShot", ago=0.45))
+    obs = dict(scene(enemies=[enemy]), view=dict(x=0, y=0, halfWidth=564.5, halfHeight=317.4))
+    assert bool(SplitterThreat().observe(obs, (0, 0), 1.0, lambda _point, _angle, reach: reach)) is drawn
+
+
 def test_safe_stationary_swing_is_preserved_at_the_edge_of_a_pop(monkeypatch):
     pop = dict(kind="pop", x=155, y=0, age=0.05)
     assert tuple(policy_with_intent(monkeypatch, RIGHT).act(scene(pop))) == (0, ATTACK, LEFT)

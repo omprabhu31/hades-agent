@@ -1,5 +1,5 @@
 # 304: the area in which an enemy's launch counts as seen
-Status: IN PROGRESS (in review)
+Status: DONE (reviewed twice, not yet live)
 Owner: Codex
 ## Goal
 The policy is told of the launches a player sees, also near the edge of the picture. First kind: Elysium's Splitters (`SplitShotUnit`, `SplitShotUnitElite`), of whose launches 49 of 79 in live115 and 42 of 64 in live116 never reached the policy (266).
@@ -57,13 +57,16 @@ I inspected the contact sheets and individual stills below. Times are approximat
 | live117 | 1393 | room_0028 | 8.67–8.80 | Top | Visible | Visible on release |
 | live118 | 4127 | room_0072 | 13.63 | Right | Visible | Unclear |
 | live118 | 4128 | room_0072 | 18.01 | Right | Partly visible against the white bank | Visible |
+| live120 | 1319 | room_0027 | 14.51 | Bottom | Visible | Visible |
 | live120 | 1320 | room_0027 | 16.40 | Left | Visible | Visible |
 | live121 | 1185 | room_0029 | 27.74 | Bottom | Visible | Visible |
 | live123 | 3124 | room_0064 | 38.12 | Right | Visible | Visible |
 
+Small figures of a desktop program lay over the lower right of the user's screen in some recordings. They partly cover two of the 44 added launches (live118 sequence 4158, live115 sequence 4887). The game itself draws both casters there, so the gate stays.
+
 ### Open-loop threat replay
 
-The Splitter threat model runs at recorded combat action frames with the old recorded notices and old wind-up box, then with the added notices and the wider wind-up box. Probe deaths and damage label the outcomes. A burst counts within 110 units in the model's ellipse, with a matching pop or predicted impact and a warning 0.05 to 0.24 s before the shards arrive. A damaging orb hit counts as warned when an estimated orb reaches the recorded impact location within 64 units and the forecast is available 0.05 to 0.30 s before it. This tracks warning coverage on the recorded path. Actual evasions and HP saved require a live session.
+The Splitter threat model runs at recorded combat action frames with the old recorded notices and old wind-up box, then with the added notices and the wider wind-up box. Probe deaths and damage label the outcomes. A burst counts within 110 units in the model's ellipse, with a matching pop or predicted impact and a warning 0.05 to 0.24 s before the shards arrive. A damaging orb hit counts as warned when an estimated orb reaches the recorded impact location within 64 units and the forecast is available 0.05 to 0.30 s before it. This tracks warning coverage on the recorded path. Actual evasions and HP saved require a live session: the gain here is three orb hits, which is few.
 
 | Session | Splitter room visits | Decisions | Near bursts warned, old → new | Orb hits warned, old → new |
 | --- | ---: | ---: | ---: | ---: |
@@ -73,6 +76,8 @@ The Splitter threat model runs at recorded combat action frames with the old rec
 | Total | 11 | 6,520 | 18 → 18 of 20 | 2 → 5 of 8 |
 
 ### Reproduction and verification
+
+The extracts of live117, 119, 120, 121 and 123 were made before the last version of `collect.py`. They serve `audit.py`; collect them again before running `replay.py` on them.
 
 From the implementation checkout, the private `runtime/analysis/304/py` wrapper sets `PYTHONPATH=.` and uses the project Python, with the requested lock and nice priority if Hades is running.
 
@@ -96,3 +101,6 @@ The work was offline. The acceptance check used nearby camera observations and c
 ## Live check
 `runtime/analysis/304/audit.py LIVE` on the first session with it: the notices recorded are those the wider gate lets through (all but one or two), and none has its caster less than 85 units from an edge. Then orb hits he was warned of (`replay.py`; 2 of 8 before, 5 of 8 in the replay). Revert if a notice comes from outside the picture.
 ## Reviews
+- Claude: merge after fixes, no fault in the code. Asked for tests that the other cues keep the old area in a wide picture and that the least clearances hold when zoomed in, and for the notes above on the desktop figures, the older extracts, the small gain and live120 sequence 1319.
+- Antigravity: merge, no fault in the code; the same tests, and one for a launch during a pan. Repeated the audit and the replay with the same figures, looked at the 13 clips of the table and six more. On live115, 116 and 118, 27 of 6,520 decisions got a new price for a step, none of them needless as far as it could tell. Pops keep the old area, so an orb launched near the edge may be forecast a little longer than it flies: watch for it live.
+- The lead added the tests (each of seven deliberate faults in the area code is now caught) and the notes; these were not reviewed again.
