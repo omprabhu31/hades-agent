@@ -63,6 +63,83 @@ def test_he_stays_where_he_is_when_dry_fighting_or_busy(monkeypatch, change, dry
     assert macro.leave_lava() is dry
 
 
+def test_he_waits_for_the_red_edge_to_fade_before_he_walks_on(monkeypatch):
+    macro, state = _in_river(monkeypatch, RIVER, wet=lambda x, y: True)
+    out = {}
+
+    def fading(obs):
+        if obs["hero"]["x"] > 100:
+            out.setdefault("at", state["clock"])
+        return {**obs, "hero": {**obs["hero"], "lava": "at" not in out or state["clock"] < out["at"] + 0.8}}
+
+    dressed = macro._snapshot
+    macro._snapshot = lambda: (lambda obs, *rest: (fading(obs), *rest))(*dressed())
+    macro.obs = lambda: macro._snapshot()[0]
+    assert macro.leave_lava()
+    assert 100 < state["pos"][0] < 170 and abs(state["pos"][1]) < 5
+
+
+def test_he_walks_on_where_the_map_is_far_off(monkeypatch):
+    macro, state = _in_river(monkeypatch, [(-400, -900), (-5, -900), (-5, 900), (-400, 900)], wet=lambda x, y: x < 55)
+    assert macro.leave_lava()
+    assert state["pos"][0] >= 55
+
+
+def test_a_strip_too_narrow_to_stand_on_is_not_the_way(monkeypatch):
+    macro, state = _in_river(monkeypatch, RIVER, wet=lambda x, y: -400 < x < 100 or 125 < x < 700)
+    grid = planner.RoomGrid({"room": "B_Test", "gap_polygons": [], "blocking_polygons": [], "lava_polygons": [
+        {"id": 1, "vertices": RIVER}, {"id": 2, "vertices": [(125, -900), (700, -900), (700, 900), (125, 900)]}]})
+    macro._geometry_view = lambda obs: (grid, None)
+    assert macro.leave_lava(timeout=8)
+    assert state["pos"][0] < -400
+
+
+def test_an_armed_plate_on_the_nearer_bank_sends_him_elsewhere(monkeypatch):
+    macro, state = _in_river(monkeypatch, RIVER, wet=lambda x, y: -400 < x < 100)
+    dressed = macro._snapshot
+
+    def with_plates():
+        obs, *rest = dressed()
+        return {**obs, "traps": [{"id": k, "name": "SpikeTrap", "x": 130.0, "y": 100.0 * k, "disabled": False}
+                                 for k in range(-9, 10)]}, *rest
+
+    macro._snapshot = with_plates
+    macro.obs = lambda: with_plates()[0]
+    macro.leave_lava(timeout=8)
+    assert max(x for _, x, _ in state["trail"]) < 30 and state["pos"][0] < -400
+
+
+def test_he_stops_when_a_screen_opens_on_the_way(monkeypatch):
+    macro, state = _in_river(monkeypatch, RIVER, wet=lambda x, y: -400 < x < 100)
+    dressed = macro._snapshot
+
+    def with_screen():
+        obs, *rest = dressed()
+        return {**obs, "screens": ["Dialog"] if obs["hero"]["x"] > 40 else []}, *rest
+
+    macro._snapshot = with_screen
+    macro.obs = lambda: with_screen()[0]
+    assert not macro.leave_lava()
+    assert state["pos"][0] < 100
+
+
+def test_without_a_map_or_a_visible_tile_he_does_not_guess(monkeypatch):
+    macro, state = _in_river(monkeypatch, RIVER, wet=lambda x, y: True)
+    macro._geometry_view = lambda obs: (None, None)
+    assert not macro.leave_lava()
+    assert state["pos"] == [0.0, 0.0]
+
+
+@pytest.mark.parametrize("reached, lava, called", [(False, True, 1), (False, False, 0), (None, True, 0), (True, True, 0)])
+def test_a_planned_walk_that_fails_in_lava_leaves_it(monkeypatch, reached, lava, called):
+    macro, _ = _in_river(monkeypatch, RIVER, wet=lambda x, y: lava)
+    left = []
+    macro._planned_walk = lambda *a, **k: reached
+    macro.leave_lava = lambda *a, **k: left.append(1)
+    assert macro._walk_geometry(1, 2, 3, 4) is reached
+    assert len(left) == called
+
+
 def test_a_talk_that_ends_in_lava_does_not_leave_him_there(monkeypatch):
     macro, *_ = _talk_fixture(monkeypatch, lambda p: False)
     macro.walk_to = lambda *a, **k: False
