@@ -169,7 +169,7 @@ def fuse_zones(obs):
         for row in obs.get(key) or ():
             name = row.get("name") or ""
             if (row.get("disabled") or row.get("x") is None or row.get("y") is None
-                    or not (row.get("fusing") or name.startswith(("BloodMine", "ImpulseMine")))
+                    or walkgraph.small_mine(row) or not (row.get("fusing") or name.startswith("ImpulseMine"))
                     or hazard_class(row) != "fuse"):
                 continue
             radius, scale = blast_shape(name)

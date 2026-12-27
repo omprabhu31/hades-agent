@@ -79,7 +79,7 @@ def test_input_guard_tries_another_lava_exit_when_a_fuse_blocks_the_shortest(mon
     monkeypatch.setattr(planner, "load", lambda room: grid)
     obs = {"room": {"name": "B_Test", "combat": True},
            "hero": {"x": 90, "y": 12.5}, "doors": [{"id": 10, "x": 425, "y": 12.5}],
-           "traps": [{"name": "BloodMine", "x": -220, "y": 12.5}]}
+           "traps": [{"name": "ImpulseMine", "x": -220, "y": 12.5}]}
     view = navigation.LavaView(obs, grid)
     assert view.escape((90, 12.5), navigation.COMBAT_GUARD_STEP)[1] == 5
     nav = navigation.Navigator({}, {})
@@ -351,7 +351,7 @@ def test_unusable_boat_route_leaves_legacy_approach_available(monkeypatch, mappe
     assert walks == [(425, 12.5)]
 
 
-def test_fusing_blood_mine_dodge_chooses_dry_alternate_dash(monkeypatch):
+def test_lit_barrel_dodge_chooses_dry_alternate_dash(monkeypatch):
     from test_policy_heuristic import scene
 
     grid = planner.RoomGrid({
@@ -363,7 +363,7 @@ def test_fusing_blood_mine_dodge_chooses_dry_alternate_dash(monkeypatch):
     monkeypatch.setattr(planner, "load", lambda room: grid)
     obs = scene((600, 0))
     obs.update(room={"name": "B_Test", "combat": True}, doors=[{"id": 10, "x": 425, "y": 12.5}],
-               traps=[{"name": "BloodMine", "x": 0, "y": 200, "fusing": True}])
+               traps=[{"name": "BlastCubeFused", "x": 0, "y": 200, "fusing": True}])
     action = HeuristicPolicy().act(obs)
     assert tuple(action[:2]) == (3, DASH)
     sent = navigation.Navigator({}, {}).adjust(action, obs, frame=1, paused=True)
