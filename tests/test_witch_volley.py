@@ -1,5 +1,7 @@
 """Leave the elite Witch volley's lane and stay out until its last bolt has passed (handoff 145).
 
+Since handoff 294 only in the Furies' rooms.
+
 All three bolts fly down one lane, from the Witch through where the hero
 stood when the charge began (measured on live084-088, runtime/analysis/145)."""
 import math
@@ -22,7 +24,7 @@ def witch(x=400, y=0, name="LightRangedElite", pose_age=0.05):
     return enemy
 
 
-def obs(*enemies, room="A_Combat13", hero=(0, 0)):
+def obs(*enemies, room="A_Boss01", hero=(0, 0)):
     return {"room": {"name": room, "depth": 9, "combat": True},
             "hero": {"x": hero[0], "y": hero[1], "angle": 0, "health": 100},
             "hud": {"ammo": 0}, "enemies": list(enemies), "traps": [], "breakables": [], "projectiles": []}
@@ -284,37 +286,3 @@ def test_the_chosen_steps_miss_bolts_aimed_at_the_hero_at_release(action, spread
     if spread == 0.0:
         assert bolts_hit(off, 14, action, tracking=True)
     assert not bolts_hit(fresh(), 14, action, tracking=True, spread=spread)
-
-
-def run(policy, view, decisions, charging):
-    moves = []
-    for decision in range(decisions):
-        for enemy in view["enemies"]:
-            if charging and decision < 3:
-                enemy["windup"] = {"name": CHARGE, "ago": round(0.1 * decision, 2)}
-            else:
-                enemy.pop("windup", None)
-        move, button, _ = map(int, policy.act(view))
-        moves.append((move, (view["hero"]["x"], view["hero"]["y"])))
-        if move and button == IDLE:
-            dx, dy = combat_direction(move - 1)
-            view["hero"]["x"] += 50 * dx
-            view["hero"]["y"] += 50 * dy
-    return moves
-
-
-@pytest.mark.parametrize("on", [True, False])
-def test_a_full_decision_leaves_the_lane_during_the_press(on):
-    """Through act(), during the press (live088 A_Combat13): the press used to walk the lane in."""
-    policy = HeuristicPolicy()
-    policy.witch_volley_steps = on
-    view = obs(witch(x=1100, pose_age=None))
-    run(policy, view, 16, charging=False)  # walks in along y = 0; no swing, so the press starts
-    assert policy._witch_pressing
-    moves = run(policy, view, 8, charging=True)
-    in_lane = [position for move, position in moves if abs(position[1]) < HIT]
-    if on:
-        assert len(in_lane) <= 3  # out within three decisions of the pose, diagonally
-        assert math.dist((view["hero"]["x"], view["hero"]["y"]), (1100, 0)) <= 240  # and in swing range
-    else:
-        assert len(in_lane) == len(moves)

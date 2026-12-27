@@ -31,8 +31,8 @@ def walk_path(position, heading, seconds, distance=np.inf):
     return np.asarray(position) + walked[:, None] * np.asarray(heading)
 
 
-def expected_hits(paths, pellets):
-    """Expected hits on each path. `paths` is (n, len(TIMES), 2).
+def expected_hits(paths, pellets, *, speed=SPEED, since=0.0):
+    """Expected hits on each path from `since` on. `paths` is (n, len(TIMES), 2).
 
     `pellets` are (x, y, angle in radians, seconds until launch), with x, y
     the place now, or the muzzle of one still to come."""
@@ -41,7 +41,7 @@ def expected_hits(paths, pellets):
         return np.zeros(len(paths))
     x, y, angle, wait = np.asarray(pellets, float).T
     ux, uy = np.cos(angle), -np.sin(angle)
-    flown = np.maximum(0.0, TIMES[:, None] - wait) * SPEED
+    flown = np.maximum(0.0, TIMES[:, None] - wait) * speed
     dx = paths[:, :, 0, None] - (x + flown * ux)
     dy = paths[:, :, 1, None] - (y + flown * uy)
     along, across = np.abs(dx * ux + dy * uy), np.abs(dx * uy - dy * ux)
@@ -51,5 +51,5 @@ def expected_hits(paths, pellets):
     error = _POSITION_ERROR + _TURN_ERROR * flown
     inside = np.minimum(np.clip((reach_across + error - across) / (2 * error), 0.0, 1.0),
                         np.clip((reach_along + _POSITION_ERROR - along) / (2 * _POSITION_ERROR), 0.0, 1.0))
-    weight = np.interp(TIMES, (_SOON, _LATE), (1.0, _LATE_WEIGHT))[:, None] * (TIMES[:, None] >= wait)
+    weight = np.interp(TIMES, (_SOON, _LATE), (1.0, _LATE_WEIGHT))[:, None] * (TIMES[:, None] >= np.maximum(wait, since))
     return (inside * weight).max(axis=1).sum(axis=1)
