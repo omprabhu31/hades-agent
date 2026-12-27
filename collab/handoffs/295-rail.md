@@ -30,4 +30,9 @@ Full suite on the joined branch before review: 5,498 passed, 10 skipped, 1 xfail
 - The special boons' band is level with the two weakest Calls, not below them; the comment said otherwise. Casts reach 56, so it stays at 57.
 Left: Rocket Bomb flies straight and bursts on the first foe, which `bomb_covers` does not know; right after a hit from close by, the sword's rules choose the press; the courtyard's 45 s can run to about 75 s, because the clock is read between tries.
 
-**Grok (fighting half): open.**
+**Grok (fighting half, at `36ef9556`): merge after fixes.** With the sword, 16,000 logged decisions of live120 and live121 replay the same as on main. Its findings:
+- The clock without the drawn count, as above: fixed.
+- "The immortal Hydra head is shot when it is alone": not a fault. `HydraHeadImmortal*` is the main head, which has to be killed; it takes no damage only while side heads live, and `_hydra_goals` drops it from the targets for that time.
+- Bosses in a phase without damage (Theseus during his god's call) are shot at, as the sword swings at them: left.
+- Where a bomb lands, and whether standing to shoot pays, are for the live check. A Call waits until he lets go of the trigger: left.
+The fixes were tested, not reviewed again.
