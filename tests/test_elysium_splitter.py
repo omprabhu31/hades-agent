@@ -1,7 +1,10 @@
 """Chosen movement through the normal policy entry point."""
+import pytest
+
 from agent.env.actions import ATTACK, DASH, IDLE
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
+from agent.policy.elysium_splitter import SplitterThreat
 
 RIGHT, UP, LEFT = 1, 3, 5
 
@@ -63,6 +66,26 @@ def test_last_part_of_drawn_charge_changes_the_chosen_step(monkeypatch):
     assert policy_with_intent(monkeypatch, RIGHT, IDLE).act(scene(enemies=[enemy]))[0] == RIGHT
     enemy["windup"]["ago"] = 0.45
     assert policy_with_intent(monkeypatch, RIGHT, IDLE).act(scene(enemies=[enemy]))[0] != RIGHT
+
+
+@pytest.mark.parametrize(("point", "drawn"), [
+    ((1000, 0), True), ((-950, 0), True), ((0, -440), True), ((0, 530), True),
+    ((1100, 0), False), ((-1005, 0), False), ((0, -451), False), ((0, 540), False),
+])
+def test_splitter_windup_uses_the_wider_known_picture_only(point, drawn):
+    enemy = dict(id=7, name="SplitShotUnit", x=point[0], y=point[1], angle=180,
+                 windup=dict(name="EnemyWretchCasterAttackCharge_SplitShot", ago=0.45))
+    view = dict(x=0, y=0, halfWidth=1199.5, halfHeight=674.5)
+    obs = dict(scene(enemies=[enemy]), view=view)
+    threat = SplitterThreat()
+
+    def unobstructed(_point, _angle, reach):
+        return reach
+
+    assert bool(threat.observe(obs, (0, 0), 1.0, unobstructed)) is drawn
+    assert not threat.observe(dict(obs, view=None), (0, 0), 1.0, unobstructed)
+    enemy["name"] = "HeavyRanged"
+    assert not threat.observe(obs, (0, 0), 1.0, unobstructed)
 
 
 def test_safe_stationary_swing_is_preserved_at_the_edge_of_a_pop(monkeypatch):

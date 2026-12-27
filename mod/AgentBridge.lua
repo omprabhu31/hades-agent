@@ -389,17 +389,31 @@ end
 -- near the hero and inside the last picture known in this room.
 -- agent/macro/styx.py has the same two numbers (PICTURE_HALF).
 local PictureHalfWidth, PictureHalfHeight = 800, 400
+-- Launches checked against recorded footage (handoff 304). Other cues,
+-- including the Splitters' pops, use the original inset.
+local WideLaunchUnits = { SplitShotUnit = true, SplitShotUnitElite = true }
 local function inPicture(x, y, view)
   return math.abs(x - view.x) <= math.min(PictureHalfWidth, view.halfWidth - 100)
     and math.abs(y - view.y) <= math.min(PictureHalfHeight, view.halfHeight - 115)
 end
 
-local function cueOnScreen(x, y)
+local function inLaunchPicture(x, y, view)
+  -- Same HUD insets and upper limit as the Splitters' wind-up in Python.
+  local wide, high = view.halfWidth, view.halfHeight
+  local dx, dy = x - view.x, y - view.y
+  return dx >= -wide + math.max(100, 2 * wide * (160 / 1920)) and dx <= wide - 100
+    and dy >= -math.min(450, high - 115) and dy <= high - math.max(115, 2 * high * (110 / 1080))
+end
+
+local function cueOnScreen(x, y, launchUnit)
   local run = CurrentRun
   local hero = run and run.Hero
   if hero == nil or type(x) ~= "number" or type(y) ~= "number" then return false end
   local known, view = pcall(cameraView, run)
-  if known and view then return inPicture(x, y, view) end
+  if known and view then
+    if WideLaunchUnits[launchUnit] then return inLaunchPicture(x, y, view) end
+    return inPicture(x, y, view)
+  end
   local hx, hy = loc(hero.ObjectId)
   if hx == nil or hy == nil or math.abs(x - hx) > PictureHalfWidth or math.abs(y - hy) > PictureHalfHeight then return false end
   local trace = AB.CameraTrace
@@ -1581,7 +1595,7 @@ AB.SplitShotEvents = {}
 local function noteSplitShot(row)
   local room = CurrentRun and CurrentRun.CurrentRoom
   if not (room and room.Encounter and room.Encounter.InProgress
-      and GetTopScreenName({}) == "InGameUI" and cueOnScreen(row.x, row.y)) then return end
+      and GetTopScreenName({}) == "InGameUI" and cueOnScreen(row.x, row.y, row.launchUnit)) then return end
   row.time, row.room = now(), room
   local events = AB.SplitShotEvents
   events[#events + 1] = row
@@ -1643,7 +1657,8 @@ function AB.Snapshot()
   for _, cue in ipairs(AB.SplitShotEvents) do
     if cue.room == run.CurrentRoom and now() - cue.time <= 0.30 then
       recent[#recent + 1] = cue
-      if obs.screen == "InGameUI" and (obs.room or {}).combat and cueOnScreen(cue.x, cue.y) then
+      if obs.screen == "InGameUI" and (obs.room or {}).combat
+          and cueOnScreen(cue.x, cue.y, cue.launchUnit) then
         obs.splitShotEvents = obs.splitShotEvents or {}
         local rows = obs.splitShotEvents
         rows[#rows + 1] = { kind = cue.kind, x = cue.x, y = cue.y,
@@ -2851,7 +2866,8 @@ OnWeaponFired{ function(triggerArgs)
       local bearing = angle(owner.ObjectId)
       if bearing ~= nil then
         noteSplitShot({ kind = "launch", x = x, y = y,
-                        bearing = bearing, elite = enemy.Name == "SplitShotUnitElite" })
+                        bearing = bearing, elite = enemy.Name == "SplitShotUnitElite",
+                        launchUnit = enemy.Name })
       end
     end
     if triggerArgs.ProjectileName ~= nil then

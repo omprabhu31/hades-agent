@@ -3275,6 +3275,50 @@ def test_bridge_cue_gate_follows_the_picture(lua):
     assert facing() == (True, False)
 
 
+@pytest.mark.parametrize("name", ["SplitShotUnit", "SplitShotUnitElite"])
+def test_splitter_launch_uses_the_wider_known_picture_only(lua, name):
+    follow_hero(lua, CLAMPS["rectangle"], 0, zoom=0.8)
+    lua.globals().splitterName = name
+    lua.execute("""
+      CurrentRun.CurrentRoom.Name = "C_Combat14"
+      CurrentRun.CurrentRoom.Encounter = { InProgress = true }
+      splitter = { ObjectId = 30, Name = splitterName, Health = 100, MaxHealth = 100 }
+      ActiveEnemies[30] = splitter
+      function launch(x, y)
+        locs[30] = { X = x, Y = y }
+        FireEvent(splitter, "SplitShotWeapon", 1, "SplitShotWeapon")
+      end
+      launch(1000, 0)
+      launch(-950, 0)
+      launch(0, -440)
+      launch(0, 530)
+      launch(1101, 0)
+      launch(-1005, 0)
+      launch(0, -451)
+      launch(0, 540)
+      for _, hook in ipairs(projectileDeathHooks) do
+        hook({ name = "SplitShotWeapon", AttackerTable = splitter, LocationX = 1000, LocationY = 0 })
+      end
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert [(row.x, row.y) for row in obs.splitShotEvents.values()] == [
+        (1000, 0), (-950, 0), (0, -440), (0, 530),
+    ]
+    assert all(row.kind == "launch" and row.launchUnit is None for row in obs.splitShotEvents.values())
+
+    lua.execute("""
+      PanCamera({ Id = 1, Duration = 5 })
+      assert(AgentBridge.Snapshot().splitShotEvents == nil)
+      _worldTime = 8.4
+      launch(1000, 0)
+      launch(600, 0)
+      _worldTime = 8.5
+      LockCamera({ Id = 1, Duration = 0 })
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert [row.x for row in obs.splitShotEvents.values()] == [600]
+
+
 def test_weapon_kits_export_drawn_prices_and_live_prompts_only():
     rt = lupa52.LuaRuntime(unpack_returned_tuples=True)
     rt.execute(STUBS + """
