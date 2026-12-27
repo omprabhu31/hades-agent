@@ -512,6 +512,7 @@ ISLAND_PLAN_EXPANSIONS = 1536
 ISLAND_ESCALATION_EXPANSIONS = 1536
 MAX_PENDING_SEARCHES = 4
 MAX_SEARCH_HOLDS = 3
+MAX_SPEAR_GAP_SEARCH_HOLDS = 12
 MAX_ISLAND_SEARCH_SLICES = 64  # cumulative pending slices per enemy in a room visit
 # Charge completed searches too, so repeated terminal results and new enemy
 # IDs cannot make the total ordinary search work unbounded.
@@ -871,7 +872,7 @@ class CombatApproach:
         return self._view
 
     def move(self, obs, position, enemy, attack_range, can_cast, *, infer_stalls,
-             cast_range=0, cast_ok=None, island=False, bank_guard=None, replan=False, magma=()):
+             cast_range=0, cast_ok=None, island=False, bank_guard=None, replan=False, magma=(), spear_gap=False):
         self.no_route = False
         self.short_bank_pulse = False
         self.route_adopted = False
@@ -1244,6 +1245,10 @@ class CombatApproach:
                         legs = None  # defer this target just as for an exhausted search
                     else:
                         self._island_pending = True
+                elif spear_gap and self._search_holds < MAX_SPEAR_GAP_SEARCH_HOLDS:
+                    # Direct pursuit backs out of the gap while the search
+                    # finds the way through. Give it a bounded wait instead.
+                    self._search_holds += 1
                 elif self._search_holds < MAX_SEARCH_HOLDS and not pending.widened:
                     # The room-wide search (handoff 106) is a long shot: keep
                     # moving as before it existed until it returns a route.
