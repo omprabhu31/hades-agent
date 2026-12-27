@@ -2215,6 +2215,11 @@ local function isWindupAuxiliaryFire(pose, weapon)
   return false
 end
 
+-- Brimstones and Snakestones fire a weapon without a projectile each time they
+-- are hit: all 195 such fires of live120 and live121 came with a hit on them.
+local HitFiringCrystals = { HeavyRanged = true, HeavyRangedElite = true,
+                            HeavyRangedForked = true, HeavyRangedForkedElite = true }
+
 -- Shots an enemy owns without making a move for them: his own wind-up stays
 -- drawn, and he has not just attacked. The god who helps Theseus in his second
 -- phase strikes set places in the arena from a thread of its own (TheseusGodAI,
@@ -2800,6 +2805,8 @@ OnWeaponFired{ function(triggerArgs)
     if kind then confirmGroundWarning(owner.ObjectId, weapon, kind, triggerArgs) end
     local enemy = ActiveEnemies and ActiveEnemies[owner.ObjectId]
     local cues = enemy and AB.UnitCues[enemy]
+    -- A crystal that is hit has not attacked (299).
+    local struck = enemy and triggerArgs.ProjectileName == nil and HitFiringCrystals[enemy.Name]
     local background = isBackgroundFire(weapon)
     if cues and not background then
       if not isWindupAuxiliaryFire(cues.pose, weapon) then cues.pose = nil end
@@ -2818,7 +2825,7 @@ OnWeaponFired{ function(triggerArgs)
       local x, y = loc(owner.ObjectId)
       seenLaunch = activeEnemy(owner.ObjectId) ~= nil and cueOnScreen(x, y)
     end
-    if seenLaunch and not background then
+    if seenLaunch and not background and not struck then
       AB.Fired[owner.ObjectId] = now()
     end
     -- A Brimstone launch counts only while that crystal is drawn and inside

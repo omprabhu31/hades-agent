@@ -2156,6 +2156,23 @@ def test_beam_fire_exports_the_drawn_brimstone_line(lua):
     """)
 
 
+@pytest.mark.parametrize("name,struck", [
+    ("HeavyRanged", True), ("HeavyRangedElite", True), ("HeavyRangedForked", True),
+    ("HeavyRangedForkedElite", True), ("ShadeSpearUnit", False)])
+def test_a_crystal_that_is_hit_has_not_attacked(lua, name, struck):
+    """It fires a weapon without a projectile then (handoff 299)."""
+    lua.execute(f'_worldTime = 10; ActiveEnemies[7].Name = "{name}"')
+    run_one_tick(lua)
+    fire(lua, 7, "HeavyRangedWeaponFork", weapon="HeavyRangedWeaponFork")
+    lua.execute("_worldTime = 10.4")
+    fire(lua, 7, weapon="HeavyRangedOnHit")
+    row = lua.eval("AgentBridge.Snapshot().enemies[1]")
+    assert row.firedAgo == (0.4 if struck else 0)
+    fire(lua, 7, "HeavyRangedWeaponFork", weapon="HeavyRangedWeaponFork")
+    row = lua.eval("AgentBridge.Snapshot().enemies[1]")
+    assert row.firedAgo == 0 and row.windup is None
+
+
 def test_brimstone_launch_is_judged_when_it_fires_not_from_the_last_snapshot(lua):
     lua.execute("""
       _worldTime = 10

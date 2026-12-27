@@ -255,3 +255,119 @@ def test_behind_a_wall_he_does_not_wait_for_good(monkeypatch):
         monkeypatch.setattr(policy._fans, "burns", burns)
         seen.append(int(policy.act(obs)[0]))
     assert not any(seen[:30]) and 5 in seen[40:], str(seen)
+
+
+def test_a_burn_without_a_fan_is_laid_to_the_nearest_crystal_that_can_reach_him():
+    near, far, seen = crystal(ident=1), crystal(x=1500, ident=2), crystal(x=500, ident=3)
+
+    def burnt(wall):
+        fans = Fans()
+        watch(fans, 7.0, (600, 0), near, far, seen)
+        watch(fans, 10.0, (600, 0), seen)  # the two others are out of view
+        fans.burnt(10.0, (600, 0), wall)
+        return fans
+    fans = burnt(clear)
+    closed = math.degrees(math.atan2(360, 600)) - 0.9 * TURN
+    assert list(fans.fans) == [1] and fans.fans[1].beams == pytest.approx([-closed, 0, closed])
+    assert fans.on_him(10.0, (600, 0), clear)
+    assert fans.burns(10.0, still, 1.0, clear) >= 8  # it goes on burning
+    assert list(burnt(lambda place, *_: 300 if place == (0, 0) else 1300).fans) == [2]  # behind a wall
+    fans = Fans()
+    watch(fans, 10.0, (600, 0), crystal(x=600 + 1400))
+    watch(fans, 10.1, (600, 0))
+    fans.burnt(10.1, (600, 0), clear)
+    assert not fans.fans  # out of its reach
+
+
+@pytest.mark.parametrize("since,known", [(FUSE - 0.1, True), (FUSE + 0.1, False)])
+def test_a_crystal_back_in_view_can_still_have_fired_unseen(since, known):
+    fans, unit = Fans(), crystal()
+    watch(fans, 9.0, (600, 0), unit)
+    watch(fans, 10.0, (600, 0))
+    watch(fans, 10.0 + since, (600, 0), unit)
+    fans.burnt(10.0 + since, (600, 0), clear)
+    assert bool(fans.fans) == known
+
+
+@pytest.mark.parametrize("row", [True, False])
+def test_whether_an_unseen_crystal_still_has_a_row_does_not_matter(row):
+    fans, unit = Fans(), crystal()
+    watch(fans, 10.0, (600, 0), unit)
+    watch(fans, 10.1, (600, 0), *[unit] * row, lost={1})
+    fans.burnt(10.1, (600, 0), clear)
+    assert list(fans.fans) == [1]
+    fans = Fans()
+    watch(fans, 10.1, (600, 0), *[unit] * row, lost={1})  # one he has never seen
+    fans.burnt(10.1, (600, 0), clear)
+    assert not fans.fans
+
+
+def test_a_crystal_gone_from_the_picture_or_the_room_is_forgotten():
+    for change in ({"fell": True}, {"visit": 2}):
+        fans = Fans()
+        watch(fans, 10.0, (600, 0), crystal())
+        watch(fans, 10.1, (600, 0), **change)
+        fans.burnt(10.1, (600, 0), clear)
+        assert not fans.fans
+
+
+def test_on_him_asks_for_a_burning_beam_that_reaches_him():
+    fans = fired()
+    assert not fans.on_him(10.1, (600, 0), clear)
+    assert fans.on_him(10.0 + WARM, (600, 0), clear)
+    assert not fans.on_him(10.0 + WARM, (600, 150), clear)
+    assert not fans.on_him(10.0 + WARM, (600, 0), lambda *_: 300)
+    assert not fans.on_him(10.0 + WARM, (1500, 0), clear)
+
+
+def test_a_launch_he_sees_takes_the_place_of_a_guess():
+    fans = Fans()
+    watch(fans, 10.0, (600, 0), crystal())
+    watch(fans, 10.1, (600, 0))
+    fans.burnt(10.1, (600, 0), clear)
+    guess = fans.fans[1]
+    watch(fans, 10.2, (600, 0), crystal(firedAgo=10.2 - guess.launch - 0.2))
+    assert not fans.fans[1].felt and len(fans.fans[1].beams) == 3
+
+
+def burning(policy, losses, sick=(), gap=0.1):
+    """He has gone from (800, 0) to (1200, 0): the crystal is off the picture."""
+    hp, now, actions = 200, 0.0, []
+    for step, loss in enumerate(losses):
+        obs = scene(now, hero=(1200 if step else 800, 0))
+        del obs["enemies"][0]["firedAgo"]
+        hp -= loss
+        obs["hero"].update(hp=hp, poisoned=step in sick)
+        obs["elapsed_frames"] = round(gap / 0.05)
+        actions.append(tuple(map(int, policy.act(obs)[:2])))
+        now += gap
+    return bool(policy._fans.fans), actions
+
+
+@pytest.mark.parametrize("losses,felt", [
+    ((0, 0, 9, 9), True),
+    ((0, 0, 9, 0), False),  # a blow
+    ((0, 0, 9, 0, 9), False),
+    ((0, 0, 20, 20), False),  # saws
+    ((0, 0, 191, 9), False),  # his death
+])
+def test_two_small_losses_running_are_a_beam_he_did_not_see(monkeypatch, losses, felt):
+    assert burning(policy_with_intent(monkeypatch), losses)[0] == felt
+
+
+def test_he_leaves_the_beam_he_feels(monkeypatch):
+    """Standing is what he meant: only the felt beam makes him go."""
+    assert not any(move for move, _ in burning(policy_with_intent(monkeypatch), (0, 0, 0, 0, 0))[1])
+    assert any(move for move, _ in burning(policy_with_intent(monkeypatch), (0, 0, 9, 9, 9))[1][3:])
+
+
+@pytest.mark.parametrize("sick", [{2}, {3}, {1}])
+def test_a_loss_with_poison_before_or_after_it_says_nothing(monkeypatch, sick):
+    assert not burning(policy_with_intent(monkeypatch), (0, 0, 9, 9), sick)[0]
+
+
+def test_lying_poison_and_a_long_decision_say_nothing(monkeypatch):
+    assert not burning(policy_with_intent(monkeypatch), (0, 0, 9, 9), gap=0.5)[0]
+    policy = policy_with_intent(monkeypatch)
+    monkeypatch.setattr(policy, "_lying_poison", lambda *_: [((1200.0, 0.0), 100.0, 1.0)])
+    assert not burning(policy, (0, 0, 9, 9))[0]

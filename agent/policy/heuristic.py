@@ -333,6 +333,9 @@ _FAN_DASH = 2  # burns that a dash must save
 _FAN_SWING = 1  # burns that a swing may cost
 _FAN_DODGE = 4  # burns that must be at stake to turn another dodge (a burn is 2 HP)
 _FAN_DOSE, _GAS_DOSES = 10.0, 0.8  # burns that a dose of poison counts for, seconds between two (a dose takes up to 50 HP)
+_FAN_LOSS = 12  # health lost to closed fans between two decisions: 1 to 10 in live120 and live121; a saw takes 20
+_FAN_DRIFT = 50.0  # a crystal does not leap: this near the edge and not to be seen, it has gone
+_FAN_GAP = 0.35  # game seconds: a decision that took longer says nothing about when the health went
 _FAN_LAG = 0.1  # seconds from a decision to the first step
 # Behind a wall he is safe and would wait there for good. Kept standing for so
 # many seconds, he lets a way cost some burns for as many again.
@@ -2912,6 +2915,7 @@ class HeuristicPolicy:
         self._brim_side: dict = {}  # brimstone id -> +1 or -1 while leaving its beam
         self._brimstones = brimstones.Brimstones()
         self._fans = snakestones.Fans()
+        self._fan_hp = None, None, -math.inf, True, False  # visit, health, time, poisoned, a loss as from a beam
         self._wrath, self._pest_bombs = Wrath(), PestBombs()
         self._puddles, self._gas = Puddles(), GasClouds()
         self._puddle_side = 0, -math.inf  # which way round a puddle he walks, and when he last did
@@ -3960,7 +3964,7 @@ class HeuristicPolicy:
                 # Before the bridge's first picture a row may be of a crystal he has never seen.
                 self._fans.observe(_room_visit(raw_obs), self._game_now, position,
                                    raw_obs.get("enemies") if self._cue_view.pictured else (),
-                                   self._cue_view.lost_sight, self._fell)
+                                   self._cue_view.lost_sight, lambda place: self._fell(place, _FAN_DRIFT))
         if hero.get("petrified"):
             self._lava_bank_tap = 0
             self._lava_bank_taps.clear()
@@ -4243,6 +4247,8 @@ class HeuristicPolicy:
             beam_fuses = _fuse_rows(hazards)
             movement, button, aim = self._off_brimstone(
                 raw_obs, position, (movement, button, aim), beam_fuses)
+        if position is not None and self._in_styx():
+            self._feel_fan(raw_obs, hero, position)
         if position is not None and not self._call_protected and self._in_styx() and self._fans.fans:
             movement, button = self._out_of_fans(raw_obs, position, movement, button)
         if position is not None and room == _STADIUM:
@@ -11312,6 +11318,38 @@ class HeuristicPolicy:
                          and self._dash_clears_pits(obs, position, move)), 0)
         return (move, DASH, aim) if move else None
 
+    def _feel_fan(self, obs, hero, position):
+        """A beam that burns him although he saw nobody fire it (handoff 299).
+
+        Twice running: nothing else in the Temple takes a little health again
+        and again but poison, and he knows where that lies."""
+        visit, last, then, sick, burnt = self._fan_hp
+        now, hp, poisoned = self._game_now, visible_hud(obs).get("hp"), bool(hero.get("poisoned"))
+        wall = self._fan_wall(obs)
+        loss = (visit == _room_visit(obs) and hp and last is not None and 0 < last - hp <= _FAN_LOSS
+                and 0 < now - then <= _FAN_GAP and not sick and not poisoned and self._cue_view.pictured
+                and (obs.get("room") or {}).get("combat") is True and not self._fans.on_him(now, position, wall)
+                and not any(_PuddleZone(place, clear, y_scale=scale).clearance(position, position) < 1
+                            for place, clear, scale in self._lying_poison(0.0)))
+        self._fan_hp = _room_visit(obs), hp, now, poisoned, bool(loss)
+        if loss and burnt:
+            self._fans.burnt(now, position, wall)
+
+    def _fan_wall(self, obs):
+        """How far a beam gets from a place on a bearing, as `Fans` asks it."""
+        aligned, visit = self._combat_approach.terrain_view(obs)[2][0], _room_visit(obs)
+
+        def wall(place, bearing, reach):
+            key = visit, round(place[0]), round(place[1]), round(bearing) % 360
+            if not aligned:
+                return reach  # no walls known yet: nothing to keep
+            if key not in self._fan_walls:
+                if len(self._fan_walls) > 2000:
+                    self._fan_walls.clear()
+                self._fan_walls[key] = self._projectile_wall_stop(obs, place, key[3], reach)
+            return self._fan_walls[key]
+        return wall
+
     def _out_of_fans(self, obs, position, movement, button):
         """Leave a Snakestone's closing fan of beams, or dash through it (handoff 267).
 
@@ -11323,7 +11361,7 @@ class HeuristicPolicy:
             return movement, button
         dodging = self.reflex_movement and bool(movement) and not self._plain_approach(movement)
         now, fans, stride = self._game_now, self._fans, self._brimstone_stride()
-        aligned, visit = self._combat_approach.terrain_view(obs)[2][0], _room_visit(obs)
+        wall, visit = self._fan_wall(obs), _room_visit(obs)
         until = min(_FAN_AHEAD, max(fan.launch for fan in fans.fans.values()) + snakestones.FUSE - now)
 
         poison = [_PuddleZone(place, clear, y_scale=scale) for place, clear, scale in self._lying_poison(0.0)]
@@ -11339,16 +11377,6 @@ class HeuristicPolicy:
                 # The first dose comes at once, unless he has it already.
                 cost += _FAN_DOSE * (spent / _GAS_DOSES + (spent > 0 and not inside))
             return cost
-
-        def wall(place, bearing, reach):
-            key = visit, round(place[0]), round(place[1]), round(bearing) % 360
-            if not aligned:
-                return reach  # no walls known yet: nothing to keep
-            if key not in self._fan_walls:
-                if len(self._fan_walls) > 2000:
-                    self._fan_walls.clear()
-                self._fan_walls[key] = self._projectile_wall_stop(obs, place, key[3], reach)
-            return self._fan_walls[key]
 
         def room(start, move):
             """How far he can walk this way."""
