@@ -1,0 +1,129 @@
+from agent.env.actions import DASH, IDLE
+from agent.policy.fetch_stones import StoneFetch, detour_budget, detour_cost
+from agent.policy.heuristic import HeuristicPolicy
+
+
+DIO = {"name": "DionysusRangedTrait"}
+ZEUS = {"name": "ZeusRangedTrait"}
+
+
+def test_worth_by_boon_poms_and_stones_in_hand():
+    worth = lambda traits, ammo=0: detour_budget(traits, ammo, 540)
+    assert 0 == worth([]) < worth([ZEUS]) < worth([ZEUS, ZEUS]) < worth([DIO])
+    assert worth([DIO]) < worth([DIO, DIO])
+    assert worth([DIO] * 50) < 2 * worth([DIO])
+    assert worth([DIO], 2) < worth([DIO], 1) < worth([DIO])
+
+
+def test_first_lodged_stone_is_worth_more_with_zeus_or_no_boon():
+    for traits in ([], [ZEUS]):
+        assert detour_budget(traits, 0, 540, all_on_floor=True) == detour_budget([DIO], 0, 540)
+        assert detour_budget(traits, 1, 540, all_on_floor=True) == detour_budget(traits, 1, 540)
+    assert detour_budget([DIO], 0, 540, all_on_floor=True) == detour_budget([DIO], 0, 540)
+
+
+def test_only_seen_stones_count_as_on_the_floor():
+    fetch = StoneFetch()
+    visit = ("A_Boss01", 12)
+    first = {"id": 1, "name": "AmmoPack", "x": 1, "y": 0}
+    second = {**first, "id": 2, "x": 2}
+    fetch.observe(visit, 0, 2, (), lambda point: True)
+    fetch.observe(visit, 1, 0, [first, second], lambda point: point[0] <= 1)
+    assert not fetch.all_on_floor
+    fetch.observe(visit, 2, 0, [second], lambda point: point[0] > 1)
+    assert fetch.all_on_floor
+    assert set(fetch.visible) == {2}
+    fetch.observe(visit, 3, 0, [second], lambda point: True)
+    assert not fetch.all_on_floor
+    fetch.observe(("A_Boss02", 13), 4, 0, [second], lambda point: True)
+    assert not fetch.all_on_floor
+
+
+def test_price_is_extra_walk_out_of_reach_and_full_walk_in_reach():
+    assert detour_cost((0, 0), (300, 0), (600, 0), False) == 0
+    assert detour_cost((0, 0), (300, 0), (200, 0), True) == 215
+    assert detour_cost((0, 0), (-300, 0), (600, 0), False) == 430
+
+
+def test_stalled_choice_waits_then_tries_another_stone():
+    fetch = StoneFetch()
+    stones = {1: (0, -270), 2: (-290, 0)}
+
+    def choose(now, x=0):
+        return fetch.choose(now, (x, 0), stones, (350, 0), False,
+                            600, lambda point: 3 if point == stones[1] else 5)
+
+    assert choose(0) == 3
+    assert choose(0.3, -60) == 3  # now closer to the other one
+    assert choose(0.5) == 5      # missed the progress deadline
+    assert choose(0.7) == 5
+    assert choose(1.0) == 0     # both resting, so combat gets the decision
+
+
+def observation(stone=(0, -230), *, name="A_Test", enemy=None, combat=True, **hero):
+    enemy = enemy or {"id": 42, "name": "Hades" if name == "D_Boss01" else "Thug",
+                      "x": 400, "y": 0, "hpFrac": 1, "los": True, "angle": 180}
+    return {"hero": {"x": 0, "y": 0, "angle": 0, "hp": 100, "castAmmo": 0, "traits": [DIO], **hero},
+            "room": {"name": name, "depth": 1, "combat": combat},
+            "view": {"x": 0, "y": 0, "halfWidth": 1000, "halfHeight": 550},
+            "enemies": [enemy], "pickups": [{"id": 10, "name": "AmmoPack", "x": stone[0], "y": stone[1]}],
+            "elapsed_frames": 2}
+
+
+def decide(obs):
+    return tuple(HeuristicPolicy().act(obs))
+
+
+def without_stones(obs):
+    return decide({**obs, "pickups": []})
+
+
+def test_picture_edge_and_undrawn_hud():
+    visible = observation((0, -450))
+    assert decide(visible)[:2] == (3, IDLE)
+    invisible = observation((0, -451))
+    assert decide(invisible) == without_stones(invisible)
+    assert decide({**visible, "hud": False}) == without_stones({**visible, "hud": False})
+
+
+def test_wall_blocks_pickup(monkeypatch):
+    obs = observation()
+    expected = without_stones(obs)
+    policy = HeuristicPolicy()
+
+    class Wall:
+        geometry = {}
+
+        @staticmethod
+        def terrain_step_clear(start, end):
+            return end[1] > -50
+
+    monkeypatch.setattr(policy._combat_approach, "move", lambda *args, **kwargs: None)
+    original = policy._combat_approach.terrain_view
+
+    # Give the pickup check a mapped wall without changing the enemy route.
+    monkeypatch.setattr(policy._combat_approach, "terrain_view",
+                        lambda obs: (("A_Test", 1), Wall(), (True, False))
+                        if policy._stone_target is not None else original(obs))
+    assert tuple(policy.act(obs)) == expected
+
+
+def test_windup_dodge_first():
+    obs = observation()
+    obs["enemies"][0].update(x=150, name="HeavyMelee",
+                             windup={"kind": "pose", "name": "EnemyWretchThugAttackCharge", "ago": 0.54})
+    expected = without_stones(obs)
+    assert expected[1] == DASH
+    assert decide(obs) == expected
+
+
+def test_no_fight_and_soul_catcher():
+    for obs in (observation(combat=False), observation(name="C_MiniBoss02")):
+        assert decide(obs) == without_stones(obs)
+
+
+def test_cure_pool_first(monkeypatch):
+    obs = observation(name="D_Combat01", poisoned=True)
+    monkeypatch.setattr(HeuristicPolicy, "_to_cure_pool",
+                        lambda self, *args: (7, IDLE, 0))
+    assert decide(obs) == without_stones(obs) == (7, IDLE, 0)
