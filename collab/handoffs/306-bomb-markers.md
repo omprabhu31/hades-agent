@@ -8,21 +8,28 @@ live123, D_Combat02: nine bombs hit him, 204 HP in one room. 275 answers a bomb 
 ## Check of the markers against clips
 `runtime/analysis/306/align.py` finds a clip's offset against the log from the camera's motion (phase correlation of frames with `obs.view`); within one clip the offsets agree to 0.05 s.
 - **When:** in the strips looked at (live123 at 3740.25 and 3761.33, live116 at 4185.79, live117 at 2102.25) the ring is clear 0.07 s after the throw; in live123 at 3750.03, behind an explosion, at 0.13 s. With 0.07 s for the alignment: 0.20 s.
-- **Where:** `overlay.py` draws the logged place over the frames of five bombs. Where the ring can be read its centre is within about 60 units of the logged place, inside the error of the picture's centre (up to 85 units, handoff 166). The ring drawn is larger (about 410 by 205 or a little more) than the damage area (349 by 164).
+- **Where:** the logged place was the target of the throw, not the ring. The bomb goes along the line of the launch as far as the target plus the barrel's length (`BarrelLength = 55` in `EnemyWeapons.sjson`), and the line points to where he was 0.2 s before (291). That place is within 14 units of the recorded end of each of the 69 bombs, 3.5 in the median (`ring.py`; the target itself: 55 in the median), and the rings seen in the frames (`overlay.py`) lie off the target the same way. All 20 hits lie inside the damage area (349 by 164) round the bomb's end, not all of them round the target (`pairs.py`). The ring drawn is larger than the damage area, about 410 by 205.
+- **How long:** the bridge meant to take the row away at the bomb's end but never did: that event has no volley number and its place is not the target. The row stayed until 2.0 s (Codex's first finding).
 ## Change
-- `agent/env/lightning.py`: rows of `GrenadierWeapon` pass from 0.20 s to 2.0 s after the throw (when the bridge drops them), if their centre is in the same box as the Furies' circles; only kind, place and age. The mini-boss's volley has no rows.
-- `agent/policy/pest_bombs.py`: a marker puts the bomb of a throw he saw in its true place. A marker alone is a bomb that comes down at some time from 1.2 to 2.1 s after the throw (26 recorded ones: 1.52 to 2.08 s): he has to be out of it for all of that. A bomb is remembered for 2.5 s, since the row often outlives the marker.
-- Nothing about the Pest that threw it is passed or used.
-## Model (`runtime/analysis/306/sim.py`: 291's, with the markers; two Pests, 24 fights a row, D_Mini10 36)
+- `mod/AgentBridge.lua`: a row of `GrenadierWeapon` has the ring's place, from the thrower's place and angle at the launch, and goes at the bomb's end (the oldest row of that thrower within 40 units of it), or 0.1 s after the time of the lob should that event be missed. Logging only as before (`info.groundWarnings`); nothing in the game is touched.
+- `agent/env/lightning.py`: these rows pass from 0.20 s on, if their centre is in the same box as the Furies' circles; only kind, place and age. The mini-boss's volley has no rows.
+- `agent/policy/pest_bombs.py`: each ring is one bomb, known again by its place and time. It gives the bomb of a throw he saw its true place and, from that, its time. A ring alone comes down 1.2 to 2.1 s after the throw (26 recorded ones: 1.52 to 2.08 s) or later while it is still drawn. When a ring is gone that would show, the bomb is over. A ring that was there before it came into the picture has no known time: its age is not used. The estimate for a throw whose ring is not drawn yet has the barrel's 55 units as well.
+- Nothing about the Pest that threw a ring he cannot account for is passed or used.
+## Recorded sessions (`track.py`: rings as the new bridge gives them, through the gate and the tracker, both phases of the decisions)
+69 bombs in live116 to live119, live121 and live123: never one too many or too few, and all 20 hits foreseen half a second before (base: 7 or 8 of them by throws the policy was not told of).
+## Model (`sim2.py`: 291's with the bombs coming down where they really do; before is `main`; two Pests, 24 fights a row, D_Mini10 36)
 | Room | Pests start | HP a fight before | after | bombs that hit before | after | seconds before | after |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| D_Combat03 | in view | 52.1 | 18.7 | 50 of 389 | 18 of 463 | 18.6 | 21.0 |
-| D_Combat03 | out of view | 54.2 | 35.4 | 52 of 364 | 34 of 480 | 18.2 | 22.6 |
-| D_Mini10 | in view | 52.8 | 59.7 | 76 of 588 | 86 of 653 | 18.6 | 20.5 |
+| D_Combat03 | in view | 84.4 | 60.4 | 81 of 389 | 58 of 387 | 18.5 | 18.7 |
+| D_Combat03 | out of view | 104.2 | 58.3 | 100 of 365 | 56 of 402 | 18.6 | 19.4 |
+| D_Mini10 | in view | 143.1 | 96.5 | 206 of 616 | 139 of 571 | 19.4 | 17.9 |
 
-In the narrow D_Mini10 the share of bombs that hit is the same: they are ones he knew of and could not leave in time. The fights take 10 to 24% longer. Other enemies are not modelled. Slowest decision 37 ms (29 before).
+Before: 387 of 1,370 bombs hit (28%), in the sessions 20 of 69 (29%). Other enemies are not modelled. Slowest decision 64 ms (51 before), 99 of 100 under 46 ms. Tried: he stays on for 0.5 or 0.58 s instead of 0.42 s after a swing (`_WRATH_HOLD`), over 48 fights 78 and 61 HP against 76: not clear, left.
+
+The first version (`aadac8d5`) used the target's place and the row's 2.0 s; its model had both faults as well.
 ## Checks
-Full suite 5,638 passed, 10 skipped, 1 xfailed; pyflakes clean. `tests/test_fury_lightning.py` held the old exclusion of this kind; it now asks for the mini-boss's kind and for the two ends of the time in which a marker passes.
+Full suite 5,647 passed, 10 skipped, 1 xfailed; pyflakes clean. `tests/test_fury_lightning.py` held the old exclusion of this kind; it now asks for the mini-boss's kind and for the two ends of the time in which a marker passes.
 ## Live check
-`runtime/analysis/306/known.py LIVE`: bombs without a throw he was told of that hit him (base 7 of 26). Pass at 2 of 20 or fewer; look at the seconds a room with Pests takes.
+`runtime/analysis/306/known.py LIVE`: bombs that hit him, base 20 of 69. Pass at 3 of 20 or fewer; revert if a row is seen without its ring or stays after the blast (`deaths.py`: rows end within 0.1 s of the bomb).
 ## Reviews
+Codex, of `aadac8d5`: merge after fixes. The row outlived the ring and a ring that came into view gave away when it was thrown; two bombs at one place 0.04 s apart became one, and a ring seen before its throw became two; the time did not follow the corrected place; `live` and `strikes` disagreed at the last moment. All answered above. Kept: three bombs about to hit weigh more than a walk that leads into another attack (75 HP; since 275); he looks at every 0.1 s of a ring's time, a shorter crossing of its edge can be missed (the area is 16 by 14 units larger than the damage).

@@ -295,9 +295,12 @@ local GroundWarningWeapons = {
 -- The three lightning types and the Hydra's rocks have a visible floor graphic
 -- from spawn, stationary and with the same fuse (EnemyProjectiles.sjson:6983-7093, 1469).
 local GroundWarningFuse = 0.75
--- Bound a missing death event for the Bother's moving projectile. This is
--- a logging timeout, not the fuse or a measured reticle lifetime.
-local BotherWarningTimeout = 2.0
+-- The Bother's bomb (handoff 306). Its marker lies where the lob comes down: on
+-- the line of the launch, the barrel's length beyond the distance to the target
+-- (EnemyWeapons.sjson, GrenadierWeapon). All 69 recorded bombs ended within 14
+-- units of that. The row goes with the bomb's end; should that event be missed,
+-- the time of the lob ends it (60 degrees from 101 up, gravity 1000).
+local BotherBarrel, BotherEndSlack, BotherTimeSlack = 55, 40, 0.1
 local GroundWarningQueueLimit = 8
 -- Kept on AB so handlers always use the current room's queues.
 local function resetGroundWarnings(room)
@@ -333,13 +336,13 @@ local function groundWarnings()
   local rows, keep = {}, {}
   for _, warning in ipairs(state.drawn) do
     local age = time - warning.drawn
-    local timeout = warning.kind == "GrenadierWeapon" and BotherWarningTimeout or GroundWarningFuse
+    local timeout = warning.lasts or GroundWarningFuse
     if age >= 0 and age < timeout then
       keep[#keep + 1] = warning
       -- No radii: the drawn decal's on-screen size is not yet mapped to the
       -- damage footprint, so it counts as hidden until the live check (rule 5).
       if warning.published then
-        rows[#rows + 1] = { kind = warning.kind, x = round1(warning.x), y = round1(warning.y),
+        rows[#rows + 1] = { kind = warning.kind, x = round1(warning.ringX or warning.x), y = round1(warning.ringY or warning.y),
                             age = math.floor(age * 100 + 0.5) / 100 }
       end
     end
@@ -2575,6 +2578,18 @@ local function stageGroundWarning(args, kind)
   return request
 end
 
+-- Where the Bother's marker is drawn and how long, from the thrower at the launch.
+local function placeBotherRing(request)
+  local x, y = loc(request.owner)
+  local ok, degrees = pcall(GetAngle, { Id = request.owner })
+  if type(x) ~= "number" or type(y) ~= "number" or not ok or type(degrees) ~= "number" then return false end
+  local reach = math.sqrt((request.x - x) ^ 2 + (request.y - y) ^ 2)
+  request.ringX = x + math.cos(math.rad(degrees)) * (reach + BotherBarrel)
+  request.ringY = y - math.sin(math.rad(degrees)) * (reach + BotherBarrel)
+  request.lasts = math.sqrt(2 * (reach * math.sqrt(3) + 101) / 1000) + BotherTimeSlack
+  return true
+end
+
 local function publishGroundWarning(request)
   local state = groundWarningState()
   if state ~= request.state or not request.drawn or not request.accepted or request.dead then return end
@@ -2633,6 +2648,8 @@ local function confirmGroundWarning(owner, weapon, kind, args)
     or not volleyMatches or (hasTarget and not targetMatches) then
     queue.desynchronised = true
     countGroundWarning(state, source, "desync")
+  elseif kind == "GrenadierWeapon" and not placeBotherRing(request) then
+    countGroundWarning(state, source, "noRing")
   elseif not request.dead then
     request.volley = volley
     request.drawn = now()
@@ -2926,6 +2943,19 @@ if OnProjectileDeath ~= nil and not AB.GroundWarningDeathHook then
       local state = groundWarningState()
       local drawn = state.drawn
       local volley = args.ProjectileVolley
+      if args.name == "GrenadierWeapon" then
+        -- This event has no volley number (-1). The oldest marker of that
+        -- thrower that lies where the bomb ended is the one that goes.
+        for i, warning in ipairs(drawn) do
+          if warning.owner == owner and warning.ringX and math.abs(warning.ringX - args.LocationX) < BotherEndSlack
+            and math.abs(warning.ringY - args.LocationY) < BotherEndSlack then
+            table.remove(drawn, i)
+            countGroundWarning(state, warning.source, "projectileDeath")
+            return
+          end
+        end
+        return
+      end
       local function matches(warning)
         return warning.owner == owner and warning.kind == args.name and warning.x
           and (args.WeaponName == nil or args.WeaponName == warning.weapon)

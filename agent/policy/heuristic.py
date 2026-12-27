@@ -4291,7 +4291,8 @@ class HeuristicPolicy:
                            if enemy.get("name") in THROWERS and unit_position(enemy) is not None
                            and not enemy.get("lastSeen")],
                           [(unit_position(row), row["age"]) for row in raw_obs.get("groundWarnings") or ()
-                           if row.get("kind") == MARKER and unit_position(row) is not None])
+                           if row.get("kind") == MARKER and unit_position(row) is not None],
+                          lambda place: in_box(self._cue_view.box, place))
             if not self._call_protected and bombs.live(self._game_now):
                 meant = movement, button
                 movement, button = self._out_of_marks(raw_obs, position, movement, button, bombs, 1, 2, check_walk)
