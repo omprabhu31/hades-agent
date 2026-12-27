@@ -205,6 +205,10 @@ A circle partly cut by the screen edge still passes if its centre is inside the 
 
 ## Bother grenade reticles
 
+Since handoff 306 the rows of the single `GrenadierWeapon` reach the policy
+from 0.20 s after the throw, inside the same box as the Furies' circles. The
+check against clips asked for below is in that handoff.
+
 The single-shot `GrenadierWeapon` request stages its target position. A
 normal return from the original call and the matching native
 `GrenadierWeapon` projectile event publish one row with

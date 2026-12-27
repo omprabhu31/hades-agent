@@ -34,7 +34,7 @@ from agent.policy import pits
 from agent.policy import styx
 from agent.policy.elysium_splitter import SplitterThreat
 from agent.policy.fetch_stones import PICKUP_REACH, StoneFetch, detour_budget
-from agent.policy.pest_bombs import THROWERS, PestBombs
+from agent.policy.pest_bombs import MARKER, THROWERS, PestBombs
 from agent.policy.puddles import GasClouds, Puddles
 from agent.policy.wrath import Wrath
 from agent.policy import rail
@@ -4289,7 +4289,9 @@ class HeuristicPolicy:
                           [(enemy.get("id"), unit_position(enemy), enemy.get("firedAgo"))
                            for enemy in raw_obs.get("enemies") or ()
                            if enemy.get("name") in THROWERS and unit_position(enemy) is not None
-                           and not enemy.get("lastSeen")])
+                           and not enemy.get("lastSeen")],
+                          [(unit_position(row), row["age"]) for row in raw_obs.get("groundWarnings") or ()
+                           if row.get("kind") == MARKER and unit_position(row) is not None])
             if not self._call_protected and bombs.live(self._game_now):
                 meant = movement, button
                 movement, button = self._out_of_marks(raw_obs, position, movement, button, bombs, 1, 2, check_walk)
