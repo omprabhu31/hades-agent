@@ -34,3 +34,7 @@ Keep off the stretch in front of a launcher whose line he has seen, as a player 
 - *The rounding of the direction is left out behind the blade's middle* (up to 13 units sideways, against 16.5 to spare together with the place's rounding): left, low.
 - *A window of `closed.py` can run on into the next visit*: the same for both sides; its own runs with split visits show the same gain.
 - *D_Mini13 has saws too* (among the eight visits, no hits).
+**Codex (`ce79a5b9`, its report came after the merge, 27 December 2026): merge after fixes.** 68 to 15 hits in its replays, no row early, out of the box or after a blade's end.
+- *A dash's landing was checked against where the blade's tail is now, so a dash behind a blade that flies on was given up for a walk* (live118, frame 102803, out of a Snakestone's beam): fixed in 298, with a test. In the closed loop (57 windows of 6 s) 8 hits before and after.
+- *The arrival at the wrong speed*: as above, fixed before.
+- *The handoff's replay did not name its seeds*: it is seeds 0 to 2 with windows of 6 s in Codex's count; the lead's own settings were not kept.

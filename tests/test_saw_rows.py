@@ -129,3 +129,14 @@ def test_a_blade_gone_by_or_far_changes_nothing():
     base = act(warm())
     for shot in (row(500, 0, 0), row(-900, 0, 0), row(-150, 350, 0)):
         assert act(warm(), shot) == base
+
+
+def test_a_dash_may_land_where_the_blade_will_have_gone_by():
+    """It flies on 140 units before he lands; a walk goes by where it is now (Codex, late review of 290)."""
+    policy = HeuristicPolicy()
+    policy._shot_zones = [_shot_zone(row(0, 0, 0), _SHOT_LOOKAHEAD)]
+    here = (-80.0, 260.0)  # beside its tail; the dash up lands in its lane, behind it
+    assert LavaView.end(here, 3, policy.config.dash_distance)[1] == pytest.approx(-40)
+    assert _shot_zone(row(0, 0, 0), _SHOT_LOOKAHEAD).clearance((-80, -40), (-80, -40)) < 1
+    assert not policy._enters_shot(here, 3, DASH)
+    assert policy._enters_shot((200.0, 260.0), 3, DASH)  # it arrives there with him
