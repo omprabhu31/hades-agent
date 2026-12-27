@@ -116,6 +116,7 @@ class StyxFights:
     def reset(self) -> None:
         self.attacks: dict = {}  # id -> _Attack
         self.unseen = False  # Hades has faded and not come back
+        self.dash_for = math.inf  # seconds until the next blow that only a dash avoids
         self.fan = None  # where his three beams come from and point, while they are out
         self._hades_seen = None  # when he was last there
         self._hades_place = None  # and where
@@ -416,6 +417,8 @@ class StyxFights:
             flat = math.hypot(position[0] - place[0], (position[1] - place[1]) / 0.5)
             if not -_RING_TAIL < flat - front < _RING_SOON * _RING or flat > reach + _RING_AHEAD:
                 continue
+            if flat > front:
+                self.dash_for = min(self.dash_for, max(0.0, flat - front - _RING_AHEAD) / _RING)
             ring = self._ring(place, _RING_AHEAD, y_scale=0.5, start=position, front=front, reach=reach)
             headings = open_ways() if headings is None else headings
             # A wait that lets the ring reach him first is no choice.
@@ -487,7 +490,7 @@ class StyxFights:
         them the hero cannot see, `dash_ready_in(s)` whether he can dash by then,
         `box` the part of the picture in which he can, and `drawn(place)`
         whether a thing lying there shows, which reaches farther."""
-        self.fan, self._now = None, now
+        self.fan, self._now, self.dash_for = None, now, math.inf
         if position is None:
             return [], False
         before, self._step_from = self._step_from, (now, position)
@@ -524,6 +527,8 @@ class StyxFights:
             latest = self._latest(blow.lasts, step)
             urgent = inside and blow.left <= latest + blow.early
             due |= urgent
+            if inside and (blow.follows or walk >= blow.left - step):
+                self.dash_for = min(self.dash_for, blow.left)
             # Too deep to walk out: the dash is for the blow. Until then he fights on.
             if (not inside or urgent or blow.left <= _HOLD or walk < blow.left - step
                     or blow.leave or not dash_ready_in(blow.left - latest)) and (urgent or not blow.follows):
