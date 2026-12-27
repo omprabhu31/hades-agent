@@ -205,14 +205,20 @@ A circle partly cut by the screen edge still passes if its centre is inside the 
 
 ## Bother grenade reticles
 
+Since handoff 306 the rows of the single `GrenadierWeapon` reach the policy
+from 0.20 s after the throw, inside the same box as the Furies' circles. The
+check against clips asked for below is in that handoff.
+
 The single-shot `GrenadierWeapon` request stages its target position. A
 normal return from the original call and the matching native
 `GrenadierWeapon` projectile event publish one row with
-`kind = "GrenadierWeapon"`. Matching death retires the row. A two-second
-logging timeout bounds rows when the death coordinates differ or the event
-is missed. This timeout is an estimate. See
-`Game/Weapons/EnemyWeapons.sjson:1648–1672` and
-`Game/Projectiles/EnemyProjectiles.sjson:3132–3176`.
+`kind = "GrenadierWeapon"`. Its place is the ring's: from the thrower along
+the angle of the launch, as far as the target and the barrel's 55 units more
+(all 69 recorded bombs ended within 14 units of that). The projectile's end
+retires it; that event reports volley -1, so thrower and place decide. If the
+event is missed the row goes 0.1 s after the time of the lob. See
+`Game/Weapons/EnemyWeapons.sjson:1648-1672` and
+`Game/Projectiles/EnemyProjectiles.sjson:3132-3176`.
 
 The Bother mini-boss fires six grenades with spread from one request.
 That request's destination cannot locate the six individual reticles.

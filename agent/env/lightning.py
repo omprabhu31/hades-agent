@@ -26,10 +26,12 @@ A row reaches the policy only when two gates say its ring is on screen
    heuristic does not land a dash where such an unseen circle could strike
    (`landing_box` below).
 
-The rings of the Hydra's falling rocks pass the same two gates (handoff 205).
+The rings of the Hydra's falling rocks pass the same two gates (handoff 205),
+and so do the markers of the armoured Pest's bombs in the Temple of Styx
+(handoff 306).
 
-Only kind, centre and age pass. Rows failing either gate, other kinds (Bother
-grenades) and rows past the fuse never reach the policy.
+Only kind, centre and age pass. Rows failing either gate, other kinds and rows
+past the fuse never reach the policy.
 """
 
 from __future__ import annotations
@@ -56,8 +58,15 @@ VISIBLE_AGE = {
     # room_0089 the ring is clear at the logged point by 0.07 to 0.13 s, in a
     # few crops by 0.27 s, plus 0.07 s of alignment uncertainty.
     "HydraSlamRockFall": 0.35,
+    # The armoured Pest's bombs (handoff 306): the ring of red arrowheads is
+    # clear by 0.07 s after the throw, in one strip by 0.13 s, in clips of live116,
+    # live117 and live123 aligned on the camera's motion, plus 0.07 s of
+    # alignment uncertainty.
+    "GrenadierWeapon": 0.20,
 }
 FUSE = 0.75  # HarpyLightning Fuse, Game/Projectiles/EnemyProjectiles.sjson
+# A thrown bomb's marker stays until it lands; the bridge takes the row away then.
+FUSES = {"GrenadierWeapon": 2.6}  # the longest flight, from 1,700 units: 2.5 s
 # Half view about 1066 by 600 units, less a 150-unit camera margin.
 CAMERA_HALF_WIDTH = 910.0
 CAMERA_HALF_HEIGHT = 450.0
@@ -163,7 +172,7 @@ def visible_lightning(rows, hero: dict | None, view: dict | None = None, last: d
         x, y, age = _number(row.get("x")), _number(row.get("y")), _number(row.get("age"))
         if drawn is None or x is None or y is None or age is None:
             continue
-        if not drawn <= age < FUSE:
+        if not drawn <= age < FUSES.get(kind, FUSE):
             continue
         if not in_box(box, (x, y)):
             continue

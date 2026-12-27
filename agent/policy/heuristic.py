@@ -13,7 +13,7 @@ from agent.env import navigation
 from agent.env.actions import AIM_RADIUS_FRACTION, AIM_SECTORS, ATTACK, CALL, CAST, DASH, IDLE, SPECIAL, SECTOR_ANGLE, aim_sector
 from agent.env.last_seen import LastSeen, SEARCH_ID, SEARCH_NAME, boss_bars
 from agent.env.camera_view import CueView, cue_in_view, EDGE_MARGIN as _VIEW_EDGE_MARGIN, on_screen as _in_view
-from agent.env.lightning import cue_box, in_box, landing_box
+from agent.env.lightning import cue_box, in_box, landing_box, picture
 from agent.env.shot_view import BOX
 from agent.macro import planner, styx as temple, walkgraph
 from agent.macro.planner import blast_shape as _blast_shape
@@ -34,7 +34,7 @@ from agent.policy import pits
 from agent.policy import styx
 from agent.policy.elysium_splitter import SplitterThreat
 from agent.policy.fetch_stones import PICKUP_REACH, StoneFetch, detour_budget
-from agent.policy.pest_bombs import THROWERS, PestBombs
+from agent.policy.pest_bombs import MARKER, THROWERS, PestBombs
 from agent.policy.puddles import GasClouds, Puddles
 from agent.policy.wrath import Wrath
 from agent.policy import rail
@@ -4284,12 +4284,17 @@ class HeuristicPolicy:
                 dodging |= (movement, button) != meant  # no Call now
         if position is not None and self._in_styx():
             bombs = self._pest_bombs
+            # Without the bridge's picture nobody can say that a ring is gone.
+            shown = self._cue_view.box if picture(raw_obs.get("view")) else None
             bombs.observe(_room_visit(raw_obs), self._game_now,
                           lambda at: self._hero_position_at(at, position),
                           [(enemy.get("id"), unit_position(enemy), enemy.get("firedAgo"))
                            for enemy in raw_obs.get("enemies") or ()
                            if enemy.get("name") in THROWERS and unit_position(enemy) is not None
-                           and not enemy.get("lastSeen")])
+                           and not enemy.get("lastSeen")],
+                          [(unit_position(row), row["age"]) for row in raw_obs.get("groundWarnings") or ()
+                           if row.get("kind") == MARKER and unit_position(row) is not None],
+                          lambda place: in_box(shown, place))
             if not self._call_protected and bombs.live(self._game_now):
                 meant = movement, button
                 movement, button = self._out_of_marks(raw_obs, position, movement, button, bombs, 1, 2, check_walk)

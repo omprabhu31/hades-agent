@@ -91,7 +91,9 @@ def test_off_camera_spent_and_other_rows_never_reach_the_policy_view():
         warning(kind, x, y + CAMERA_HALF_HEIGHT + 1, 0.4),
         warning(kind, x, y - CAMERA_HALF_HEIGHT - 1, 0.4),
         warning(kind, x, y, FUSE),
-        warning("GrenadierWeapon", x, y, 0.4),
+        warning("GrenadierWeaponMiniboss", x, y, 0.4),
+        warning("GrenadierWeapon", x, y, 0.19),  # before its marker is drawn (handoff 306)
+        warning("GrenadierWeapon", x, y, 2.6),
         {"kind": kind, "x": x, "y": y},
         warning(kind, x, y, True),
     ]
