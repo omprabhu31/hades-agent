@@ -737,7 +737,9 @@ function Sections.interactables(obs)
   end
 end
 
--- RoomManager draws the locked and unlocked Well on the challenge base.
+-- RoomManager draws the locked and unlocked Well on the challenge base. The
+-- unlocking plays for 27 frames and then becomes a loop of its own (Fx.sjson).
+local WellReady = { WellShopLocked = false, WellShopRelock = false, WellShopUnlocked = true, WellShopUnlockedLoop = true }
 function Sections.well(obs, info, run)
   local room = run.CurrentRoom
   local well = room and room.WellShop
@@ -749,12 +751,13 @@ function Sections.well(obs, info, run)
     local view = not prompt and cameraView(run)
     if x ~= nil and y ~= nil and (prompt or (view and inPicture(x, y, view))) then
       local ok, graphic = pcall(GetAnimationName, { Id = id })
-      if ok and (graphic == "WellShopLocked" or graphic == "WellShopUnlocked") then
+      local ready = WellReady[ok and graphic or ""]
+      if ready ~= nil then
         local unique = prompt
         for target, promptId in pairs(prompts) do
           if target ~= id and liveId(promptId) then unique = false end
         end
-        obs.well = { id = id, x = round1(x), y = round1(y), ready = graphic == "WellShopUnlocked",
+        obs.well = { id = id, x = round1(x), y = round1(y), ready = ready,
                      usePrompt = prompt, promptTarget = unique }
       end
     end
