@@ -1,4 +1,4 @@
-"""Unlock one visible courtyard pedestal and confirm the sword before leaving."""
+"""Unlock one visible courtyard pedestal and confirm the chosen weapon before leaving."""
 from __future__ import annotations
 
 import time
@@ -9,6 +9,7 @@ from .mirror import _safety, _wait_for
 
 COURTYARD = "RoomPreRun"
 SWORD = "SwordWeapon"
+RAIL = "GunWeapon"
 # WeaponData.lua and GameStateFlagData.lua. Missing pedestals can come and
 # go between escapes as the game's start-of-run flags take effect.
 WEAPON_COSTS = (
@@ -31,13 +32,25 @@ def held_weapon(obs: dict) -> str | None:
     return (obs.get("hero") or {}).get("weapon")
 
 
+def weapon_ready(obs: dict, weapon: str) -> bool:
+    return in_world(obs, COURTYARD) and held_weapon(obs) == weapon
+
+
 def sword_ready(obs: dict) -> bool:
-    return in_world(obs, COURTYARD) and held_weapon(obs) == SWORD
+    return weapon_ready(obs, SWORD)
 
 
 def _kit(obs: dict, weapon: str) -> dict:
     kits = (obs.get("house") or {}).get("weaponKits") or ()
     return next((row for row in kits if row.get("weapon") == weapon), {})
+
+
+def pedestal_closed(obs: dict, weapon: str) -> bool:
+    """Whether the courtyard, drawn in full, offers this weapon locked or not at all."""
+    kits = (obs.get("house") or {}).get("weaponKits")
+    row = _kit(obs, weapon)
+    # A pedestal whose prompt cannot be read yet has no `locked`: wait for it.
+    return bool(kits) and in_world(obs, COURTYARD) and (not row or row.get("locked") is True)
 
 
 def next_unlock(obs: dict) -> dict | None:
@@ -96,30 +109,37 @@ def _unexpected(obs: dict) -> bool:
 
 
 def restore_sword(macro, bridge) -> dict:
+    return restore_weapon(macro, bridge, SWORD)
+
+
+def restore_weapon(macro, bridge, weapon: str) -> dict:
     """Attempt one re-equip. The runner owns the per-visit recovery budget."""
+    label = "sword" if weapon == SWORD else "weapon"  # the logs have always said "sword"
     safe = _safety(macro)
     safe()
     obs = bridge.policy_obs() or {}
     result = {"weapon_before": held_weapon(obs)}
-    if sword_ready(obs):
-        return dict(result, status="already_equipped", weapon_after=SWORD)
-    target = _kit(obs, SWORD)
+    if weapon != SWORD:
+        result["weapon"] = weapon
+    if weapon_ready(obs, weapon):
+        return dict(result, status="already_equipped", weapon_after=weapon)
+    target = _kit(obs, weapon)
     if not in_world(obs, COURTYARD):
         return dict(result, status="unexpected_screen")
     if not held_weapon(obs) or target.get("locked") is not False:
-        return dict(result, status="sword_unavailable")
+        return dict(result, status=f"{label}_unavailable")
     obs = approach_prompt(macro, bridge, COURTYARD, target, lambda frame: _at_kit(frame, target))
     if not obs:
-        return dict(result, status="sword_prompt_unavailable")
-    if sword_ready(obs):
-        return dict(result, status="already_equipped", weapon_after=SWORD)
-    if not held_weapon(obs) or _kit(obs, SWORD).get("locked") is not False:
-        return dict(result, status="sword_unavailable")
+        return dict(result, status=f"{label}_prompt_unavailable")
+    if weapon_ready(obs, weapon):
+        return dict(result, status="already_equipped", weapon_after=weapon)
+    if not held_weapon(obs) or _kit(obs, weapon).get("locked") is not False:
+        return dict(result, status=f"{label}_unavailable")
     safe()
     macro.interact()
-    obs = _wait(bridge, COURTYARD, lambda frame: sword_ready(frame) or _unexpected(frame),
+    obs = _wait(bridge, COURTYARD, lambda frame: weapon_ready(frame, weapon) or _unexpected(frame),
                 7.0, dialogue_macro=macro, safe=safe) or {}
-    return dict(result, status="sword_restored" if sword_ready(obs) else "sword_unconfirmed",
+    return dict(result, status=f"{label}_restored" if weapon_ready(obs, weapon) else f"{label}_unconfirmed",
                 weapon_after=held_weapon(obs))
 
 

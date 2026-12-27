@@ -447,7 +447,24 @@ _HAMMER_BANDS = {
     "SwordDoubleDashAttackTrait": 70,     # Double Edge
     "SwordBackstabTrait": 60,             # Shadow Slash
     "SwordGoldDamageTrait": 40,           # Hoarding Slash, a passive fallback
+    # The game only offers the held weapon's hammers, so the Rail's share the
+    # table. He holds the trigger from 350 to 600 off and throws every bomb he
+    # has (handoff 295; numbers from TraitData.lua). Left out: Spread Fire
+    # (short reach), Delta Chamber (bursts, no reload) and Hazard Bomb.
+    "GunMinigunTrait": 100,               # Flurry Fire: 0.6 of the wait between rounds, 6 rounds more
+    "GunGrenadeClusterTrait": 90,         # Cluster Bomb: five bombs at 70%
+    "GunHeavyBulletTrait": 80,            # Explosive Fire: each round hits an area, and slows
+    "GunArmorPenerationTrait": 75,        # Piercing Fire: through foes and shields, +50% to armour
+    "GunSlowGrenade": 70,                 # Targeting System: foes hit take +30%
+    "GunExplodingSecondaryTrait": 65,     # Rocket Bomb: 80 for 60, but in a straight line
+    "GunChainShotTrait": 60,              # Ricochet Fire: on to one more foe
+    "GunHomingBulletTrait": 50,           # Seeking Fire: +10%, but rounds at 0.3 of the speed
+    "GunGrenadeFastTrait": 45,            # Triple Bomb: three before the wait, but he throws one a wait
 }
+_RAIL = "GunWeapon"
+# With the Rail the special is a good part of his damage: above every cast,
+# level with the weakest Calls (Demeter's, Dionysus').
+_RAIL_SPECIAL_BAND = 57
 _POM_SLOT_BANDS = {"Melee": 80, "Secondary": 42, "Ranged": 34, "Shout": 32, "Rush": 30}
 # Below every cast boon and Pom, and below cards the tables do not name (25).
 _UNUSED_SLOT_BAND = 20
@@ -491,6 +508,8 @@ def _trait_band(name: str, traits: dict, hero: dict, biome: str | None) -> int:
         return 25 if biome == "Styx" else 60
     if name in _CALL_PASSIVES:
         return _CALL_PASSIVES[name]
+    if hero.get("weapon") == _RAIL and _slot(name, traits) == "Secondary":
+        return max(_BOON_BANDS.get(name, 25), _RAIL_SPECIAL_BAND)
     return _BOON_BANDS.get(name, 25)
 
 
@@ -556,12 +575,15 @@ def boon_decision(menu: dict | None, tray=None, *, hero: dict | None = None,
     subject = menu.get("subject")
     options = [card for card in menu.get("options") or () if not card.get("locked")]
     traits = _tray_by_name(tray)
+    # With the Rail he throws its special whatever the sword's setting is.
+    rail = (hero or {}).get("weapon") == _RAIL
+    use_special = use_special or rail
     # A hidden tray (None) does not show that the slot is empty, and an
     # exchange on the menu shows an owned boon that the tray may lack.
     owned = [*traits, *((card.get("replaces") or {}).get("name") for card in options)]
     attack_empty = tray is not None and all(_slot(name, traits) != "Melee" for name in owned)
     competing_call = max((_CALL_BANDS.get(card.get("name"), 0) for card in options), default=0)
-    first_attack_band = max(_BEST_DASH_BAND, competing_call) + 1 if attack_empty else 0
+    first_attack_band = max(_BEST_DASH_BAND, competing_call, _RAIL_SPECIAL_BAND * rail) + 1 if attack_empty else 0
 
     def rarity_key(card):
         return RARITY_RANK.get(card.get("rarity"), 0), -card.get("index", 0)
@@ -588,6 +610,9 @@ _FORCED_HAMMERS = (
     "SwordSecondaryAreaDamageTrait", "SwordSecondaryDoubleAttackTrait", "SwordBlinkTrait",
     "SwordCriticalTrait", "SwordHeavySecondStrikeTrait",
     "SwordCursedLifeStealTrait",  # Cursed Slash: -60% max HP, last
+    # The Rail's, never on a menu with the sword's.
+    "GunInfiniteAmmoTrait", "GunShotgunTrait",
+    "GunGrenadeDropTrait",  # Hazard Bomb: four times the damage, to himself too
 )
 _FORCED_CURSES = (
     "ChaosCurseHiddenRoomReward", "ChaosCurseCastAttackTrait", "ChaosCurseSecondaryAttackTrait",

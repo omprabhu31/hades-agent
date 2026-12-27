@@ -467,6 +467,11 @@ function Sections.hero(obs, info, run)
   local okM, maxAmmo = pcall(GetWeaponMaxAmmo, { Id = hero.ObjectId, WeaponName = "RangedWeapon" })
   if okA then h.castAmmo = ammo end
   if okM then h.castAmmoMax = maxAmmo end
+  -- The rail's rounds are drawn beside Zagreus (UpdateGunUI, UIScripts.lua).
+  if ScreenAnchors ~= nil and ScreenAnchors.GunUI ~= nil then
+    local okG, rounds = pcall(GetWeaponProperty, { Id = hero.ObjectId, WeaponName = "GunWeapon", Property = "Ammo" })
+    if okG then h.gunAmmo = rounds end
+  end
   -- The call gauge is drawn as pips; raw points are hidden.
   if hero.SuperCost ~= nil and hero.SuperCost > 0 and hero.SuperMeter ~= nil and IsSuperValid ~= nil and IsSuperValid() then
     h.callPips = math.floor(hero.SuperMeter / hero.SuperCost)
@@ -497,7 +502,7 @@ function Sections.hero(obs, info, run)
   obs.hud = ShowingCombatUI == true
   if not obs.hud then
     -- HUD auto-hidden: its numbers and the boon tray are not on screen.
-    for _, k in ipairs({ "hp", "maxHp", "money", "lastStands", "castAmmo", "castAmmoMax",
+    for _, k in ipairs({ "hp", "maxHp", "money", "lastStands", "castAmmo", "castAmmoMax", "gunAmmo",
                          "callPips", "callPipPartial", "traits" }) do h[k] = nil end
   end
   obs.hero = h
