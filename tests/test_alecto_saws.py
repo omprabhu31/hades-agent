@@ -600,3 +600,66 @@ def test_a_dash_chosen_by_a_reflex_is_kept(monkeypatch):
     targets = [(400.0, 0, None, obs["enemies"][0])]
     action = 3, DASH, 0
     assert policy._alecto_saw_walk(action, obs, fight.hero, targets, [], takeover=True) == action
+
+
+def ridden(losses, hero=(4500.0, 4500.0), boss=BOSS):
+    """Well after the throw, the saw sits on him; `losses` is the HP he loses before each decision."""
+    fight = Fight(hero, facing=180.0, boss=boss)
+    fight.throw()
+    for _ in range(65):
+        fight.act()
+    actions = []
+    for lost in losses:
+        place(fight, fight.hero[0] + 60, fight.hero[1], math.pi)
+        fight.hp -= lost
+        actions.append(fight.act())
+    return fight, actions
+
+
+def test_he_dashes_off_a_saw_that_hits_twice_running():
+    _, actions = ridden([7, 0, 7])
+    assert [button == DASH for _, button, _ in actions] == [False, False, True]
+
+
+@pytest.mark.parametrize("losses", [
+    [7, 0, 0, 0, 0, 7],  # two saws, or one that came back: 0.5 s apart
+    [4, 0, 4],           # the size of a bolt or beam
+    [7, 0, 0, 0],
+])
+def test_other_losses_spend_no_dash(losses):
+    _, actions = ridden(losses)
+    assert all(button != DASH for _, button, _ in actions)
+
+
+def test_the_dash_waits_for_its_recharge():
+    fight, actions = ridden([7, 0, 7])
+    assert actions[-1][1] == DASH
+    for _ in range(3):  # 0.3 s after it, the saw still on him
+        place(fight, fight.hero[0] + 60, fight.hero[1], math.pi)
+        fight.hp -= 7
+        assert fight.act()[1] != DASH
+
+
+def test_the_dash_leaves_the_saws_reach():
+    fight, actions = ridden([7, 0, 7])
+    dx, dy = combat_direction(actions[-1][0] - 1)
+    saws = fight.policy._alecto_saws
+    dash = fight.policy.config.dash_distance
+    chosen = saws.landing([(((0.2, (4500 + dash * dx, 4500 + dash * dy)),), 0.24)], 0.6)[0]
+    along = saws.landing([(((0.2, (4500 - dash, 4500.0)),), 0.24)], 0.6)[0]  # the way the saw flies
+    assert chosen < along - 0.3
+
+
+def test_a_wall_turns_the_dash(arena):
+    # Beside the left wall no dash goes left.
+    _, actions = ridden([7, 0, 7], hero=(3620.0, 4500.0), boss=(4100.0, 4500.0))
+    move, button, _ = actions[-1]
+    assert button == DASH and combat_direction(move - 1)[0] > -0.4
+
+
+def test_a_new_visit_forgets_the_hits():
+    cloud = SawCloud()
+    cloud._struck = 1.0, 1.2
+    assert cloud.riding(1.25) and not cloud.riding(1.5)
+    cloud.reset()
+    assert not cloud.riding(1.25)
