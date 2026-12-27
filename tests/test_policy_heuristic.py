@@ -444,9 +444,9 @@ def test_armed_plate_behind_the_hero_does_not_stop_the_attack():
     assert HeuristicPolicy().act(obs)[1] == ATTACK
 
 
-def test_lit_mine_escape_prefers_a_sideways_dash_to_a_plate_landing():
+def test_lit_barrel_escape_prefers_a_sideways_dash_to_a_plate_landing():
     obs = scene((600, 0))
-    obs["breakables"] = [{"name": "BloodMine", "x": -50, "y": 200, "fusing": True}]  # 150 to the west
+    obs["breakables"] = [{"name": "BlastCubeFused", "x": -150, "y": 200, "fusing": True}]  # 250 to the west
     np.testing.assert_array_equal(HeuristicPolicy().act(obs)[:2], [1, DASH])  # straight away (east)
     obs["traps"] = [{"name": "SpikeTrap", "x": 100 + round(300 * math.cos(math.radians(a))),
                      "y": 200 - round(300 * math.sin(math.radians(a))), "disabled": False} for a in (0, 45, -45)]
@@ -3303,7 +3303,7 @@ def test_unmapped_lava_dash_requires_the_short_landing_to_clear_blast(monkeypatc
     obs["hero"]["lava"] = True
     policy = HeuristicPolicy(infer_stalls=False)
     if kind == "mine":
-        obs["traps"] = [{"id": 3, "name": "BloodMine", "x": 100, "y": 200}]
+        obs["traps"] = [{"id": 3, "name": "ImpulseMine", "x": 100, "y": 200}]
     else:
         zone = _RangedZone((100, 200), 315)
         monkeypatch.setattr(policy, "_ranged_threats", lambda *args: ([zone], False))
@@ -3311,11 +3311,7 @@ def test_unmapped_lava_dash_requires_the_short_landing_to_clear_blast(monkeypatc
         monkeypatch.setattr(policy, "_evade_ranged", lambda *args, **kwargs: None)
     move, button, _ = policy.act(obs)
     assert move
-    if kind == "mine":
-        # A vertical dash can clear the mine's elliptical footprint.
-        assert button == DASH and move in (3, 7)
-    else:
-        assert button == IDLE
+    assert button == IDLE
     assert policy._leaving_lava
 
 

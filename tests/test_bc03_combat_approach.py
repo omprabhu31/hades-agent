@@ -844,7 +844,7 @@ def test_combat_approach_discards_a_substituted_heading(monkeypatch):
     # The fresher input snapshot puts the hero in lava, where the guard
     # replaces the eastward approach with the westward escape.
     input_obs = {**obs, "hero": {**obs["hero"], "x": 90},
-                 "traps": [{"name": "BloodMine", "x": 400, "y": 12.5}]}
+                 "traps": [{"name": "ImpulseMine", "x": 400, "y": 12.5}]}
     sent = navigator.adjust(action, input_obs, paused=policy.reflex_movement,
                             approach_pulse=policy.approach_pulse)
     assert sent[0] == 5
