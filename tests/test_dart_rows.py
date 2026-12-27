@@ -358,3 +358,14 @@ def test_one_drawn_dart_replaces_one_followed_dart_in_all_its_flight():
     # Its own row then replaces it.
     policy._see_hydra_darts({"shots": [row(-125, 0, 0), row(-75, 50, 0)]})
     assert policy._hydra_darts == []
+
+
+def test_no_row_after_two_seconds_of_flight(grid):
+    # Those that flew longer were up to 1,355 units off in the logs (handoff 305).
+    game = Game(dart())  # he runs ahead of it, so it stays in the picture
+    rows = {game.t: game.snapshot()}
+    while game.t < 13:
+        game.hero["x"] = 540 * (game.t + 0.05 - 10)
+        seen = game.step()
+        rows[game.t] = seen
+    assert rows[11.95] and not any(seen for t, seen in rows.items() if t >= 12)
