@@ -1,5 +1,5 @@
 # 293: A short pause after a stall, on an overloaded Mac too
-Status: IN REVIEW
+Status: DONE
 Owner: Claude (lead)
 ## Goal
 After a stall of the observation stream that nobody caused, the agent goes on after 1 s of quiet (254), also when the Mac is overloaded. Today it often waits the 20 s meant for a person at the Mac, while the game creeps on at a tenth of its speed.
@@ -19,3 +19,4 @@ Any stall with nobody at the Mac: `disturbed` null and a pause of a few seconds.
 ## Reviews
 **Antigravity (`ebc42942`, the first version, which waited for the release to count): merge after fixes.** The wait was skipped when a caller had already released the keys, it held up the slowdown and a STOP by up to 1 s, and a resync cut short looked like a person: all three gone with the stamp. Also taken: `is None` instead of truth, `disturbed` in `pause_stopped`, tests for these cases.
 **Grok (`ebc42942`): merge after fixes.** The same two delays, and: with the stream still down, a release that counts after the wait's 1 s still gave the 20 s pause. The allowance is 2 s now, and a test has the release count at 1.6 s with the stream down for 3.
+**Grok, second look at the new form: merge after fixes.** Every live input goes through the controller and is stamped. Left as they are: before the agent's first input of a run there is no stamp, so a person who typed during a stall and stopped before the pause is missed then; and the 2 s are unmeasured (a release that counts at 2.1 s would still wait the full time).
