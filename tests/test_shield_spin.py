@@ -255,3 +255,49 @@ def test_a_pose_left_over_from_the_attack_starts_no_new_chain():
         act(policy, bare(1.2))
     act(policy, shade(0.0))
     assert policy._shield_spins
+
+
+def slowed(clock, slow, **kwargs):
+    """The same Shade under Chill: all of it takes `slow` times as long."""
+    row = shade(clock / slow, **kwargs)
+    if "windup" in row:
+        row["windup"]["ago"] = round(row["windup"]["ago"] * slow, 2)
+    if "firedAgo" in row:
+        row["firedAgo"] = round(row["firedAgo"] * slow, 2)
+    return row
+
+
+@pytest.mark.parametrize("step", [0.1, 0.15])
+@pytest.mark.parametrize("slow", [1.0, 1.25, 1.45])
+@pytest.mark.parametrize("start", [(-20.0, 0.0), (100.0, 90.0), (0.0, -150.0)])
+def test_a_slowed_shades_spin_is_dodged_when_it_comes(slow, step, start):
+    """Live120: the wind-up took 0.81 s and the blows came 0.53 and 0.68 s after the punch."""
+    policy, (x, y), dashed, dash, move, hits, tick = HeuristicPolicy(infer_stalls=False), start, -9.0, 0, 0, 0, 0.01
+    blows = [(0.81 + strike) * slow for strike in (0.10, 0.20)]
+    for k in range(round((1.1 * slow + 0.1) / tick)):
+        clock = k * tick
+        if k % round(step / tick) == 0:
+            move, button, _ = act(policy, slowed(clock, slow, x=300), at=(x, y), frames=round(step / 0.05))
+            if button == DASH and clock - dashed > 0.8:
+                dashed, dash = clock, move
+        since = clock - dashed
+        way, speed = (dash, 1450.0) if 0.05 <= since < 0.25 else (move, 540.0)
+        if way:
+            dx, dy = combat_direction(way - 1)
+            x, y = x + dx * speed * tick, y + dy * speed * tick
+        for blow in blows:
+            if abs(clock - blow) < tick / 2 and not 0.05 <= since <= 0.29:
+                centre = slowed(blow, slow, x=300)
+                hits += math.hypot((x - centre["x"]) / 385, (y - centre["y"]) / 245) < 1
+    assert not hits
+
+
+def test_a_long_pose_without_a_slow_spin_keeps_the_usual_blows():
+    policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(8):
+        act(policy, slowed(tick / 10, 1.45))
+    act(policy, slowed(0.8, 1.45) | {"firedAgo": 0.0})
+    assert policy._shield_spins[1].slow > 1.3
+    row = shade(0.9)
+    act(policy, row | {"firedAgo": 0.04}, frames=5)
+    assert policy._shield_spins[1].slow == 1.0

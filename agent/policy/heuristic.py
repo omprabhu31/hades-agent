@@ -741,6 +741,9 @@ _SHIELD_CLEAR = 280.0  # from here the punch needs no dash
 _SHIELD_FOLLOW = 0.26
 _SHIELD_REST = 1.5  # after a spin's launch a pose is left over; the soonest new one came after 2.4 s
 _SHIELD_STRIKES = (0.10, 0.20)
+# Chill and the like slow all of it alike (live120: wind-up 0.81, spin 0.39 later, blows 0.14 and
+# 0.29 after that). The punch's drawn wind-up tells by how much; up to this much longer is chance.
+_SHIELD_SLOWED, _SHIELD_SLOWEST = 1.15, 1.7
 _SHIELD_LUNGE = 270.0
 _SHIELD_LUNGE_TIME = 0.25
 # Leave room for a slightly different lunge and the spacing of observations.
@@ -1748,6 +1751,7 @@ class _ShieldSpin:
     punch: float | None = None
     spin: float | None = None
     stopped: bool = False
+    slow: float = 1.0  # its time against the usual one
 
 
 @dataclass(frozen=True)
@@ -5052,6 +5056,9 @@ class HeuristicPolicy:
                         chain.punch, chain.spin = launch - _SHIELD_FOLLOW, launch
                     else:
                         chain.punch = launch
+                        lasted = (launch - chain.began) / _SHIELD_CHARGE
+                        if not chain.late and _SHIELD_SLOWED < lasted <= _SHIELD_SLOWEST:
+                            chain.slow = lasted
                 elif not winding and (pose or fresh or now - chain.seen > _SHIELD_GAP
                                       or now - chain.began < _SHIELD_CHARGE - _SHIELD_EARLY):
                     del self._shield_spins[key]  # the punch was broken off in view
@@ -5059,17 +5066,21 @@ class HeuristicPolicy:
                 # Otherwise the pose has just ended and the launch is not
                 # shown yet: for one observation there is neither.
             if chain is not None and chain.punch is not None:
-                if 0.17 <= launch - chain.punch <= 0.34:
+                if 0.17 <= launch - chain.punch <= 0.34 * max(chain.slow, _SHIELD_SLOWED):
                     chain.spin = launch
+                    # A Shade slowed since its punch shows it by the later spin.
+                    follow = (launch - chain.punch) / _SHIELD_FOLLOW
+                    chain.slow = follow if follow > _SHIELD_SLOWED else 1.0
                 if pose and not winding and chain.spin is None:
                     del self._shield_spins[key]  # a different attack interrupted the chain
                     continue
-                elapsed = min(now, chain.punch + _SHIELD_LUNGE_TIME) - max(chain.seen, chain.punch)
+                lunge = _SHIELD_LUNGE_TIME * chain.slow
+                elapsed = min(now, chain.punch + lunge) - max(chain.seen, chain.punch)
                 if elapsed >= 0.05:
                     # A wall or the hero can stop the lunge before its usual end.
-                    chain.stopped = math.dist(chain.place, place) < 0.4 * _SHIELD_LUNGE * elapsed / _SHIELD_LUNGE_TIME
+                    chain.stopped = math.dist(chain.place, place) < 0.4 * _SHIELD_LUNGE * elapsed / lunge
                 chain.place, chain.seen = place, now
-                if heading is not None and now <= chain.punch + _SHIELD_LUNGE_TIME:
+                if heading is not None and now <= chain.punch + lunge:
                     chain.axis = math.radians(heading)
             elif winding and heading is not None and now - (pose.get("ago") or 0.0) >= self._shield_rests.get(key, -math.inf):
                 self._shield_spins[key] = _ShieldSpin(now - (pose.get("ago") or 0.0), bool(pose.get("late")),
@@ -5083,19 +5094,19 @@ class HeuristicPolicy:
                 if key not in seen:
                     del self._shield_spins[key]  # the punch itself was never seen
                 continue
-            spin = chain.spin if chain.spin is not None else punch + _SHIELD_FOLLOW
+            spin = chain.spin if chain.spin is not None else punch + _SHIELD_FOLLOW * chain.slow
             self._shield_rests[key] = spin + _SHIELD_REST
-            if (now >= spin + _SHIELD_STRIKES[-1]
+            if (now >= spin + _SHIELD_STRIKES[-1] * chain.slow
                     or key not in seen and self._fell(chain.place, _SHIELD_LUNGE + 45)):
                 del self._shield_spins[key]
                 continue
             if position is None:
                 continue
             on = 0.0 if chain.stopped else _SHIELD_LUNGE * max(
-                0.0, 1 - max(0.0, chain.seen - punch) / _SHIELD_LUNGE_TIME)
+                0.0, 1 - max(0.0, chain.seen - punch) / (_SHIELD_LUNGE_TIME * chain.slow))
             centre = (chain.place[0] + on * math.cos(chain.axis), chain.place[1] - on * math.sin(chain.axis))
             for strike in _SHIELD_STRIKES:
-                left = spin + strike - now
+                left = spin + strike * chain.slow - now
                 if left <= 0:
                     continue
                 zone = _ShieldSpinZone(centre, _SHIELD_MARGIN, y_scale=_SHIELD_HEIGHT / _SHIELD_MARGIN, left=left)
