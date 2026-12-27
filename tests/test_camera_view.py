@@ -42,3 +42,17 @@ def test_off_screen_is_wider_than_what_a_cue_needs():
     fresh = CueView()
     fresh.apply(obs)
     assert not any(fresh.off_screen(ident) for ident in range(1, 9))  # nothing is known without a picture
+
+
+def test_what_lies_on_the_ground_shows_well_inside_every_picture():
+    from agent.env.camera_view import CueView
+
+    view = CueView()
+    obs = {"room": {"name": "D_Boss01", "depth": 56}, "hero": {"x": 0, "y": 0}, "enemies": []}
+    assert not view.drawn((0, 0))  # nothing is known without a picture
+    view.apply({**obs, "view": {"x": 0, "y": 0, "halfWidth": 1280, "halfHeight": 720}})
+    assert view.drawn((1170, 610)) and not view.drawn((1190, 0)) and not view.drawn((0, 630)) and not view.drawn(None)
+    assert not view.drawn((0, 0), before=True)
+    view.apply({**obs, "view": {"x": 600, "y": 0, "halfWidth": 1280, "halfHeight": 720}})
+    assert view.drawn((1700, 0)) and not view.drawn((1700, 0), before=True)
+    assert view.drawn((-1000, 0), before=True) and not view.drawn((-1000, 0))

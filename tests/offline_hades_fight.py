@@ -7,7 +7,9 @@ collab/handoffs/237-styx-fights.md). The rest is assumed: how far his lunges
 carry, how the hero's swings hold him, his order of attacks. Left out: urns,
 summoned shades, boons, casts and Calls, being knocked back or stunned, and
 that the arena's pillars stop beams. So it compares two policies; it does not
-forecast a fight. `--beams` is where his beams start: at his body, each 175
+forecast a fight. Measured since, in live119 (handoff 281): what the rings and
+skulls reach, that every skull leaves a stone, the time between the throws of his combo, and that now and then
+his pose is gone well before the blow. `--beams` is where his beams start: at his body, each 175
 ahead, or all from one point 175 ahead (the game's data leaves it open). Hits on the hero are counted without ending the fight.
 """
 import argparse
@@ -28,6 +30,9 @@ from agent.policy.heuristic import HeuristicPolicy  # noqa: E402
 
 DT = 0.01
 BODY = 30.0
+RING_REACH = 120.0  # so far ahead of its front the ring already hits
+SKULL_REACH = 120.0
+POSE_LOST = 0.04  # share of his wind-ups whose pose ends halfway (live119: 2 of 47)
 APART_FROM = 90.0  # the two bodies do not walk into each other
 HITS_TO_EMPTY = 90  # swings a bar lasts: sets the length of a fight, the same for both
 PHASE_ONE = {"spin": 1, "thrust": 1, "cast": 1, "unseen": 1}
@@ -51,7 +56,8 @@ class Fight:
         self.safe_until = self.held_until = self.lodged_until = self.dash_from = -1.0
         self.last_swing = -1.0
         self.action, self.dash_way = (0, IDLE, 0), None
-        self.waves, self.rings, self.ammo = [], [], None
+        self.waves, self.rings, self.ammo = [], [], []  # a stone: [place, since when, swings it stands, number]
+        self.stones = 1
         self.decide_at, self.frame = self.rng.random() * step, 0
         self.recent = []
 
@@ -74,9 +80,8 @@ class Fight:
             if self.fired is not None and self.now - self.fired < 2:
                 row["firedAgo"] = round(self.now - self.fired, 2)
             rows.append(row)
-        if self.ammo:
-            rows.append({"id": 2, "name": "HadesAmmo", "x": self.ammo[0][0], "y": self.ammo[0][1], "angle": 0,
-                         "hpFrac": self.ammo[2] / 2, "los": True})
+        rows.extend({"id": number, "name": "HadesAmmo", "x": place[0], "y": place[1], "angle": 0, "hpFrac": left / 3,
+                     "los": True} for place, since, left, number in self.ammo if since <= self.now)
         frame = round(self.now / 0.05)
         obs = {"room": {"name": "D_Boss01", "depth": 45, "combat": True}, "hud": {"castAmmo": 0}, "enemies": rows,
                "hero": {"x": self.hero[0], "y": self.hero[1], "angle": 0, "hp": 100, "maxHp": 100},
@@ -119,8 +124,11 @@ class Fight:
             if self.visible and math.dist(self.hero, self.boss) <= 210:
                 self.landed += 1
                 self.hp -= 1 / HITS_TO_EMPTY
-            elif self.ammo and math.dist(self.hero, self.ammo[0]) <= 210:
-                self.ammo = (*self.ammo[:2], self.ammo[2] - 1) if self.ammo[2] > 1 else None
+            else:
+                for stone in self.ammo:
+                    if stone[1] <= self.now and math.dist(self.hero, stone[0]) <= 210:
+                        stone[2] -= 1
+                self.ammo = [stone for stone in self.ammo if stone[2] > 0]
         self.move_shots()
         self.now += DT
 
@@ -132,6 +140,10 @@ class Fight:
 
     # What flies
 
+    def drop(self, place, wait):
+        self.stones += 1
+        self.ammo.append([place, self.now + wait, 3, self.stones])
+
     def move_shots(self):
         kept = []
         for place, axis, gone in self.waves:
@@ -142,22 +154,25 @@ class Fight:
             turn = math.radians(70) * DT
             axis += max(-turn, min(turn, math.remainder(to - axis, math.tau)))
             place = place[0] + 1250 * DT * math.cos(axis), place[1] - 1250 * DT * math.sin(axis)
-            if math.dist(place, self.hero) < 40 + BODY and self.hurt("skull", 25):
+            if math.dist(place, self.hero) < SKULL_REACH and self.hurt("skull", 25):
                 self.lodged_until = self.now + 6.5
                 continue
-            if gone < 2000:
+            if gone >= 900:
+                self.drop(place, 1.1)
+            else:
                 kept.append((place, axis, gone + 1250 * DT))
         self.waves = kept
         if 0 < self.lodged_until <= self.now:
-            self.lodged_until, self.ammo = -1.0, (self.hero, self.now, 2)
-        if self.ammo and self.now - self.ammo[1] >= 5.1:
-            self.rings.append([self.ammo[0], self.now, 1600, 20, "stone's ring"])
-            self.ammo = None
+            self.lodged_until = -1.0
+            self.drop(self.hero, 0.0)
+        for stone in [stone for stone in self.ammo if self.now - stone[1] >= 5.1]:
+            self.rings.append([stone[0], self.now, 1600, 20, "stone's ring"])
+            self.ammo.remove(stone)
         for ring in list(self.rings):
             place, began, reach, amount, kind = ring
             front = 875 * (self.now - began)
             flat = math.hypot(self.hero[0] - place[0], (self.hero[1] - place[1]) / 0.5)
-            if front > reach or abs(front - flat) < 40 and self.hurt(kind, amount):
+            if front > reach or -20 < flat - front < RING_REACH and self.hurt(kind, amount):
                 self.rings.remove(ring)
 
     # Hades
@@ -192,6 +207,9 @@ class Fight:
             self.wait(0.3, turn)
         else:
             self.pose = pose, self.now
+            if seconds >= 0.5 and self.rng.random() < POSE_LOST:
+                self.wait(seconds * 0.4, turn, off=off)
+                self.pose, seconds = None, seconds * 0.6
         self.wait(seconds, turn, off=off)
         self.pose, self.fired = None, self.now
 
@@ -252,7 +270,7 @@ class Fight:
         self.angle = 90.0
         self.wind_up("HadesBattleAttackRange_StartHold", 0.5, turn=False)
         self.throw()
-        self.wait(0.23)
+        self.wait(0.6)
         self.angle, self.fired = 270.0, self.now  # its pose lasts no time
         self.throw()
         self.wait(0.1)
