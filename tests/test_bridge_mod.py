@@ -3275,6 +3275,115 @@ def test_bridge_cue_gate_follows_the_picture(lua):
     assert facing() == (True, False)
 
 
+@pytest.mark.parametrize("name", ["SplitShotUnit", "SplitShotUnitElite"])
+def test_splitter_launch_uses_the_wider_known_picture_only(lua, name):
+    follow_hero(lua, CLAMPS["rectangle"], 0, zoom=0.8)
+    lua.globals().splitterName = name
+    lua.execute("""
+      CurrentRun.CurrentRoom.Name = "C_Combat14"
+      CurrentRun.CurrentRoom.Encounter = { InProgress = true }
+      splitter = { ObjectId = 30, Name = splitterName, Health = 100, MaxHealth = 100 }
+      ActiveEnemies[30] = splitter
+      function launch(x, y)
+        locs[30] = { X = x, Y = y }
+        FireEvent(splitter, "SplitShotWeapon", 1, "SplitShotWeapon")
+      end
+      launch(1000, 0)
+      launch(-950, 0)
+      launch(0, -440)
+      launch(0, 530)
+      launch(1101, 0)
+      launch(-1005, 0)
+      launch(0, -451)
+      launch(0, 540)
+      for _, hook in ipairs(projectileDeathHooks) do
+        hook({ name = "SplitShotWeapon", AttackerTable = splitter, LocationX = 1000, LocationY = 0 })
+      end
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert [(row.x, row.y) for row in obs.splitShotEvents.values()] == [
+        (1000, 0), (-950, 0), (0, -440), (0, 530),
+    ]
+    assert all(row.kind == "launch" and row.launchUnit is None for row in obs.splitShotEvents.values())
+
+    lua.execute("""
+      PanCamera({ Id = 1, Duration = 5 })
+      assert(AgentBridge.Snapshot().splitShotEvents == nil)
+      _worldTime = 8.4
+      launch(1000, 0)
+      launch(600, 0)
+      _worldTime = 8.5
+      LockCamera({ Id = 1, Duration = 0 })
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert [row.x for row in obs.splitShotEvents.values()] == [600]
+
+
+@pytest.mark.parametrize("name", ["SplitShotUnit", "SplitShotUnitElite"])
+def test_splitter_launch_keeps_its_least_clearances_when_zoomed_in(lua, name):
+    # Half sizes 564.5 by 317.4: here the fixed 100 and 115 are the larger insets.
+    follow_hero(lua, CLAMPS["rectangle"], 0, zoom=1.7)
+    lua.globals().splitterName = name
+    lua.execute("""
+      CurrentRun.CurrentRoom.Name = "C_Combat14"
+      CurrentRun.CurrentRoom.Encounter = { InProgress = true }
+      splitter = { ObjectId = 30, Name = splitterName, Health = 100, MaxHealth = 100 }
+      ActiveEnemies[30] = splitter
+      for _, at in ipairs({ { 463, 0 }, { -463, 0 }, { 0, -201 }, { 0, 201 },
+                            { 466, 0 }, { -466, 0 }, { 0, -204 }, { 0, 204 } }) do
+        locs[30] = { X = at[1], Y = at[2] }
+        FireEvent(splitter, "SplitShotWeapon", 1, "SplitShotWeapon")
+      end
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert [(row.x, row.y) for row in obs.splitShotEvents.values()] == [(463, 0), (-463, 0), (0, -201), (0, 201)]
+
+
+def test_a_launch_during_a_pan_is_held_to_the_old_part_of_the_last_picture(lua):
+    follow_hero(lua, CLAMPS["rectangle"], 0, zoom=0.8)
+    lua.execute("""
+      CurrentRun.CurrentRoom.Name = "C_Combat14"
+      CurrentRun.CurrentRoom.Encounter = { InProgress = true }
+      splitter = { ObjectId = 30, Name = "SplitShotUnit", Health = 100, MaxHealth = 100 }
+      ActiveEnemies[30] = splitter
+      assert(AgentBridge.Snapshot().view.x == 0)
+      PanCamera({ Id = 1, Duration = 5 })
+      -- Near the hero now, but only the wider area of the last picture holds 1000.
+      locs[1] = { X = 400, Y = 0 }
+      for _, x in ipairs({ 1000, 700 }) do
+        locs[30] = { X = x, Y = 0 }
+        FireEvent(splitter, "SplitShotWeapon", 1, "SplitShotWeapon")
+      end
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert obs.view is None
+    assert [row.x for row in obs.splitShotEvents.values()] == [700]
+
+
+def test_other_cues_keep_the_old_area_in_a_wide_picture(lua):
+    follow_hero(lua, CLAMPS["rectangle"], 0, zoom=0.8)
+    lua.execute("""
+      CurrentRun.CurrentRoom.Encounter = { InProgress = true }
+      brimstone = { ObjectId = 7, Name = "HeavyRanged", Health = 100, MaxHealth = 100 }
+      ActiveEnemies[7] = brimstone
+      ActiveEnemies[20] = { ObjectId = 20, Name = "ArcherTrap", ToggleTrap = true }
+      function cues(x)
+        locs[7], locs[20] = { X = x, Y = 0 }, { X = x, Y = 0 }
+        FireEvent(brimstone, "HeavyRangedWeapon", 1, "HeavyRangedWeapon")
+        for _, hook in ipairs(projectileDeathHooks) do
+          hook({ name = "LavaSplash", LocationX = x, LocationY = 0 })
+        end
+        return AgentBridge.Snapshot()
+      end
+    """)
+    for x, seen in ((1000, False), (700, True)):
+        obs, _ = lua.eval(f"cues({x})")
+        trap = next(row for row in obs.traps.values() if row.id == 20)
+        assert (trap.angle is not None) is seen
+        assert (obs.beams is not None) is seen
+        assert (obs.magmaLandings is not None) is seen
+
+
 def test_weapon_kits_export_drawn_prices_and_live_prompts_only():
     rt = lupa52.LuaRuntime(unpack_returned_tuples=True)
     rt.execute(STUBS + """

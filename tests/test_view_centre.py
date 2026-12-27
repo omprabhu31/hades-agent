@@ -249,7 +249,8 @@ def test_splitter_and_petrify_gates_use_the_view():
                             "windup": {"name": "EnemyWretchCasterAttackCharge_SplitShot", "ago": 0.4}}], "view": view}
         return SplitterThreat().observe(obs, (1900, 0), 1.0, lambda point, angle, reach: reach)
     assert charging(200, view_at(900)) and not charging(200, None)
-    assert charging(1800, None) and not charging(1800, view_at(900))
+    assert charging(1800, view_at(900))
+    assert charging(1900, None) and not charging(1900, view_at(900))
 
     def shots(x, view):
         tracker = PetrifyShots()

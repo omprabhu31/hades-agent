@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 import math
 
-from agent.env.lightning import cue_box, in_box
+from agent.env.lightning import EDGE_HEIGHT, EDGE_WIDTH, cue_box, in_box, picture
 
 UNITS = {"SplitShotUnit", "SplitShotUnitElite"}
 _CHARGE = "EnemyWretchCasterAttackCharge_SplitShot"
@@ -31,6 +31,16 @@ def _number(value):
 def _point(row):
     x, y = row.get("x"), row.get("y")
     return (x, y) if _number(x) and _number(y) else None
+
+
+def _windup_box(hero, view):
+    shown = picture(view)
+    if shown is None:
+        return cue_box({"x": hero[0], "y": hero[1]}, view, half=(800.0, 400.0))
+    # Follow the HUD insets and retain the minimum edge clearances from Lua.
+    x, y, wide, high = shown
+    left, right, top, bottom = cue_box(None, view)
+    return max(left, x - wide + EDGE_WIDTH), right, top, min(bottom, y + high - EDGE_HEIGHT)
 
 
 def _events(obs):
@@ -106,7 +116,7 @@ class SplitterThreat:
         # The last part of the visible charge buys one step against point-blank
         # launches. Rebuild each frame so an interrupted charge cannot linger.
         charging = []
-        box = cue_box({"x": hero[0], "y": hero[1]}, obs.get("view"), half=(800.0, 400.0))
+        box = _windup_box(hero, obs.get("view"))
         for enemy in obs.get("enemies") or ():
             pose = enemy.get("windup") or {}
             if not isinstance(pose, dict):
