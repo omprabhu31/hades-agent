@@ -104,6 +104,6 @@ def test_he_leaves_the_marks_instead_of_swinging_on():
 def test_a_way_that_costs_nothing_is_kept(move):
     policy = HeuristicPolicy()
     policy.act(stadium(0.0))
-    assert policy._out_of_wrath(stadium(0.0), (0.0, 0.0), move, IDLE) == (move, IDLE)
-    assert policy._out_of_wrath(stadium(0.0), (0.0, 0.0), move, DASH) == (move, DASH)
+    assert policy._out_of_marks(stadium(0.0), (0.0, 0.0), move, IDLE, policy._wrath, 2) == (move, IDLE)
+    assert policy._out_of_marks(stadium(0.0), (0.0, 0.0), move, DASH, policy._wrath, 2) == (move, DASH)
     assert EVERY < FUSE

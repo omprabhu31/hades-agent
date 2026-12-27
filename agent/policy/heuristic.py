@@ -33,6 +33,7 @@ from agent.policy import snakestones
 from agent.policy import pits
 from agent.policy import styx
 from agent.policy.elysium_splitter import SplitterThreat
+from agent.policy.pest_bombs import THROWERS, PestBombs
 from agent.policy.wrath import Wrath
 from agent.policy.pellet_timing import WALKS, expected_hits, walk_path
 
@@ -2736,7 +2737,7 @@ class HeuristicPolicy:
         self._brim_side: dict = {}  # brimstone id -> +1 or -1 while leaving its beam
         self._brimstones = brimstones.Brimstones()
         self._fans = snakestones.Fans()
-        self._wrath = Wrath()
+        self._wrath, self._pest_bombs = Wrath(), PestBombs()
         self._fan_kept = None, 0.0  # (visit, seconds) for which a fan kept him standing since his last swing
         self._fan_bold = -math.inf  # until when a way may cost _FAN_BOLD burns
         self._fan_walls: dict = {}  # (visit, crystal's place, bearing) -> how far a beam gets
@@ -4037,7 +4038,18 @@ class HeuristicPolicy:
                 (enemy for enemy in raw_obs.get("enemies") or () if enemy.get("name") == "Theseus"
                  and not enemy.get("lastSeen") and not self._cue_view.lost_sight(enemy.get("id"))), None))
             if not self._call_protected and self._wrath.live(self._game_now):
-                movement, button = self._out_of_wrath(raw_obs, position, movement, button)
+                movement, button = self._out_of_marks(
+                    raw_obs, position, movement, button, self._wrath, _WRATH_DASH)
+        if position is not None and self._in_styx():
+            bombs = self._pest_bombs
+            bombs.observe(_room_visit(raw_obs), self._game_now,
+                          lambda at: self._hero_position_at(at, position),
+                          [(enemy.get("id"), unit_position(enemy), enemy.get("firedAgo"))
+                           for enemy in raw_obs.get("enemies") or ()
+                           if enemy.get("name") in THROWERS and unit_position(enemy) is not None
+                           and not enemy.get("lastSeen")])
+            if not self._call_protected and bombs.live(self._game_now):
+                movement, button = self._out_of_marks(raw_obs, position, movement, button, bombs, 1)
         if self.nova_weave:
             if button in (ATTACK, CAST, DASH) and button != self._previous_button and self._weave_lock_left:
                 button = IDLE  # the special still locks him: this press would be lost
@@ -10861,8 +10873,12 @@ class HeuristicPolicy:
         self._combat_approach.interrupt()
         return best, DASH if dash else IDLE
 
-    def _out_of_wrath(self, obs, position, movement, button):
-        """Keep running while Theseus' god strikes where he stands (handoff 274).
+    def _out_of_marks(self, obs, position, movement, button, marks, worth):
+        """Out from under strikes whose place and time he knows: Theseus' Wrath
+        (handoff 274) and the armoured Pest's bombs (275).
+
+        `marks.strikes` counts those that hit him on a given way; a dash must
+        save `worth` of them.
 
         What he meant to do stays if it costs no strike more than the best way:
         a swing fits in when he can still leave its marks in time."""
@@ -10870,7 +10886,7 @@ class HeuristicPolicy:
         if (button == DASH or frame.get("combat") is not True or obs.get("screen") not in (None, "InGameUI")
                 or self._emergency_move):
             return movement, button
-        now, wrath, rooms = self._game_now, self._wrath, {}
+        now, rooms = self._game_now, {}
 
         def room(start, move):
             key = round(start[0]), round(start[1]), move
@@ -10898,7 +10914,7 @@ class HeuristicPolicy:
                 return lambda at: first(at) if at <= turn_at else after(at)
             least = math.inf
             for move in range(1, AIM_SECTORS + 1):
-                least = min(least, wrath.strikes(now, then(move), _WRATH_AHEAD, shielded))
+                least = min(least, marks.strikes(now, then(move), _WRATH_AHEAD, shielded))
                 if not least:
                     break
             return least
@@ -10923,7 +10939,7 @@ class HeuristicPolicy:
         best = min(steps, key=lambda move: (steps[move], turn(move)), default=0)
         least = min(meant, steps[best]) if best else meant
         dash = 0
-        if least >= _WRATH_DASH and self._protective_dash_ready and self._previous_button != DASH:
+        if least >= worth and self._protective_dash_ready and self._previous_button != DASH:
             costs = {}
 
             def rank(move):
@@ -10937,7 +10953,7 @@ class HeuristicPolicy:
                 return costs[move], turn(move)
 
             dash = self._safe_dash(obs, position, rank)
-            if dash and costs[dash] > least - _WRATH_DASH:
+            if dash and costs[dash] > least - worth:
                 dash = 0
         if not dash and (not best or steps[best] >= meant):
             return movement, button
