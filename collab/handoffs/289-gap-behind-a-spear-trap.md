@@ -132,3 +132,24 @@ respectively, with no changes.
   passed with 1,416, 1,714, 1,195 and 1,014 tests respectively, plus
   10 skips and one expected failure in part 0.
 - `python -m pyflakes scripts agent` and `git diff --check` passed.
+
+## Reviews
+**Antigravity (`64fab519`): merge. Grok: merge after fixes.** Fixed by the lead and tested, not re-reviewed:
+- *Any of the room's ten spear statues counted as the gap* (both): now the two at the passage only, by the ids of the map, and only their spent spears are passed.
+- *He could wait with an enemy in reach* (Grok): then he does not wait for the search.
+- *Holds used up elsewhere were missing at the gap* (Antigravity): with the two statues only, holds beside the others no longer count.
+
+The closed loop on the fixed version (`289/closed.py ... 12 5 -arrival`, five seeds; seconds until he is at the enemy, HP a run by butterflies + spears), base > new:
+
+| Cut, start | seconds | HP |
+|---|---|---|
+| live117, 39.5 | 5.7 > 3.9 | 13.8 > 1.2 |
+| live117, 40.0 | 4.2 > 3.4 | 4.2 + 12 > 0 |
+| live117, 41.0 | 3.6 > 2.2 | 4.2 + 12 > 0 |
+| live115, 108 | 6.2 > 5.3 | 10.8 > 16.2 |
+| live115, 116.9 | 5.9 > 3.6 | 14.4 > 1.2 |
+| live115, 117.4 | 5.5 > 6.1 | 9.0 > 13.8 |
+
+Four of six starts are better and two worse; together 80 > 32 HP. The three cuts of live116 stay open: there the search finds no way at all.
+## Live check
+Pacing in C_Combat06 (`runtime/analysis/288/pace.py`; base 60 to 95 HP a visit in live115 and live117, 18 s in live116): three visits, pass if no stretch beside the passage is over 5 s; revert if a spear hits him there more than once a visit.

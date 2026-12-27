@@ -9,7 +9,7 @@ from agent.policy.heuristic import HeuristicPolicy
 
 
 def spear(**fields):
-    return {"name": "PhalanxTrap", "id": 7, "x": 120, "y": 0, "angle": 0, **fields}
+    return {"name": "PhalanxTrap", "id": 526303, "x": 120, "y": 0, "angle": 0, **fields}
 
 
 def test_pending_widened_search_waits_at_the_gap_then_releases(monkeypatch):
@@ -38,16 +38,18 @@ def test_pending_widened_search_waits_at_the_gap_then_releases(monkeypatch):
     assert move_at_gap() is None
 
 
-@pytest.mark.parametrize("room,fired,escapes", [
-    ("C_Combat06", 0.16, False),
-    ("C_Combat06", 0.15, True),
-    ("C_Combat02", 0.16, True),
+@pytest.mark.parametrize("room,ident,fired,escapes", [
+    ("C_Combat06", 526303, 0.16, False),
+    ("C_Combat06", 526304, 0.16, False),
+    ("C_Combat06", 526303, 0.15, True),
+    ("C_Combat06", 526305, 0.16, True),  # a statue of that room elsewhere
+    ("C_Combat02", 526303, 0.16, True),
 ])
-def test_exit_yields_to_crossing_only_after_the_drawn_spear(room, fired, escapes):
+def test_exit_yields_to_crossing_only_after_the_drawn_spear(room, ident, fired, escapes):
     policy = HeuristicPolicy()
     obs = {"room": {"name": room, "depth": 1, "combat": True},
            "hero": {"x": 240, "y": 0, "angle": 0},
-           "traps": [spear(firedAgo=fired)], "elapsed_frames": 2}
+           "traps": [spear(id=ident, firedAgo=fired)], "elapsed_frames": 2}
     policy.act(obs)
     assert (policy.escape_reason is not None and policy.escape_reason[0] == "spear") == escapes
 
@@ -55,6 +57,7 @@ def test_exit_yields_to_crossing_only_after_the_drawn_spear(room, fired, escapes
 @pytest.mark.parametrize("room,extra,expected", [
     ("C_Combat06", {}, 1),
     ("C_Combat06", {"disabled": True}, 3),
+    ("C_Combat06", {"id": 526305}, 3),
     ("C_Combat02", {}, 3),
 ])
 def test_pickup_does_not_turn_the_hero_back_near_the_gap(monkeypatch, room, extra, expected):
@@ -70,3 +73,19 @@ def test_pickup_does_not_turn_the_hero_back_near_the_gap(monkeypatch, room, extr
         "traps": [spear(**extra)],
     }
     assert tuple(HeuristicPolicy().act(obs))[:2] == (expected, IDLE)
+
+
+@pytest.mark.parametrize("beside,waits", [(700, True), (200, False)])
+def test_he_does_not_wait_for_the_way_with_an_enemy_in_reach(monkeypatch, beside, waits):
+    policy, asked = HeuristicPolicy(), []
+
+    def move(*args, spear_gap=False, **kwargs):
+        asked.append(spear_gap)
+        return 1
+
+    monkeypatch.setattr(policy._combat_approach, "move", move)
+    policy.act({"room": {"name": "C_Combat06", "depth": 1, "combat": True}, "hero": {"x": 0, "y": 0, "angle": 0},
+                "enemies": [{"id": 1, "name": "FlurrySpawner", "x": -beside, "y": 0, "hpFrac": 1, "los": False},
+                            {"id": 2, "name": "FlurrySpawner", "x": -900, "y": 0, "hpFrac": 1, "los": False}],
+                "traps": [spear()], "elapsed_frames": 2})
+    assert asked == [waits]

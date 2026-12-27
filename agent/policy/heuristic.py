@@ -253,7 +253,10 @@ _PHALANX_REACH_SIDE = 80.0
 _PHALANX_CHARGE = 0.5  # the drawn pose, then the strike
 _PHALANX_STRIKE = 0.15  # the spear is out this long
 _PHALANX_FLIGHT = 0.06  # 150 units at 2500 a second
-_SPEAR_GAP_NEAR = 350  # approach and exit of the narrow C_Combat06 passage
+# The two statues by the narrow passage of C_Combat06, by the ids of the map, and
+# how near one of them he is on his way in and out. The room has eight more.
+_SPEAR_GAP = frozenset({526303, 526304})
+_SPEAR_GAP_NEAR = 350
 _PHALANX_SPENT = 0.2  # time to leave the trigger of a spear that has struck
 # Flame wheel death blast (ChariotRamDeathWeapon): radius 220, scales 0.9 and 0.5.
 _FLAME_WHEEL_POSE = "SuicideChariotAttackCharge"
@@ -10053,7 +10056,7 @@ class HeuristicPolicy:
         """A drawn spear by the narrow approach in the split Elysium room."""
         return (_room_visit(obs)[0] == "C_Combat06"
                 and any(isinstance(trap, dict) and trap.get("name") in _PHALANX_NAMES
-                        and not trap.get("disabled")
+                        and trap.get("id") in _SPEAR_GAP and not trap.get("disabled")
                         and trap.get("angle") is not None
                         and (origin := unit_position(trap)) is not None
                         and math.dist(position, origin) < _SPEAR_GAP_NEAR
@@ -10132,7 +10135,7 @@ class HeuristicPolicy:
             # Once the visible strike ends, this crossing fits within the
             # reset interval. Keep reacting to a pose or spear still out.
             hot = [trap for trap in hot
-                   if trap.get("angle") is None or self._phalanx_strikes(trap)]
+                   if trap.get("id") not in _SPEAR_GAP or trap.get("angle") is None or self._phalanx_strikes(trap)]
         inside = [trap for trap in hot if self._phalanx_contains(trap, position)]
         if inside:
             trap = min(inside, key=lambda item: math.dist(position, unit_position(item)))
@@ -13123,7 +13126,7 @@ class HeuristicPolicy:
                 cast_range=cast_range, cast_ok=cast_from if cast_range else None, island=island,
                 bank_guard=self.bank_pulse_guard, replan=replan,
                 magma=self._lava_view.magma if self._lava_view and not island else (),
-                spear_gap=self._near_spear_gap(obs, position),
+                spear_gap=targets[0][0] > config.attack_range and self._near_spear_gap(obs, position),
             )
             if self._combat_approach.escalation_started or self._combat_approach.route_adopted:
                 if self._combat_approach.route_adopted:
