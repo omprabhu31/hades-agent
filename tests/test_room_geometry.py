@@ -295,3 +295,18 @@ def test_a_statue_ends_no_shot_estimate_but_a_wall_does():
     assert not grid("PhalanxTrap", False).shot_stopped((0, 0), (100, 0))
     assert grid("ElysiumPillar", True).shot_stopped((0, 0), (100, 0))
     assert grid("TartarusPillarBase07", False).shot_stopped((0, 0), (100, 0))  # as before
+
+
+def test_he_does_not_walk_through_a_statue(monkeypatch):
+    """What lets a shot by (above) still stops a walk."""
+    from agent.macro import planner
+    from agent.policy import HeuristicPolicy
+
+    square = [[40, -20], [60, -20], [60, 20], [40, 20]]
+    grid = planner.RoomGrid({"room": "C_Dummy", "gap_polygons": [], "blocking_polygons": [
+        {"id": 1, "kind": "PhalanxTrap", "vertices": square, "stops_projectiles": False}]})
+    policy = HeuristicPolicy()
+    monkeypatch.setattr(policy._combat_approach, "terrain_view", lambda obs: (("x", 1), grid, (True, None)))
+    assert not policy._walk_clears_walls({}, (0, 0), 1, 100)  # east, into it
+    assert policy._walk_clears_walls({}, (0, 0), 5, 100)
+    assert policy._projectile_wall_stop({}, (0, 0), 0.0, 100.0) == 100.0

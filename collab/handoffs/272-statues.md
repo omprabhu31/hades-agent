@@ -36,4 +36,6 @@ Antigravity and Grok, both on `f012f2cf`: merge after fixes.
 - Open: a hero just inside an outline (2 of 10,880 decisions, by at most 11 units) has no heading the map allows; in one recorded case (live115, C_Combat05) he would no longer step out of a spear's trigger. In another, 36 HP of spear hits would have been avoided. `_spear_exit` could squeeze out as `_leave_wedge` does.
 - Open: whether statues stop shots; ballistas (`ArcherTrap`, 11 of them) as solid bodies; C_Combat07 has never been visited in a kept log.
 
+- Found by the lead after the merge: the change to the shot estimates had also reached `_walk_clears_walls`, which so let him walk through a statue. Put right, with a test, before the maps came into use.
+
 The fixes were tested, not reviewed again. Suite: 1,048, 2,073 and 1,991 passed, 10 skipped, 1 xfailed; pyflakes clean.

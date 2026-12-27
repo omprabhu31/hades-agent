@@ -8904,7 +8904,7 @@ class HeuristicPolicy:
         # Walls only: the pit test is separate, and a segment starting inside
         # a pit fails the combined test for every heading (review of 43a8bbe).
         start, end = planner.transform(position, mirror), planner.transform(end, mirror)
-        return not grid.shot_stopped(start, end)
+        return not any(grid._intersecting_polygons(start, end, kind="wall"))
 
     def _dash_clears_pits(self, obs, position, move, *, reach=None) -> bool:
         if position is None or not move:
