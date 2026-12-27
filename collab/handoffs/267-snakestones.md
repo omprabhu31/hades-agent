@@ -1,5 +1,5 @@
 # 267: Out of the Snakestones' closing beams
-Status: IN REVIEW
+Status: DONE (merged; live check open)
 Owner: Claude (lead)
 
 ## Goal
