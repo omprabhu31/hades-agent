@@ -3471,7 +3471,7 @@ class HeuristicPolicy:
             return True
         if self._pattern_active() or self._beam_left or self._beam_fire_cues or self._joint_beams:
             return True
-        if (self._witch_bolts or self._witch_flight.flying(self._game_now) or self._wave_lanes or self._wave_shots or self._asphodel_blasts
+        if (self._witch_bolts or self._witch_flight.active(self._game_now) or self._wave_lanes or self._wave_shots or self._asphodel_blasts
                 or self._lout_near or self._lob_zones or self._splitter_cues or self._splitter_only_guard
                 or self._lightning_zones or fire and (self._asphodel_zones or self._shot_zones)):
             return True
@@ -9040,17 +9040,33 @@ class HeuristicPolicy:
         bolts = self._witch_flight.flying(self._game_now) if position is not None else []
         if not bolts or button not in (IDLE, ATTACK):
             return action
-        check, view, zones = self._ranged_walk_check, self._lava_view, walkgraph.trap_zones(obs)
+        check, view, traps = self._ranged_walk_check, self._lava_view, walkgraph.trap_zones(obs)
         excluded = self._failed_moves - self._unknown_terrain_failures
+        guard = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds + COMBAT_GUARD_STEP - _RANGED_WALK_STRIDE)
+        beams = self.estimate_brimstone(obs, position)
+        # Of another threat's lane he is in, he comes out as far as by his own action.
+        own = LavaView.end(position, move, COMBAT_GUARD_STEP) if move else position
+        lanes = [(zone, zone.clearance(position, position) >= 1, min(1.0, zone.clearance(own, own)))
+                 for zone in (*self._lava_ranged, *self._wave_lanes)]
 
-        def clear(choice, far):
+        def clear(choice, far, dash):
+            if not choice:
+                return (all(zone.clearance(position, position) >= least for zone, _, least in lanes)
+                        and not any(_brimstone_hits(beam, position) for beam in beams))
+            if choice in excluded or choice in self._stall_headings:
+                return False
             end = LavaView.end(position, choice, far)
-            return (choice not in excluded and choice not in self._stall_headings
-                    and self._walk_clears_walls(obs, position, choice, far)
-                    and self._dash_clears_pits(obs, position, choice, reach=far)
-                    and planner.RoomGrid.zones_clear(position, end, zones, escape=True, tight=True)
-                    and _beam_step_clear(position, end, [], fuses)
-                    and (view is None or not view.intervals(position, end))
+            landing = far * 1.3 if dash else max(far, guard)
+            last = LavaView.end(position, choice, landing)
+            return (all(zone.clearance(end, end) >= least and (dash or not outside or zone.clearance(position, end) >= 1)
+                        for zone, outside, least in lanes)
+                    and not any(_brimstone_hits(beam, point) for beam in beams
+                                for point in (end, LavaView.end(position, choice, far / 2))[:1 if dash else 2])
+                    and self._walk_clears_walls(obs, position, choice, landing)
+                    and self._dash_clears_pits(obs, position, choice, reach=landing)
+                    and planner.RoomGrid.zones_clear(position, last, traps, escape=True, tight=True)
+                    and _beam_step_clear(position, last, [], fuses)
+                    and (view is None or not view.intervals(position, last))
                     and (check is None or check(choice)))
 
         place = unit_position(targets[0][3]) if targets else None
@@ -9104,7 +9120,9 @@ class HeuristicPolicy:
                         self._witch_flight.observe(
                             key, self._game_now, origin,
                             math.radians(enemy["angle"]) if enemy.get("angle") is not None else _bearing(row, facing) + math.pi,
-                            pose.get("ago") or 0.0 if charging else None, age if age <= 0.15 and age < previous_age else None)
+                            pose.get("ago") or 0.0 if charging else None, age if age <= 0.15 and age < previous_age else None,
+                            watched=not pose and not enemy.get("lastSeen") and not self._cue_view.lost_sight(enemy.get("id"))
+                            and cue_in_view(self._cue_view.box, origin))
                     continue
                 self._note_witch_volley(key, origin, position, pose.get("ago") or 0 if charging else None,
                                         age if age <= 0.15 and age < previous_age else None)
@@ -9222,6 +9240,10 @@ class HeuristicPolicy:
                     splitters[key] = patterns
                     threats.extend(cue.zone for cue in patterns)
         self._witch_charges, self._witch_ages = charges, witch_ages
+        for key in self._witch_flight.keys():
+            if key not in witch_ages and key[0] not in self._cue_view.lost:
+                self._witch_flight.dead(key, self._game_now)
+        witch_bolts = self._witch_flight.active(self._game_now)
         # A bolt is still in flight after its caster moves or dies. Keep the
         # early volley guard, then guard only the part the bolt can still reach
         # on the next few decisions. The visible release supplied its axis.
@@ -9264,7 +9286,7 @@ class HeuristicPolicy:
             beam = self._joint_beams.get(key)
             if beam is not None:
                 beam.elapsed += _DECISION_GAME_SECONDS
-            if (threats or self._witch_flight.flying(self._game_now) or beam is not None) and recent_beam_fire(enemy):
+            if (threats or witch_bolts or beam is not None) and recent_beam_fire(enemy):
                 age = enemy["beamFiredAgo"]
                 if beam is None or age < beam.age:
                     cue = self._beam_fire_cues.get(key)

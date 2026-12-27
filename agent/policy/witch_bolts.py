@@ -19,7 +19,9 @@ from agent.policy.pellet_timing import LATENCY, TIMES, WALKS, expected_hits, wal
 
 SPEED, BARREL, REACH = 570.0, 55.0, 1200.0  # LightRangedWeapon, EnemyWeapons.sjson and EnemyProjectiles.sjson
 CHARGE, SHOTS, BETWEEN = 0.25, 3, 0.15      # LightRangedElite, EnemyData.lua
-_FAN = (-8.0, -4.0, 0.0, 4.0, 8.0)          # degrees off her facing
+_FAN = (-8.0, -4.0, 0.0, 4.0, 8.0)          # degrees off her facing: the middles of fifths of -10 to 10
+_SLOWED = 1.5          # Demeter's Chill stretches her clock up to so much (284)
+_LATE = 0.12           # a release shows within so long after the charge
 _ROOT = 0.3            # a swing holds him so long
 _GAIN = 0.1            # expected hits a walk must save over the walk he wants
 _SWING_GAIN = 0.4      # and over a swing
@@ -31,35 +33,79 @@ _DASH_TIME, _DASH_SAFE = 0.24, 0.29
 
 class WitchBolts:
     def __init__(self) -> None:
-        self._volleys: dict = {}  # Witch -> (when her charge began, her place, her facing in radians)
+        # Witch -> her volleys still about, oldest first: [when its charge began,
+        # her place, her facing in radians, when a release of it was first seen]
+        self._volleys: dict = {}
 
     def reset(self) -> None:
         self._volleys.clear()
 
-    def observe(self, key, now, origin, facing, charge_age, fired_age) -> None:
-        """Her drawn charge starts a volley; so does a release he sees without one."""
-        known = self._volleys.get(key)
-        current = known is not None and now - known[0] <= CHARGE + SHOTS * BETWEEN
+    def observe(self, key, now, origin, facing, charge_age, fired_age, watched=False) -> None:
+        """Her drawn charge starts a volley; so does a release he sees without one.
+
+        `watched`: he sees her whole pose now, so no charge and no release means there is none."""
+        volleys = self._volleys.setdefault(key, [])
+        last = volleys[-1] if volleys else None
+        if last is not None and now - last[0] > _SLOWED * (CHARGE + SHOTS * BETWEEN):
+            last = None  # over; what comes now is a new one
         if charge_age is not None:
-            if not current or now - charge_age > known[0] + CHARGE:
-                self._volleys[key] = now - charge_age, origin, facing
-        elif fired_age is not None and not current:
-            self._volleys[key] = now - fired_age - CHARGE, origin, facing
+            if last is None or last[3] is not None or now - charge_age > last[0] + _SLOWED * CHARGE:
+                last = [now - charge_age, origin, facing, None]
+                volleys.append(last)
+            # A chilled Witch charges for longer: nothing leaves while the pose is drawn.
+            last[0] = max(last[0], now - CHARGE)
+        elif fired_age is not None:
+            if last is None:
+                volleys.append([now - fired_age - CHARGE, origin, facing, now])
+            elif last[3] is None:
+                last[3] = now
+                last[0] = min(max(last[0], now - fired_age - CHARGE), last[0] + BETWEEN)
+        elif watched and last is not None and last[3] is None and now - last[0] > CHARGE + _LATE:
+            volleys.pop()  # stunned, or she broke off
+        if not volleys:
+            del self._volleys[key]
+
+    def dead(self, key, now) -> None:
+        """He saw her die: what had not left her by then never will."""
+        kept = []
+        for begun, origin, facing, released in self._volleys.pop(key, ()):
+            shots = [shot for shot in range(SHOTS) if now - begun - CHARGE - shot * BETWEEN >= 0]
+            kept += [[begun + shot * BETWEEN, origin, facing, released, 1] for shot in shots]
+        if kept:
+            self._volleys[key, "dead", now] = kept
+
+    def _flights(self, now) -> list:
+        """(place, facing, seconds since launch) of each bolt; forgets volleys that are over."""
+        flights = []
+        for key, volleys in list(self._volleys.items()):
+            left = []
+            for volley in volleys:
+                begun, origin, facing = volley[:3]
+                ages = [now - begun - CHARGE - shot * BETWEEN for shot in range(volley[4] if len(volley) > 4 else SHOTS)]
+                ages = [age for age in ages if BARREL + max(0.0, age) * SPEED <= REACH]
+                if ages:
+                    left.append(volley)
+                    flights += [(origin, facing, age) for age in ages]
+            if left:
+                self._volleys[key] = left
+            else:
+                del self._volleys[key]
+        return flights
+
+    def active(self, now) -> bool:
+        return bool(self._flights(now))
+
+    def keys(self) -> list:
+        return [key for key in self._volleys if not (isinstance(key, tuple) and "dead" in key)]
 
     def flying(self, now) -> list:
         """(x, y, angle, seconds until launch) of every bolt that may be there, five for each."""
-        bolts, live = [], {}
-        for key, (begun, (x, y), facing) in self._volleys.items():
-            for shot in range(SHOTS):
-                age = now - begun - CHARGE - shot * BETWEEN
-                flown = BARREL + max(0.0, age) * SPEED
-                if flown > REACH:
-                    continue
-                live[key] = self._volleys[key]
-                for off in _FAN:
-                    angle = facing + math.radians(off)
-                    bolts.append((x + flown * math.cos(angle), y - flown * math.sin(angle), angle, max(0.0, -age)))
-        self._volleys = live
+        bolts = []
+        for (x, y), facing, age in self._flights(now):
+            flown = BARREL + max(0.0, age) * SPEED
+            for off in _FAN:
+                angle = facing + math.radians(off)
+                bolts.append((x + flown * math.cos(angle), y - flown * math.sin(angle), angle, max(0.0, -age)))
         return bolts
 
     @staticmethod
@@ -67,9 +113,9 @@ class WitchBolts:
         """(heading, whether to dash) that meets clearly fewer bolts than his own action, or None.
 
         `ways` are the headings, `move` his own (0: none), `swing` whether he strikes,
-        `goal` the unit vector he wants to go, `clear(heading, distance)` whether the
-        way is open, `dash` how far a dash goes, or None if it is not ready, and
-        `dodging` whether his own action already gets him out of something."""
+        `goal` the unit vector he wants to go, `clear(heading, distance, dash)` whether
+        the way is open (heading 0: to stand), `dash` how far a dash goes, or None if it
+        is not ready, and `dodging` whether his own action already gets him out of something."""
         def progress(choice):
             return _PROGRESS * (ways[choice][0] * goal[0] + ways[choice][1] * goal[1])
 
@@ -79,29 +125,31 @@ class WitchBolts:
         for choice, way in ways.items():
             for seconds in WALKS:
                 path = walk_path(position, way, seconds)
-                if not clear(choice, math.dist(position, path[-1]) + 25):
+                if not clear(choice, math.dist(position, path[-1]) + 25, False):
                     break
                 paths.append(path)
                 options.append(choice)
-        if move and not swing and not dodging:
+        if move and not swing and not dodging and clear(0, 0.0, False):
             paths.append(still)
             options.append(0)
-        hits = expected_hits(paths, bolts, speed=SPEED) / len(_FAN)
-        own = float(hits[0])
-        costs = [float(hit) - (progress(choice) if choice else 0.0) for choice, hit in zip(options[1:], hits[1:])]
-        best = min(range(len(costs)), key=costs.__getitem__, default=None)
-        least = own if best is None else min(own, costs[best])
+        hits = [float(hit) for hit in expected_hits(paths, bolts, speed=SPEED) / len(_FAN)]
+        own, gain = hits[0], _SWING_GAIN if swing or dodging else _GAIN
+        # A way must meet clearly fewer bolts; only then does the way to his goal count.
+        # If he only stands about and a bolt may come, the way to his goal is reason enough.
+        soft = own > 0 and not (move or swing or dodging)
+        walks = [(hit - (progress(choice) if choice else 0.0), index, choice)
+                 for index, (choice, hit) in enumerate(zip(options[1:], hits[1:]))
+                 if own - hit + (progress(choice) if soft and choice else 0.0) >= gain]
+        best = min(walks, default=None)
+        least = own if best is None else hits[best[1] + 1]
         if dash is not None and least > _DASH_FROM:
             share = np.clip((TIMES - LATENCY) / _DASH_TIME, 0.0, 1.0)[:, None]
-            open_ = [choice for choice in ways if clear(choice, dash * 1.3)]
+            open_ = [choice for choice in ways if clear(choice, dash, True)]
             if open_:
                 rushes = [np.asarray(position) + share * dash * np.asarray(ways[choice]) for choice in open_]
                 after = expected_hits(rushes, bolts, speed=SPEED, since=_DASH_SAFE) / len(_FAN)
-                cost, choice = min((float(hit) - progress(choice), choice) for hit, choice in zip(after, open_))
-                if cost + _DASH_GAIN < least:
-                    return choice, True
-        if best is None or own - costs[best] < (_SWING_GAIN if swing or dodging else _GAIN):
-            return None
-        if move and own - float(hits[best + 1]) < _GAIN:
-            return None  # a walk of his own gives way to fewer bolts only, not to a straighter way
-        return options[best + 1], False
+                dashes = [(float(hit) - progress(choice), choice) for hit, choice in zip(after, open_)
+                          if least - hit >= _DASH_GAIN]
+                if dashes:
+                    return min(dashes)[1], True
+        return None if best is None else (best[2], False)

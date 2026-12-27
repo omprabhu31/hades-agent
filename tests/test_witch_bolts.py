@@ -1,11 +1,13 @@
 """Bolts of elite Witches as moving points, and the walk that meets the fewest (handoff 294)."""
 import math
 
+import numpy as np
 import pytest
 
 from agent.env.actions import ATTACK, CAST, DASH, IDLE
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
+from agent.policy.pellet_timing import TIMES, expected_hits
 from agent.policy.witch_bolts import BARREL, SPEED, WitchBolts
 
 CHARGE = "EnemyWretchCasterAttackCharge"
@@ -20,7 +22,7 @@ def flight(*volleys):
     return bolts.flying(10.0)
 
 
-def step(bolts, move=0, swing=False, goal=(1.0, 0.0), clear=lambda choice, far: True, dash=None, dodging=False):
+def step(bolts, move=0, swing=False, goal=(1.0, 0.0), clear=lambda choice, far, dash: True, dash=None, dodging=False):
     return WitchBolts.step(bolts, (0.0, 0.0), WAYS, move, swing, goal, clear, dash, dodging)
 
 
@@ -52,9 +54,9 @@ def test_a_second_charge_is_a_new_volley():
     bolts = WitchBolts()
     bolts.observe(1, 10.0, (400, 0), math.pi, 0.0, None)
     bolts.observe(1, 10.1, (400, 0), math.pi, 0.1, None)  # the same
-    assert bolts._volleys[1][0] == pytest.approx(10.0)
+    assert bolts._volleys[1][-1][0] == pytest.approx(10.0)
     bolts.observe(1, 12.5, (400, 0), math.pi, 0.05, None)
-    assert bolts._volleys[1][0] == pytest.approx(12.45)
+    assert bolts._volleys[1][-1][0] == pytest.approx(12.45)
 
 
 def test_he_does_not_stand_in_the_crossfire():
@@ -69,7 +71,7 @@ def test_he_goes_across_the_line_of_one():
 
 
 def test_with_no_way_open_he_stops_short_of_her_line():
-    shut = lambda choice, far: False  # noqa: E731
+    shut = lambda choice, far, dash: False  # noqa: E731
     assert step(flight((250, -200, 0.1)), move=1, clear=shut) in (None, (0, False))
     assert step(flight((250, -200, 0.1)), move=0, clear=shut) is None
 
@@ -97,7 +99,7 @@ def test_no_walk_or_dash_into_a_shut_way():
     crossfire = flight((160, 0, 0.3), (-160, 0, 0.3), (0, 160, 0.3), (0, -160, 0.3))
     open_ = {2, 6}
     for dash in (None, 300.0):
-        found = step(crossfire, clear=lambda choice, far: choice in open_, dash=dash)
+        found = step(crossfire, clear=lambda choice, far, dash: choice in open_, dash=dash)
         assert found is None or found[0] in open_
 
 
@@ -105,7 +107,7 @@ def test_on_his_way_out_of_another_shot_he_does_not_stop():
     ahead = WitchBolts()
     ahead.observe(1, 9.7, (250, -200), -math.pi / 2, 0.0, None)  # her bolts cross his way ahead
     bolts = ahead.flying(10.0)
-    found = step(bolts, move=1, dodging=True, clear=lambda choice, far: choice == 1)
+    found = step(bolts, move=1, dodging=True, clear=lambda choice, far, dash: choice == 1)
     assert found is None or found[0] == 1
 
 
@@ -197,7 +199,7 @@ def test_idle_is_not_an_answer_to_a_shut_way():
     view = obs(witch(1, 330, 340, charge=0.2))
     policy.act(view)
     policy._stall_headings = set(range(1, 9))
-    policy._protective_dash = False
+    policy._dash_kept = True
     assert policy._witch_bolt_step((0, IDLE, 0), view, (0.0, 0.0), [], []) == (0, IDLE, 0)
 
 
@@ -214,3 +216,139 @@ def test_pinned_he_tries_other_ways():
         tried.add(move)
         assert move and row <= 4
     assert len(tried) >= 6
+
+
+# From the reviews of 294.
+
+def test_bolts_in_the_air_outlive_her_next_charge():
+    bolts = WitchBolts()
+    bolts.observe(1, 10.0, (700, 0), math.pi, 0.0, None)
+    bolts.observe(1, 10.3, (700, 0), math.pi, None, 0.05)
+    bolts.observe(1, 12.2, (700, 0), math.pi, 0.0, None)
+    waits = [wait for *_, wait in bolts.flying(12.2)]
+    assert waits.count(0.0) == 15 and len(waits) == 30
+    assert len(bolts.flying(12.8)) == 15
+
+
+def test_what_a_dead_witch_had_not_thrown_never_comes():
+    bolts = WitchBolts()
+    bolts.observe(1, 10.0, (400, 0), math.pi, 0.0, None)
+    bolts.dead(1, 10.1)
+    assert not bolts.active(10.1)
+    bolts.observe(1, 20.0, (400, 0), math.pi, 0.0, None)
+    bolts.dead(1, 20.45)  # two have left
+    assert [wait for *_, wait in bolts.flying(20.45)] == [0.0] * 10
+    assert len(bolts.flying(20.7)) == 10
+
+
+def test_a_charge_broken_off_throws_nothing():
+    bolts = WitchBolts()
+    bolts.observe(1, 10.0, (400, 0), math.pi, 0.1, None)
+    bolts.observe(1, 10.1, (400, 0), math.pi, None, None, watched=True)
+    assert bolts.active(10.1)  # the release may show a moment later
+    hidden = WitchBolts()
+    hidden.observe(1, 10.0, (400, 0), math.pi, 0.1, None)
+    hidden.observe(1, 10.3, (400, 0), math.pi, None, None)  # at the picture's edge he cannot tell
+    assert hidden.active(10.3)
+    bolts.observe(1, 10.3, (400, 0), math.pi, None, None, watched=True)
+    assert not bolts.active(10.3)
+
+
+def test_a_chilled_witch_throws_when_her_pose_ends():
+    bolts = WitchBolts()
+    for ago in (0.05, 0.15, 0.25, 0.35):
+        bolts.observe(1, 10.0 + ago, (400, 0), math.pi, ago, None)
+    assert min(math.dist((x, y), (400, 0)) for x, y, *_ in bolts.flying(10.35)) == pytest.approx(BARREL)
+    bolts.observe(1, 10.45, (400, 0), math.pi, None, 0.05)
+    assert max(math.dist((x, y), (400, 0)) for x, y, *_ in bolts.flying(10.45)) == pytest.approx(BARREL + 0.05 * SPEED)
+    assert len(bolts._volleys[1]) == 1
+
+
+def test_up_is_minus_y():
+    x, y, *_ = flight((0, 400, 0.25))[2]  # she stands below him and faces up
+    assert (x, y) == (pytest.approx(0, abs=1e-6), pytest.approx(345))
+
+
+def test_standing_still_he_stays_while_no_bolt_may_come():
+    away = WitchBolts()
+    away.observe(1, 10.0, (500, 0), 0.0, 0.0, None)
+    assert step(away.flying(10.0)) is None
+    assert step(away.flying(10.0), swing=True) is None
+
+
+def test_a_better_way_is_not_hidden_by_a_straighter_one(monkeypatch):
+    """Straight on saves too little, across saves enough: he goes across."""
+    def hits(paths, bolts, **_):
+        return np.array([5 * (0.13 if n == 0 else 0.05 if path[-1][0] > 1 and abs(path[-1][1]) < 1 else 0.0)
+                         for n, path in enumerate(paths)])
+
+    monkeypatch.setattr("agent.policy.witch_bolts.expected_hits", hits)
+    move, dash = step([(0, 0, 0, 0)], move=1)
+    assert not dash and abs(WAYS[move][1]) > 0.4
+
+
+def test_a_swing_is_dropped_for_bolts_and_not_for_progress(monkeypatch):
+    monkeypatch.setattr("agent.policy.witch_bolts.expected_hits",
+                        lambda paths, bolts, **_: np.array([5 * (0.45 if n == 0 else 0.19) for n, _ in enumerate(paths)]))
+    assert step([(0, 0, 0, 0)], swing=True) is None
+
+
+def test_a_dash_carries_him_through_the_bolts_and_not_into_later_ones():
+    near = flight((200, 0, 0.3), (0, 200, 0.3), (-200, 0, 0.3), (0, -200, 0.3))
+    path = [np.zeros((len(TIMES), 2))]
+    assert expected_hits(path, near, speed=SPEED, since=0.29)[0] < expected_hits(path, near, speed=SPEED)[0]
+
+
+def test_a_far_way_is_asked_only_while_the_near_one_is_open():
+    asked = []
+
+    def clear(choice, far, dash):
+        asked.append((choice, far, dash))
+        return choice != 3
+
+    step(flight((160, 0, 0.3), (-160, 0, 0.3), (0, 160, 0.3), (0, -160, 0.3)), clear=clear, dash=300.0)
+    assert len([far for choice, far, dash in asked if choice == 3 and not dash]) == 1
+    assert (1, 300.0, True) in asked
+
+
+LOUT = "EnemyWretchGluttonAttackCharge"
+
+
+def lout(ago):
+    return {"id": 2, "name": "PunchingBagUnit", "x": 220.0, "y": 0.0, "angle": 180.0, "hpFrac": 1.0, "los": True,
+            "windup": {"name": LOUT, "ago": ago}}
+
+
+@pytest.mark.parametrize("x, y", [(0, 380), (40, 360), (0, -380), (-300, 200)])
+def test_a_way_out_of_a_lunge_stays_one(x, y, monkeypatch):
+    """Review by Grok: he left the way out of a Lout's lunge for a walk that stayed in it."""
+    seen, real = [], HeuristicPolicy._witch_bolt_step
+
+    def spy(self, action, *args, **keys):
+        found = real(self, action, *args, **keys)
+        seen.append((action, found, list(self._lava_ranged)))
+        return found
+
+    monkeypatch.setattr(HeuristicPolicy, "_witch_bolt_step", spy)
+    policy = HeuristicPolicy()
+    policy.act(obs(witch(1, x, y), lout(0.0)))
+    for tick in range(8):
+        policy.act(obs(witch(1, x, y, charge=min(0.24, 0.05 + 0.05 * tick)), lout(0.05 * tick)))
+    assert any(lanes for *_, lanes in seen)
+    for move in range(1, 9):  # and whatever his way out was
+        policy._witch_bolt_step((move, IDLE, 0), obs(), (0.0, 0.0), [], [], dodging=True)
+    for action, found, lanes in seen:
+        if tuple(found[:2]) == tuple(action[:2]):
+            continue
+        ends = [tuple((300.0 if button == DASH else 105.0) * part for part in combat_direction(move - 1)) if move else (0.0, 0.0)
+                for move, button, _ in (action, found)]
+        for lane in lanes:
+            before, after = (lane.clearance(end, end) for end in ends)
+            assert after >= min(1.0, before), (action, found)
+
+
+def test_a_dead_witch_does_not_keep_him_from_a_pickup():
+    policy = HeuristicPolicy()
+    policy.act(obs(witch(1, 400, 0, charge=0.05)))
+    policy.act(obs(witch(3, 900, 900)))
+    assert not policy._witch_flight.active(policy._game_now)

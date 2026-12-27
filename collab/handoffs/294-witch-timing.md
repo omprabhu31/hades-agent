@@ -17,17 +17,28 @@ Fewer hits by elite Witches (`LightRangedWeaponElite`, three bolts of 5 HP): 205
 
 | Fight | HP main | HP 294 | s main | s 294 |
 | --- | --- | --- | --- | --- |
-| eight Witches, four at once | 192 (SE 11) | 72 (6) | 99 | 63 |
-| four, two at once | 50 (6) | 18 (3) | 47 | 32 |
-| six, three at once, every second an ordinary one | 59 (5) | 30 (4) | 53 | 36 |
+| eight Witches, four at once | 192 (SE 11) | 72 (5) | 99 | 68 |
+| four, two at once | 50 (6) | 24 (3) | 47 | 33 |
+| six, three at once, every second an ordinary one | 59 (5) | 29 (4) | 53 | 39 |
 
 ## Recorded volleys
-`runtime/analysis/249/onreal.py`: 64 volleys (186 bolts) of live110, live111 and live113 as recorded, his path chosen by the policy: 35 hits on main, 22 with 294 (27 in the sessions themselves), swings 78 and 117, dashes 22 and 20.
+`runtime/analysis/249/onreal.py`: 64 volleys (186 bolts) of live110, live111 and live113 as recorded, his path chosen by the policy: 35 hits on main, 22 with 294 (27 in the sessions themselves), swings 78 and 111, dashes 22 and 18.
 ## Cost
-In live120's A_Combat05 (607 decisions): median 0.4 to 1.8 ms, 95th percentile 2.0 to 3.2 ms, longest 11 and 12 ms.
+In live120's A_Combat05 (607 decisions): median 0.4 to 1.7 ms, 95th percentile 2.0 to 2.9 ms, longest 11 ms both.
 ## Tests
 `tests/test_witch_bolts.py` is new; `tests/test_witch_press.py` is gone with the press. Older tests that use an elite Witch as a stand-in for any lane run as in a Fury's room.
 ## Live check
 `runtime/analysis/294/check.py`: live118 to live120, 10 visits to rooms with elite Witches outside the Furies' rooms: 47 HP a visit, 79 HP a minute. After eight such visits pass at 45 HP a minute or less; revert at 79 or more.
 ## Reviews
-Open.
+Both of `b536e3c4`; the figures above are of the code after the fixes.
+**Antigravity: merge after fixes.** The constants match the game's files, the arithmetic and the replay's 35 and 22 hits hold.
+- *The way to his goal could hide a better way, or drop a swing by itself*: only ways that meet clearly fewer bolts are compared now, and the goal decides among those. If he only stands about while a bolt may come, the goal is still reason enough.
+- *The guard is shorter than one slow decision*: at least 105 units now, more at slow decisions, as in 145's step. *Dash landings beside other lanes*: checked now.
+- *A wrong attribute in a test, five changes to the code no test noticed*: tests added.
+**Grok: merge after fixes.** Its own seeds, volleys 1.5 to 2.5 s apart (310 to 92 HP) and slower Witches (166 to 53) show the same gain.
+- *A new charge forgets the bolts still in the air*: all volleys are kept until they are over.
+- *A dodge could be turned back into a Lout's lunge or a Brimstone's beam*: a way must now keep out of every other lane and beam, or come out of it as far as his own.
+- *Bolts of a Witch he saw die or break off*: what had not left her is dropped, unless he could not see it.
+- *Chill*: while her pose is drawn nothing has left; the first release sets the clock.
+- *No dash at a release close by*: left. The expected hits decide on it, and the model covers that range.
+- *The fan ends at 8 of 10 degrees*: left. The five are the middles of the fifths of the whole fan.
