@@ -34,7 +34,7 @@ from agent.policy import pits
 from agent.policy import styx
 from agent.policy.elysium_splitter import SplitterThreat
 from agent.policy.pest_bombs import THROWERS, PestBombs
-from agent.policy.puddles import Puddles
+from agent.policy.puddles import GasClouds, Puddles
 from agent.policy.wrath import Wrath
 from agent.policy.pellet_timing import WALKS, expected_hits, walk_path
 
@@ -320,6 +320,7 @@ _FAN_ROOM = (600.0, 450.0, 300.0, 200.0, 120.0, 60.0)
 _FAN_DASH = 2  # burns that a dash must save
 _FAN_SWING = 1  # burns that a swing may cost
 _FAN_DODGE = 4  # burns that must be at stake to turn another dodge (a burn is 2 HP)
+_FAN_DOSE, _GAS_DOSES = 10.0, 0.8  # burns that a dose of poison counts for, seconds between two (a dose takes up to 50 HP)
 _FAN_LAG = 0.1  # seconds from a decision to the first step
 # Behind a wall he is safe and would wait there for good. Kept standing for so
 # many seconds, he lets a way cost some burns for as many again.
@@ -2834,7 +2835,7 @@ class HeuristicPolicy:
         self._brimstones = brimstones.Brimstones()
         self._fans = snakestones.Fans()
         self._wrath, self._pest_bombs = Wrath(), PestBombs()
-        self._puddles = Puddles()
+        self._puddles, self._gas = Puddles(), GasClouds()
         self._puddle_side = 0, -math.inf  # which way round a puddle he walks, and when he last did
         self._mines_visit, self._mines_lit = None, {}  # id of a small mine: when it was seen to light
         self._fan_kept = None, 0.0  # (visit, seconds) for which a fan kept him standing since his last swing
@@ -7560,14 +7561,28 @@ class HeuristicPolicy:
             return [], False
         self._puddles.observe(_room_visit(obs), self._game_now, position, bool(hero.get("poisoned")),
                               visible_hud(obs).get("hp"), obs.get("enemies"), self._cue_view.lost_sight)
+        self._gas.observe(_room_visit(obs), self._game_now, obs.get("traps"))
         pools = self._pools_near(obs, hero, position)
         shaken = not pools  # else the way to a pool comes first
-        # The way to a pool leads through those beside it, see `_way_to_pool`.
-        zones = [_PuddleZone(place, clear, y_scale=scale) for place, clear, scale in self._puddles.zones(shaken)
-                 if all(math.dist(place, unit_position(pool)) > _POOL_CLOSE for pool in pools)]
+        zones = [_PuddleZone(place, clear, y_scale=scale)
+                 for place, clear, scale in self._off_pools(self._puddles.zones(shaken), self._gas.zones(self._game_now),
+                                                            [unit_position(pool) for pool in pools])]
         # A walk that takes longer than the time between two doses costs one more.
         return zones, any((1 - zone.clearance(position, position)) * zone.margin * zone.y_scale > _PUDDLE_WALK
                           for zone in zones)
+
+    @staticmethod
+    def _off_pools(puddles, gas, pools):
+        """Without what the way to these pools leads through: puddles close by, and a cloud that covers one.
+
+        A cloud beside a pool stays: it grows to several times a puddle (live119's lay 667 from its pool)."""
+        return [*(row for row in puddles if all(math.dist(row[0], pool) > _POOL_CLOSE for pool in pools)),
+                *(row for row in gas if all(math.hypot(pool[0] - row[0][0], (pool[1] - row[0][1]) / row[2]) >= row[1]
+                                            for pool in pools))]
+
+    def _lying_poison(self, step=100.0):
+        """The poison he knows of: what the way to a cure pool leads round, besides armed traps."""
+        return [*self._puddles.zones(), *self._gas.zones(self._game_now, step)]
 
     def _beside_puddles(self, obs, position, facing, targets, goals, fuses, ranged, evade):
         """What to do where a puddle bars the step he meant: swing at whom he reaches from here, or walk round it.
@@ -7667,7 +7682,7 @@ class HeuristicPolicy:
             self._pool_route = self._pool_try = None
             return None
         now = self._game_now
-        zones = walkgraph.trap_zones(obs), self._puddles.zones()
+        zones = walkgraph.trap_zones(obs), self._lying_poison()
         if self._pool_route is not None and self._pool_route[3] != zones:
             # Another way may be open now, or the planned one shut.
             self._pool_route, self._pools_left = None, {}
@@ -7699,9 +7714,9 @@ class HeuristicPolicy:
             return [position, place]
         start, route = planner.transform(position, mirror), self._pool_route
         if route is None or route[0] != pool.get("id") or self._game_now - route[2] > _POOL_REPLAN:
-            traps, puddles = walkgraph.trap_zones(obs), self._puddles.zones()
-            zones = planner.transform_zones([*traps, *((*spot, clear, scale) for spot, clear, scale in puddles
-                                                       if math.dist(spot, place) > _POOL_CLOSE)], mirror)
+            traps, puddles = walkgraph.trap_zones(obs), self._lying_poison()
+            around = self._off_pools(self._puddles.zones(), self._gas.zones(self._game_now, 100.0), [place])
+            zones = planner.transform_zones([*traps, *((*spot, clear, scale) for spot, clear, scale in around)], mirror)
             legs = next(filter(None, (grid.plan(start, planner.transform(place, mirror), reach, zones,
                                                 allow_dash=False, approach=True) for reach in _POOL_REACH)), None)
             points = [leg.point for leg in legs] if legs else []
@@ -11085,6 +11100,20 @@ class HeuristicPolicy:
         aligned, visit = self._combat_approach.terrain_view(obs)[2][0], _room_visit(obs)
         until = min(_FAN_AHEAD, max(fan.launch for fan in fans.fans.values()) + snakestones.FUSE - now)
 
+        poison = [_PuddleZone(place, clear, y_scale=scale) for place, clear, scale in self._lying_poison(0.0)]
+        inside = any(zone.clearance(position, position) < 1 for zone in poison)
+
+        def burns(way, shielded=(math.inf, math.inf)):
+            """What the beams cost him that way, and the poison lying there."""
+            cost = fans.burns(now, way, until, wall, shielded)
+            if poison:
+                times = [0.05 * k for k in range(1, math.ceil((until + 1e-9) / 0.05))]
+                spent = 0.05 * sum(any(zone.clearance(way(at), way(at)) < 1 for zone in poison) for at in times
+                                   if not shielded[0] <= at <= shielded[1])
+                # The first dose comes at once, unless he has it already.
+                cost += _FAN_DOSE * (spent / _GAS_DOSES + (spent > 0 and not inside))
+            return cost
+
         def wall(place, bearing, reach):
             key = visit, round(place[0]), round(place[1]), round(bearing) % 360
             if not aligned:
@@ -11124,22 +11153,22 @@ class HeuristicPolicy:
 
         meant = math.inf
         for move in (0, *sorted(range(1, AIM_SECTORS + 1), key=lambda move: abs(move - movement))):
-            meant = min(meant, fans.burns(now, then(move), until, wall))
+            meant = min(meant, burns(then(move)))
             if meant <= spare:
                 return movement, button
 
         hazards = nearest_units(obs.get("hero") or {}, [*(obs.get("traps") or ()), *(obs.get("breakables") or ())])
         fuses = _fuse_rows(hazards)
         # Standing still takes the place of no dodge.
-        steps = {} if dodging else {0: fans.burns(now, walk(position, 0, 0.0), until, wall)}
+        steps = {} if dodging else {0: burns(walk(position, 0, 0.0))}
         for move in range(1, AIM_SECTORS + 1):
             if (move in self._failed_moves or self._spawn_walks is not None and move not in self._spawn_walks
                     or self._enters_shot(position, move) or not self._touchdown_step_safe(position, move, IDLE)
                     or not self._brimstone_step_clear(obs, position, move, stride, fuses)
                     or not self._dash_clears_pits(obs, position, move, reach=stride)):
                 continue
-            steps[move] = fans.burns(now, walk(position, move, max(stride, room(position, move)), _FAN_LAG), until, wall)
-        least = min(meant, *steps.values())
+            steps[move] = burns(walk(position, move, max(stride, room(position, move)), _FAN_LAG))
+        least = min([meant, *steps.values()])
         keep = meant <= least + spare
         if keep and least < _FAN_DASH:
             return movement, button
@@ -11151,7 +11180,7 @@ class HeuristicPolicy:
 
         dash = 0
         if least >= _FAN_DASH and self._protective_dash_ready and self._previous_button != DASH:
-            burns = {}
+            dashes = {}
 
             def rank(move):
                 dx, dy = combat_direction(move - 1)
@@ -11162,11 +11191,11 @@ class HeuristicPolicy:
                                + _HERO_SPEED * max(0.0, at - _SPEAR_DASHED))
                     return position[0] + dx * gone, position[1] + dy * gone
 
-                burns[move] = fans.burns(now, way, until, wall, shielded=(0.05, 0.29))
-                return burns[move], turn(move)
+                dashes[move] = burns(way, (0.05, 0.29))
+                return dashes[move], turn(move)
 
             dash = self._safe_dash(obs, position, rank)
-            if dash and burns[dash] > least - _FAN_DASH:
+            if dash and dashes[dash] > least - _FAN_DASH:
                 dash = 0
         if keep and not dash:
             return movement, button
