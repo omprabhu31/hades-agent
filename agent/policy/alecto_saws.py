@@ -115,6 +115,7 @@ class SawCloud:
         if self._pose is not None:
             starts.append(self._pose[0])
         self._uncovered = max([self._uncovered, *starts])
+        self._struck = -math.inf, -math.inf
         self._clear()
 
     def uncovered(self, now, window) -> bool:
@@ -162,8 +163,10 @@ class SawCloud:
         point = np.array(planner.transform(position, mirror))
         hp = visible_hud(obs).get("hp")
         seconds = 0.0 if self._seen is None else now - self._seen
-        if hp is not None and self._hp is not None and any(low <= self._hp - hp <= high for low, high in _HIT):
-            self._struck = self._struck[1], now
+        if hp is None:
+            self._struck = -math.inf, -math.inf
+        elif seconds > 0 and self._hp is not None and any(low <= self._hp - hp <= high for low, high in _HIT):
+            self._struck = self._struck[1], now  # once a reading: time may stand still
         if seconds > 0:
             if math.dist(point, self._hero) > _DASH_SPEED * seconds:
                 self._dashed = now

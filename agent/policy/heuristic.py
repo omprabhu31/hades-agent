@@ -904,6 +904,8 @@ _ALECTO_SAW_GAIN = 0.15
 _ALECTO_SAW_TURN = 0.05  # cost of a full turn away from the previous heading
 _ALECTO_SAW_STRAY = 0.1  # cost per 100 units beyond RELEASE from her
 _ALECTO_SAW_DASH = 0.2, 0.24  # seconds a dash travels, and until saws hit him again (handoff 302)
+_ALECTO_SAW_DASH_GAIN = 0.15  # hits it must save against his own action
+_ALECTO_SAW_DASH_INTO = 1.5  # the price, in saw hits (7 HP), of landing in something drawn (4 to 13 HP)
 # Tisiphone (Harpy3). One drawn pose, Fury3BeamCharge, starts two attacks
 # (WeaponData.lua): the whip chain (HarpyWhipCombo1, 0.65 s charge, then
 # combo2 with a 0.1 s charge and the 450-radius combo3 burst) and the ring
@@ -12360,7 +12362,7 @@ class HeuristicPolicy:
                         and all(zone is walk_spear or zone.clearance(position, position) >= 1 for zone in ranged))
         dodge = evade(ranged, release_dash, rage_spokes=rage_spokes, reserve_dash=reserve_dash)
         if dodge is not None:
-            dodge = self._alecto_saw_walk(dodge, obs, position, targets, fuses)
+            dodge = self._alecto_saw_walk(dodge, obs, position, targets, fuses, threats=ranged)
             return self._witch_bolt_step(dodge, obs, position, targets, fuses, dodging=True)
         if shield_spins:
             # Earlier reflexes and released attacks keep their choice. The
@@ -12437,7 +12439,7 @@ class HeuristicPolicy:
                 self._island_repositioning = False
                 self._following_approach = self.approach_pulse = self._strafed = False
                 self._strafe_side, self._strafe_steps, self._strafe_move = strafe
-                dodge = self._alecto_saw_walk(dodge, obs, position, targets, fuses)
+                dodge = self._alecto_saw_walk(dodge, obs, position, targets, fuses, threats=ranged)
                 return self._witch_bolt_step(dodge, obs, position, targets, fuses, dodging=True)
         if self._wave_lanes or self._wave_commitment is not None:
             wave_dodge = self._wave_sidestep(obs, position, preferred, drawn, fuses)
@@ -12463,7 +12465,7 @@ class HeuristicPolicy:
             defence = self._spawner_defence(obs, position, facing, targets, fuses, preferred)
             if defence is not None:
                 return defence
-        action = self._alecto_saw_walk(preferred, obs, position, targets, fuses, takeover=True)
+        action = self._alecto_saw_walk(preferred, obs, position, targets, fuses, takeover=True, threats=ranged)
         # The volley step (145) first, then the beam pass (146), which is final.
         action = self._witch_volley_step(action, obs, position, targets, fuses)
         action = self._witch_bolt_step(action, obs, position, targets, fuses)
@@ -12734,42 +12736,68 @@ class HeuristicPolicy:
         self._following_approach = self.approach_pulse = False
         return choice, IDLE, aim
 
-    def _alecto_saw_dash(self, action, obs, position, origin):
+    def _alecto_saw_dash(self, action, obs, position, origin, fuses, threats):
         """Dash off a saw that rides along with him (handoff 302).
 
         It flies at 400 units/s against his 540 and reaches 230 units to the
         side, so walking ahead of it takes four or five hits. After two
-        running he dashes, the way the cloud expects the fewest hits."""
+        running he dashes the way the cloud expects the fewest hits, if that
+        is clearly fewer than his own action takes. A landing in anything
+        drawn (`threats`: lightning, her lunge and bolts, Louts) has a price."""
         saws = self._alecto_saws
         if not (saws.alive and saws.riding(self._game_now) and self._protective_dash_ready
                 and self._previous_button != DASH):
             return None
-        moves = range(1, AIM_SECTORS + 1)
         (travel, immune), dash = _ALECTO_SAW_DASH, self.config.dash_distance
+
+        def point(move, far):
+            dx, dy = combat_direction(move - 1)
+            return position[0] + dx * far, position[1] + dy * far
+
+        def reach(move, *lengths):
+            return next((far for far in lengths if self._alecto_step_clear(obs, position, move, far, fuses)), 0.0)
+
+        def price(move):
+            ends = [point(move, dash * part) for part in _LANDING_FRACTIONS]
+            if not all(self._lightning_landing_clear(end) for end, part in zip(ends, _LANDING_FRACTIONS) if part <= 1):
+                return None
+            return _ALECTO_SAW_DASH_INTO * any(zone.clearance(end, end) < 1 for zone in threats for end in ends)
+
+        prices = {move: price(move) for move in range(1, AIM_SECTORS + 1)}
+        moves = [move for move in prices if prices[move] is not None]
+        if not moves:
+            return None
+        rest = _HERO_SPEED * (_ALECTO_SAW_LOOK - travel)
         plans = []
         for move in moves:
-            dx, dy = combat_direction(move - 1)
-            legs = [(seconds, (position[0] + dx * far, position[1] + dy * far)) for seconds, far in (
-                (travel, dash), (_ALECTO_SAW_LOOK - travel, dash + _HERO_SPEED * (_ALECTO_SAW_LOOK - travel)))]
+            legs = [(travel, point(move, dash))]
+            on = reach(move, dash + rest, dash + rest / 2) - dash  # he walks on as far as the floor lets him
+            if on > 0:
+                legs.append((on / _HERO_SPEED, point(move, dash + on)))
             plans.append((legs, immune))
-        hits = dict(zip(moves, saws.landing(plans, _ALECTO_SAW_LOOK)))
+        move, button, aim = action
+        walk = reach(move, _HERO_SPEED * _ALECTO_SAW_LOOK, _HERO_SPEED * _ALECTO_SAW_LOOK / 2) if move and button == IDLE else 0.0
+        own = [(walk / _HERO_SPEED, point(move, walk))] if walk else ()
+        stay, *hits = saws.landing([(own, 0.0), *plans], _ALECTO_SAW_LOOK)
+        hits = {choice: value + prices[choice] for choice, value in zip(moves, hits)
+                if stay - value - prices[choice] > _ALECTO_SAW_DASH_GAIN}
 
-        def rank(move):
-            dx, dy = combat_direction(move - 1)
-            end = position[0] + dx * dash, position[1] + dy * dash
-            return hits[move] + _ALECTO_SAW_STRAY * max(0.0, math.dist(origin, end) - _ALECTO_SAW_RELEASE) / 100
+        def rank(choice):
+            if choice not in hits:
+                return math.inf
+            return hits[choice] + _ALECTO_SAW_STRAY * max(0.0, math.dist(origin, point(choice, dash)) - _ALECTO_SAW_RELEASE) / 100
 
         move = self._safe_dash(obs, position, rank)
-        if not move:
+        if move not in hits:
             return None
         self.reflex_movement = True
         self._spawn_walks = None
         self._island_repositioning = False
         self._following_approach = self.approach_pulse = False
         self._combat_approach.interrupt()
-        return move, DASH, action[2]
+        return move, DASH, aim
 
-    def _alecto_saw_walk(self, action, obs, position, targets, fuses, *, takeover=False):
+    def _alecto_saw_walk(self, action, obs, position, targets, fuses, *, takeover=False, threats=()):
         """Keep walking round Alecto while a thrown saw may be alive.
 
         The saw is invisible once thrown, so for _ALECTO_SAW_WINDOW after
@@ -12838,7 +12866,7 @@ class HeuristicPolicy:
         planted = not move and button != DASH
         swing = button in (ATTACK, SPECIAL) and distance < self.config.attack_range
         if saws.ready and button != DASH:
-            off = self._alecto_saw_dash(action, obs, position, origin)
+            off = self._alecto_saw_dash(action, obs, position, origin, fuses, threats)
             if off is not None:
                 return off  # also instead of a walk out of something else's way
         # A drawn throw without a cloud keeps the orbit below, as before 154.

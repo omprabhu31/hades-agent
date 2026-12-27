@@ -640,21 +640,94 @@ def test_the_dash_waits_for_its_recharge():
         assert fight.act()[1] != DASH
 
 
-def test_the_dash_leaves_the_saws_reach():
-    fight, actions = ridden([7, 0, 7])
-    dx, dy = combat_direction(actions[-1][0] - 1)
-    saws = fight.policy._alecto_saws
-    dash = fight.policy.config.dash_distance
-    chosen = saws.landing([(((0.2, (4500 + dash * dx, 4500 + dash * dy)),), 0.24)], 0.6)[0]
-    along = saws.landing([(((0.2, (4500 - dash, 4500.0)),), 0.24)], 0.6)[0]  # the way the saw flies
+class Disc:
+    """A drawn danger: clearance 1 at its edge, as the policy's own zones."""
+
+    def __init__(self, x, y, radius):
+        self.at, self.radius = (x, y), radius
+
+    def clearance(self, start, end):
+        return min(math.dist(self.at, start), math.dist(self.at, end)) / self.radius
+
+
+def dashes(threats=(), hero=(4500.0, 4500.0), boss=BOSS, saw=(60.0, 0.0), heading=math.pi, action=(0, IDLE, 0)):
+    """What the saw walk makes of `action` once a saw at `saw` from him has hit twice."""
+    fight, _ = ridden([7, 0], hero, boss)
+    policy, obs = fight.policy, fight.obs()
+    place(fight, hero[0] + saw[0], hero[1] + saw[1], heading)
+    policy._alecto_saws._struck = policy._game_now - 0.2, policy._game_now
+    policy._previous_button = IDLE
+    return policy, policy._alecto_saw_walk(action, obs, hero, [(500.0, 0, None, obs["enemies"][0])], [], threats=threats)
+
+
+def landing(hero, move, far=300.0):
+    dx, dy = combat_direction(move - 1)
+    return hero[0] + dx * far, hero[1] + dy * far
+
+
+def test_the_dash_does_not_go_the_saws_way():
+    policy, (move, button, _) = dashes()
+    assert button == DASH
+    saws = policy._alecto_saws
+    chosen = saws.landing([([(0.2, landing((4500.0, 4500.0), move))], 0.24)], 0.6)[0]
+    along = saws.landing([([(0.2, (4200.0, 4500.0))], 0.24)], 0.6)[0]
     assert chosen < along - 0.3
 
 
-def test_a_wall_turns_the_dash(arena):
-    # Beside the left wall no dash goes left.
-    _, actions = ridden([7, 0, 7], hero=(3620.0, 4500.0), boss=(4100.0, 4500.0))
-    move, button, _ = actions[-1]
-    assert button == DASH and combat_direction(move - 1)[0] > -0.4
+def test_a_landing_in_something_drawn_has_a_price():
+    hero = 4500.0, 4500.0
+    _, (move, button, _) = dashes()
+    assert button == DASH
+    drawn = Disc(*landing(hero, move), 150.0)
+    _, (other, button, _) = dashes([drawn])
+    assert button != DASH or all(drawn.clearance(end, end) >= 1 for end in (
+        landing(hero, other, 300 * part) for part in (0.75, 1.0, 1.3)))
+
+
+def test_a_way_out_into_something_drawn_must_be_worth_it(monkeypatch):
+    drawn = [Disc(4500.0, 4500.0, 1000.0)]  # every way out ends in it
+    monkeypatch.setattr(SawCloud, "landing", lambda self, plans, look: [1.6, *[0.0] * (len(plans) - 1)])
+    assert dashes()[1][1] == DASH and dashes(drawn)[1][1] != DASH
+    monkeypatch.setattr(SawCloud, "landing", lambda self, plans, look: [1.7, *[0.0] * (len(plans) - 1)])
+    assert dashes(drawn)[1][1] == DASH
+
+
+def test_a_saw_far_away_spends_no_dash():
+    assert dashes(saw=(1500.0, 0.0), heading=0.0)[1][1] != DASH
+
+
+class Right:
+    """Everything to the right of a line is dangerous."""
+
+    def __init__(self, x):
+        self.x = x
+
+    def clearance(self, start, end):
+        return 0.0 if end[0] > self.x else 2.0
+
+
+def test_no_dash_into_a_wall():
+    # Only the way left is free of what is drawn; beside the left wall there is none.
+    _, (move, button, _) = dashes([Right(4350.0)])
+    assert button == DASH and combat_direction(move - 1)[0] < -0.4
+    _, (_, button, _) = dashes([Right(3470.0)], hero=(3620.0, 4500.0), boss=(4100.0, 4500.0))
+    assert button != DASH
+
+
+def test_one_loss_counts_once_while_time_stands_still(arena):
+    cloud, _ = launched(arena)
+    obs = {"hero": {"x": 4300.0, "y": 4500.0, "hp": 200, "maxHp": 200}}
+    start = cloud._seen + 0.1
+    for at, hp in ((start, 200), (start + 0.1, 193), (start + 0.1, 193), (start + 0.1, 193)):
+        obs["hero"]["hp"] = hp
+        cloud.observe(cloud._visit, at, obs, None, arena, True, cloud._mirror, True)
+    assert not cloud.riding(start + 0.1)
+    obs["hero"]["hp"] = 186
+    cloud.observe(cloud._visit, start + 0.3, obs, None, arena, True, cloud._mirror, True)
+    assert cloud.riding(start + 0.3)
+    obs["hud"] = False  # the bar is gone: he cannot tell any more
+    cloud.observe(cloud._visit, start + 0.35, obs, None, arena, True, cloud._mirror, True)
+    assert not cloud.riding(start + 0.35)
 
 
 def test_a_new_visit_forgets_the_hits():
