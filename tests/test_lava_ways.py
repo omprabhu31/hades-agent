@@ -395,3 +395,169 @@ def test_atlas_missing_stale_or_corrupt_cache(monkeypatch, tmp_path):
     assert lava_ways.for_grid.__wrapped__(grid) is None
     cache.write_text("{broken")
     assert lava_ways.for_grid.__wrapped__(grid) is None
+
+
+def stalled(ways, position, enemies, decisions):
+    policy = HeuristicPolicy()
+    obs = island_observation(position[0], enemies)
+    obs["hero"]["y"] = position[1]
+    policy._lava_view = LavaView(obs, ways.grid)
+    policy._island_stuck_decisions = decisions
+    return policy, obs, nearest_units(obs["hero"], enemies)
+
+
+HOVERING = 520, 0  # over the second lava
+
+
+@pytest.mark.parametrize("mirror", [None, 1500])
+def test_the_goal_for_a_hovering_target(ways, mirror):
+    def at(x, y=0):
+        return planner.transform((x, y), mirror)
+
+    def goal(hero, *enemies):
+        policy, _, targets = stalled(ways, at(*hero), [spread_shot(n, *at(*e)) for n, e in enumerate(enemies)], 12)
+        policy._lava_view = LavaView({}, ways.grid, mirror)
+        target = next(row for row in targets if row[3]["id"] == 0)
+        place = policy._lava_bank_goal(ways, ways.bank(hero), target, targets)
+        return place and planner.transform(place, mirror)
+
+    assert ways.bank(HOVERING) is None
+    beside = goal((12.5, 0), HOVERING, (825, 0))
+    assert ways.bank(beside) == ways.bank((400, 0)) and math.dist(beside, HOVERING) < 120
+    # An enemy on a bank is the goal itself, whoever hovers nearer.
+    assert goal((12.5, 0), (825, 0), HOVERING) == (825, 0)
+    # From this bank he can strike it, or fight somebody else.
+    assert goal((-340, 0), (90, 0)) is None
+    assert goal((12.5, 0), HOVERING, (-340, 0)) is None
+    # Nothing dry near it: the enemy nearest to it on a bank he can get to.
+    assert goal((12.5, 0), (520, 900), (825, 0), (400, 0)) == (400, 0)
+    assert goal((12.5, 0), (520, 900)) is None
+
+
+def test_a_bank_without_a_link_is_no_goal(ways, monkeypatch):
+    monkeypatch.setattr(ways, "links", dict.fromkeys(ways.links, ()))
+    policy, _, targets = stalled(ways, (12.5, 0), [spread_shot(1, *HOVERING), spread_shot(2, 825, 0)], 12)
+    assert policy._lava_bank_goal(ways, ways.bank((12.5, 0)), targets[0], targets) is None
+
+
+def test_the_sooner_start_stays_with_the_hovering_target(ways):
+    hovering, far = spread_shot(1, *HOVERING), spread_shot(2, 825, 0)
+    policy, obs, targets = stalled(ways, (12.5, 0), [hovering, far], 12)
+    assert policy._cross_lava_bank(obs, (12.5, 0), targets[0], targets) == (1, DASH)
+    assert not policy._lava_bank_stalled
+    # The other enemy is two banks on, so this crossing was not for it.
+    assert policy._cross_lava_bank(obs, (12.5, 0), targets[1], targets) is None
+    # On the next bank the old goal is done with.
+    assert not policy._crossing_due((400, 0), nearest_units(obs["hero"], [spread_shot(3, 400, 0)])[0])
+    assert policy._lava_bank_kept is None
+
+
+def test_the_goal_is_kept_while_he_is_on_his_way(ways):
+    policy, obs, targets = stalled(ways, (12.5, 0), [spread_shot(1, *HOVERING)], 12)
+    assert policy._cross_lava_bank(obs, (12.5, 0), targets[0], targets) == (1, DASH)
+    kept = policy._lava_bank_kept
+    drifted = nearest_units(obs["hero"], [spread_shot(1, 540, 0)])
+    policy._island_stuck_decisions = 0  # a few steps of progress on the way
+    assert policy._cross_lava_bank(obs, (12.5, 0), drifted[0], drifted) == (1, DASH)
+    assert policy._lava_bank_kept == kept
+
+
+def test_he_strikes_what_hovers_in_reach_before_he_crosses(ways, monkeypatch):
+    enemies = [spread_shot(1, 120, 0), spread_shot(2, 400, 0)]
+    policy, obs, targets = stalled(ways, (12.5, 0), enemies, ISLAND_STALL_DECISIONS)
+    assert ways.bank((120, 0)) is None
+    clear = [True]
+    monkeypatch.setattr(policy, "_adjacent_attack_clear", lambda *args: clear[0])
+    assert policy._cross_lava_bank(obs, (12.5, 0), targets[1], targets) is None
+    clear[0] = False
+    assert policy._cross_lava_bank(obs, (12.5, 0), targets[1], targets) == (1, DASH)
+
+
+@pytest.mark.parametrize("enemy, decisions, crosses", [
+    (HOVERING, 11, False), (HOVERING, 12, True), ((400, 0), 12, False), ((400, 0), ISLAND_STALL_DECISIONS, True),
+])
+def test_only_a_hovering_target_brings_the_crossing_forward(ways, enemy, decisions, crosses):
+    policy, obs, targets = stalled(ways, (12.5, 0), [spread_shot(1, *enemy)], decisions)
+    assert policy._cross_lava_bank(obs, (12.5, 0), targets[0], targets) == ((1, DASH) if crosses else None)
+
+
+@pytest.mark.parametrize("waiting, skipped, cast, action", [
+    (False, False, 0, (5, IDLE)), (True, False, 0, (1, DASH)), (True, True, 0, (5, IDLE)), (True, False, 1, (5, IDLE)),
+])
+def test_a_crossing_goes_on_when_a_route_comes_back_until_a_launch_has_failed(
+        ways, waiting, skipped, cast, action, monkeypatch):
+    policy, obs, targets = stalled(ways, (12.5, 0), [spread_shot(1, 400, 0)], 0)
+    policy._lava_bank_stalled = waiting
+    if skipped:
+        policy._lava_bank_plan.skipped[(0, 0), 1] = 60
+    policy._combat_approach.no_route = False
+    monkeypatch.setattr(policy._combat_approach, "move", lambda *args, **kwargs: 5)
+    monkeypatch.setattr(policy, "_adjacent_attack_clear", lambda *args: bool(cast))
+    result = policy._choose_combat(obs, obs["hero"], {"castAmmo": cast}, (12.5, 0), 0, targets, [], [], False,
+                                   combined=False, adjacent=None, threats=targets)
+    assert result[:2] == action
+
+
+@pytest.fixture
+def dead_end():
+    """Two banks, with a wall across the first that is open only at the bottom."""
+    grid = planner.RoomGrid({
+        "room": "B_Test",
+        "blocking_polygons": [
+            rectangle(-500, -400, 900, -300, 1), rectangle(-500, 300, 900, 400, 2),
+            rectangle(-500, -300, -400, 300, 3), rectangle(800, -300, 900, 300, 4),
+            rectangle(-20, -300, 20, 150, 5),
+        ],
+        "gap_polygons": [], "lava_polygons": [rectangle(300, -300, 420, 300, 10)],
+    })
+    return lava_ways.LavaWays(grid, *lava_ways.build_atlas(grid))
+
+
+def test_the_way_to_a_launch_is_measured_along_the_bank(dead_end):
+    ways = dead_end
+    start, launch = (-100, -200), (100, -200)
+    field = ways._field(launch, ways.bank(launch))
+    assert 700 < ways._walk_left(field, start) < 950
+    # Down and round the wall is progress, up into the corner is not.
+    assert ways._walk_left(field, (-100, 0)) < ways._walk_left(field, start) < ways._walk_left(field, (-100, -250))
+    assert ways._field(launch, ways.bank(launch)) is field
+
+
+def test_every_launch_is_known_to_its_field(ways, dead_end):
+    for atlas in ways, dead_end:
+        for bank, links in atlas.links.items():
+            for _, point, _ in links:
+                assert len(atlas._field(point, bank)) > 25
+
+
+def test_the_launch_is_chosen_by_the_way_along_the_bank(dead_end):
+    ways, plan = dead_end, lava_ways.BankPlan()
+    ways.step(LavaView({}, ways.grid), (-100, -250), (600, -200), (), None, plan=plan)
+    assert plan.launch[0][1] > 0  # below the wall; the nearest in a straight line lie behind it
+
+
+def test_he_walks_round_the_wall_to_the_launch_and_keeps_it(dead_end, monkeypatch):
+    """Handoff 276: the straight line to the launch led him into a dead end."""
+    ways, plan = dead_end, lava_ways.BankPlan()
+    # Only launches behind the wall, and the same small search on every machine.
+    monkeypatch.setattr(ways, "links", {bank: tuple(link for link in links if link[1][1] < -200)
+                                        for bank, links in ways.links.items()})
+    assert ways.links[ways.bank((-100, -250))]
+    clock = [0.0]
+
+    def tick():
+        clock[0] += 0.0001
+        return clock[0]
+
+    monkeypatch.setattr(lava_ways, "perf_counter", tick)
+    view = LavaView({}, ways.grid)
+    position, launches = (-100, -250), set()
+    for _ in range(60):
+        move, dash, short = ways.step(view, position, (600, -200), (), None, plan=plan)
+        if dash:
+            break
+        launches.add(plan.launch)
+        position = view.end(position, move, 50)
+        assert ways.grid.terrain_step_clear(position, position)
+    assert dash and position[0] > 20 and len(launches) == 1
+    assert not plan.skips  # he gained ground all the way, though not in a straight line
