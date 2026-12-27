@@ -632,3 +632,42 @@ def test_a_trial_in_elysium_by_health_and_defiances(hp, stands, other, chosen):
            "doors": [{"id": 1, "x": 900, "y": 0, "lit": True, "reward": other},  # farther off: a tie is a loss
                      {"id": 2, "x": 0, "y": 0, "lit": True, "reward": "Devotion"}]}
     assert choose_door(obs)["reward"] == chosen
+
+
+def _hammers(*names):
+    return {"subject": "WeaponUpgrade", "options": [
+        {"index": i, "name": name, "rarity": "Common"} for i, name in enumerate(names, start=1)]}
+
+
+def test_rail_hammers_by_what_a_held_trigger_and_the_bombs_gain():
+    order = ["GunMinigunTrait", "GunGrenadeClusterTrait", "GunGrenadeFastTrait", "GunHeavyBulletTrait",
+             "GunArmorPenerationTrait", "GunSlowGrenade", "GunExplodingSecondaryTrait", "GunChainShotTrait",
+             "GunHomingBulletTrait"]
+    for better, worse in zip(order, order[1:]):
+        assert choose_boon_option(_hammers(worse, better), [], hero={"weapon": "GunWeapon"})["name"] == better
+
+
+def test_rail_hammers_that_change_the_trigger_or_hurt_him_are_refused():
+    refused = ("GunGrenadeDropTrait", "GunShotgunTrait", "GunInfiniteAmmoTrait")
+    menu = _hammers(*refused)
+    assert choose_boon_option(menu, [], hero={"weapon": "GunWeapon"}) is None
+    assert forced_choice(menu)["name"] == "GunInfiniteAmmoTrait"
+    assert forced_choice(_hammers(*refused[:2]))["name"] == "GunShotgunTrait"
+    picked = choose_boon_option(_hammers(*refused[:2], "GunHomingBulletTrait"), [], hero={"weapon": "GunWeapon"})
+    assert picked["name"] == "GunHomingBulletTrait"
+
+
+def test_a_rail_hammer_counts_as_the_first_hammer_at_the_doors():
+    door = {"reward": "WeaponUpgrade"}
+    first = door_score(door, {"hero": {"weapon": "GunWeapon", "traits": []}})
+    assert door_score(door, {"hero": {"weapon": "GunWeapon", "traits": [_card("GunMinigunTrait")]}}) == first - 10
+
+
+@pytest.mark.parametrize("god", _GODS)
+def test_the_rail_uses_its_special_so_its_boons_beat_a_cast_but_not_an_attack(god):
+    special, cast, attack = (_card(god + suffix + "Trait") for suffix in ("Secondary", "Ranged", "Weapon"))
+    rail, sword = {"weapon": "GunWeapon"}, {"weapon": "SwordWeapon"}
+    assert choose_boon_option({"options": [cast, special]}, [], hero=rail) is special
+    assert choose_boon_option({"options": [cast, special]}, [], hero=sword) is cast
+    assert choose_boon_option({"options": [special, attack]}, [], hero=rail) is attack
+    assert boon_decision({"options": [special]}, [], hero=sword) == boon_decision({"options": [special]}, [])
