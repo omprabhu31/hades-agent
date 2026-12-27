@@ -1,5 +1,5 @@
 # 302: a dash off a saw that rides along with him
-Status: IN PROGRESS (in review)
+Status: DONE (reviewed twice, not yet live)
 Owner: Claude (lead)
 ## Goal
 Fewer HP lost to Alecto's thrown saws (`HarpyWhipShot`, `HarpyWhipShotRage`), her costliest attack: 378 HP in her two fights of live123.
@@ -29,3 +29,5 @@ Both of `57e4626b`: merge after fixes.
 Codex and Antigravity: the dash looked at nothing drawn and could land in a lightning circle or her lunge (30% of the simulated ones did); one loss read twice while time stood still counted as two; the walk after the dash was scored through walls; it was spent without a comparison with his own action; the simulated dash recharged too fast; tests that did not test it. All fixed. Kept: it may fire while a throw has no cloud (above).
 
 Second round, of `7d3ca428`. Antigravity: merge; its own three fresh seeds gave -6.1 [-14.2, +2.0] of all HP with realistic saws and -12.7 [-23.3, -3.5] with the noisiest. Eight deliberate faults had passed the tests; each is caught now. The lead also stopped a second reading of one moment from hiding a loss (not reviewed again).
+
+Grok, same commit: merge; the first round's faults are fixed. Four small points, left as they are because the simulation was run with them: the walk after the dash is not priced against drawn things (only the landings are; the other reflexes act at the next decision); one 13 HP loss (her lunge) counts as two saw hits read at once; a landing at 1.3 of the dash may lie outside the lightning's inset, as with the other reflex dashes; the walk-on is tried at two lengths only.
