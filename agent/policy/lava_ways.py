@@ -26,6 +26,10 @@ _MAX_RUN_UP = _RUN_UP + 3 * COMBAT_WALK_STEP
 _MAX_TAP_FAILURES = 2
 _SKIP = 60  # decisions a launch that failed is left out, twice as long each time
 _CROWD_WAIT = 6
+_FIELDS = 32
+_OFF_FIELD = 1000.0  # a place the field does not know comes after every place it does
+_NEIGHBOURS = tuple((dx, dy, math.hypot(dx, dy)) for dx in (-1, 0, 1) for dy in (-1, 0, 1) if dx or dy)
+_AROUND = ((0, 0, 0.0), *_NEIGHBOURS)
 
 
 def _advance(point, move, distance):
@@ -58,6 +62,35 @@ class LavaWays:
         self.rows = {int(x): runs for x, runs in rows.items()}
         self.links = {int(bank): tuple((to, tuple(point), move) for to, point, move in launches)
                       for bank, launches in links.items()}
+        self._fields = {}
+
+    def _field(self, point, bank):
+        """Steps from each cell of a bank to the cell of `point` (about 5 ms, then kept)."""
+        source = planner.cell_at(*point)
+        if (source, bank) not in self._fields:
+            dry = {(x, y) for x, runs in self.rows.items() for lo, hi, label in runs if label == bank
+                   for y in range(lo, hi + 1)}
+            steps, pending = {source: 0.0}, [(0.0, source)]
+            while pending:
+                spent, (x, y) = heappop(pending)
+                if spent > steps[x, y]:
+                    continue
+                for dx, dy, stride in _NEIGHBOURS:
+                    cell, total = (x + dx, y + dy), spent + stride
+                    if cell in dry and total < steps.get(cell, math.inf):
+                        steps[cell] = total
+                        heappush(pending, (total, cell))
+            if len(self._fields) >= _FIELDS:
+                self._fields.pop(next(iter(self._fields)))
+            self._fields[source, bank] = steps
+        return self._fields[source, bank]
+
+    @staticmethod
+    def _walk_left(field, point):
+        """How far it still is to walk along the bank, `inf` where the field does not reach."""
+        x, y = planner.cell_at(*point)
+        return min((field[cell] * planner.CELL + math.dist(point, planner.centre(cell))
+                    for cell in ((x + dx, y + dy) for dx, dy, _ in _AROUND) if cell in field), default=math.inf)
 
     def _label(self, cell):
         x, y = cell
@@ -93,6 +126,15 @@ class LavaWays:
                     hops[source] = hops[bank] + 1
                     pending.append(source)
         return hops
+
+    def beside(self, point, reach):
+        """The dry place nearest to `point`, within `reach`, that has a bank."""
+        x0, y0 = planner.cell_at(*point)
+        span = math.ceil(reach / planner.CELL)
+        cells = ((math.dist(point, planner.centre((x, y))), planner.centre((x, y)))
+                 for x in range(x0 - span, x0 + span + 1) for y in range(y0 - span, y0 + span + 1)
+                 if self._label((x, y)) is not None)
+        return min((row for row in cells if row[0] <= reach), default=(0.0, None))[1]
 
     def step(self, view, position, goal, zones, bank_guard, blocked=(), first_clear=None,
              plan=None, crowded=None, narrow_move=0, deadline=math.inf):
@@ -165,7 +207,10 @@ class LavaWays:
         chosen = plan.launch if plan is not None else None
         if chosen not in options or not available(chosen):
             chosen = None
-            for link in sorted(options, key=lambda link: math.dist(start, link[0])):
+            began = perf_counter()
+            field = self._field(start, here)
+            until += perf_counter() - began
+            for link in sorted(options, key=lambda link: self._walk_left(field, link[0])):
                 if perf_counter() >= until:
                     break
                 if (plan is None or link not in plan.skipped) and available(link):
@@ -184,6 +229,9 @@ class LavaWays:
             return world not in blocked and (first_clear is None or first_clear(world, False))
 
         goal_point, heading = chosen
+        began = perf_counter()
+        field = self._field(goal_point, here)
+        until += perf_counter() - began
         if plan is not None:
             if plan.launch != chosen:
                 plan.stop_taps()
@@ -252,7 +300,12 @@ class LavaWays:
                     goal_point = _advance(goal_point, heading, -plan.run_up)
 
         def left(point):
-            return math.dist(point, goal_point)
+            straight = math.dist(point, goal_point)
+            # Along the bank, not across the lava: the straight line led into dead ends (handoff 276).
+            if straight <= 2 * COMBAT_WALK_STEP:
+                return straight
+            walk = self._walk_left(field, point)
+            return max(straight, walk) if walk < math.inf else straight + _OFF_FIELD
 
         # Use actual controller strides, including the shorter guarded press
         # near a bank. The next observation will validate the actual launch.

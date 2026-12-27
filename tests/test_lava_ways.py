@@ -395,3 +395,71 @@ def test_atlas_missing_stale_or_corrupt_cache(monkeypatch, tmp_path):
     assert lava_ways.for_grid.__wrapped__(grid) is None
     cache.write_text("{broken")
     assert lava_ways.for_grid.__wrapped__(grid) is None
+
+
+def stalled(ways, position, enemies, decisions):
+    policy = HeuristicPolicy()
+    obs = island_observation(position[0], enemies)
+    obs["hero"]["y"] = position[1]
+    policy._lava_view = LavaView(obs, ways.grid)
+    policy._island_stuck_decisions = decisions
+    return policy, obs, nearest_units(obs["hero"], enemies)
+
+
+HOVERING = 520, 0  # over the second lava
+
+
+def test_a_hovering_target_is_reached_over_the_bank_of_another_enemy_or_the_nearest_dry_place(ways):
+    assert ways.bank(HOVERING) is None
+    enemies = [spread_shot(1, *HOVERING), spread_shot(2, 825, 0), spread_shot(3, 850, 0)]
+    policy, _, targets = stalled(ways, (12.5, 0), enemies, 12)
+    here = ways.bank((12.5, 0))
+    assert policy._lava_bank_goal(ways, here, targets[0], targets) == (825, 0)
+    beside = policy._lava_bank_goal(ways, here, targets[0], targets[:1])
+    assert ways.bank(beside) is not None and math.dist(beside, HOVERING) < 120
+    assert policy._lava_bank_goal(ways, here, targets[1], targets) == (825, 0)
+    assert ways.beside((520, 2000), 230) is None
+
+
+@pytest.mark.parametrize("enemy, decisions, crosses", [
+    (HOVERING, 11, False), (HOVERING, 12, True), ((400, 0), 12, False), ((400, 0), ISLAND_STALL_DECISIONS, True),
+])
+def test_only_a_hovering_target_brings_the_crossing_forward(ways, enemy, decisions, crosses):
+    policy, obs, targets = stalled(ways, (12.5, 0), [spread_shot(1, *enemy)], decisions)
+    assert policy._cross_lava_bank(obs, (12.5, 0), targets[0], targets) == ((1, DASH) if crosses else None)
+
+
+@pytest.mark.parametrize("waiting, skipped, crosses", [(False, False, False), (True, False, True), (True, True, False)])
+def test_a_crossing_goes_on_when_a_route_comes_back_until_a_launch_has_failed(
+        ways, waiting, skipped, crosses, monkeypatch):
+    policy, obs, targets = stalled(ways, (12.5, 0), [spread_shot(1, 400, 0)], 0)
+    policy._lava_bank_stalled = waiting
+    if skipped:
+        policy._lava_bank_plan.skipped[(0, 0), 1] = 60
+    policy._combat_approach.no_route = False
+    monkeypatch.setattr(policy._combat_approach, "move", lambda *args, **kwargs: 5)
+    monkeypatch.setattr(policy, "_adjacent_attack_clear", lambda *args: False)
+    result = policy._choose_combat(obs, obs["hero"], {"castAmmo": 0}, (12.5, 0), 0, targets, [], [], False,
+                                   combined=False, adjacent=None, threats=targets)
+    assert result[:2] == ((1, DASH) if crosses else (5, IDLE))
+
+
+def test_the_way_to_a_launch_is_measured_along_the_bank():
+    """Handoff 276: the straight line to the launch led him into a dead end."""
+    grid = planner.RoomGrid({
+        "room": "B_Test",
+        "blocking_polygons": [
+            rectangle(-500, -400, 600, -300, 1), rectangle(-500, 300, 600, 400, 2),
+            rectangle(-500, -300, -400, 300, 3), rectangle(500, -300, 600, 300, 4),
+            rectangle(-20, -300, 20, 150, 5),
+        ],
+        "gap_polygons": [], "lava_polygons": [rectangle(300, -300, 420, 300, 10)],
+    })
+    ways = lava_ways.LavaWays(grid, *lava_ways.build_atlas(grid))
+    start, launch = (-100, -200), (100, -200)
+    field = ways._field(launch, ways.bank(launch))
+    assert ways._walk_left(field, start) > 700
+    # Down and round the wall is progress, up into the corner is not.
+    assert ways._walk_left(field, (-100, 0)) < ways._walk_left(field, start) < ways._walk_left(field, (-100, -250))
+    assert ways._walk_left(field, (0, -200)) == math.inf
+    assert ways._field(launch, ways.bank(launch)) is field
