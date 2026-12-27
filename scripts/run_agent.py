@@ -1477,6 +1477,9 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         macro.interact()
                     time.sleep(0.8)
                     continue
+                if (o.get("hero") or {}).get("lava") and not room.get("combat"):
+                    # Whether or not that works, the pass goes on (handoff 300).
+                    print("left standing in lava;", "walked out" if macro.leave_lava() else "still in it", flush=True)
                 if macro.use_interactable("curePool"):
                     time.sleep(0.8)
                     continue
