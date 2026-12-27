@@ -1477,6 +1477,9 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         macro.interact()
                     time.sleep(0.8)
                     continue
+                if (o.get("hero") or {}).get("lava") and not room.get("combat") and macro.leave_lava():
+                    print("left standing in lava: walked out", flush=True)  # handoff 300
+                    continue
                 if macro.use_interactable("curePool"):
                     time.sleep(0.8)
                     continue

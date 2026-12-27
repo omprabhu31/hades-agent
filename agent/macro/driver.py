@@ -138,6 +138,8 @@ STORY_LEDGE_CORNER_S = 1.0
 STORY_LEDGE_TRIES = 3
 STORY_LEDGE_HOP_S = 0.75  # press, dash and settle
 STORY_LEDGE_APPROACH = 80.0  # the straight walk to the takeoff starts this near the route's end
+LAVA_EXIT_STEP, LAVA_EXIT_REACH = 15, 600  # how the nearest dry ground is sought
+TALK_PACE = 150.0  # units a second at least on the way to a character, stops beside lava included
 STORY_LEDGE_REACH = 40.0  # dash only from this near the takeoff: there is lava beside the stairs
 
 
@@ -1032,6 +1034,42 @@ class Macro:
                 break
         return bool(self.obs().get("screens"))
 
+    def leave_lava(self, timeout: float = 3.0) -> bool:
+        """Walk to the nearest dry ground if he was left standing in lava.
+
+        A walk that runs out of time on a crossing ends in the lava, and no
+        route starts from there, so every later one failed at once too (live122,
+        B_Combat06: he burnt through all his lives waiting for a character;
+        handoff 300). Returns whether he stands dry."""
+        def burning(obs):
+            return bool((obs.get("hero") or {}).get("lava"))
+
+        obs = self.obs()
+        here, room = self._obs_xy(obs), obs.get("room") or {}
+        if not burning(obs) or None in here or room.get("combat") or obs.get("screens"):
+            return not burning(obs)
+        from agent.env.navigation import AIM_SECTORS, LavaView
+        view = LavaView(obs, *self._geometry_view(obs))
+        ways = []
+        for move in range(1, AIM_SECTORS + 1):
+            for reach in range(LAVA_EXIT_STEP, LAVA_EXIT_REACH, LAVA_EXIT_STEP):
+                # Dry there, and for a body's width beyond.
+                point, beyond = view.end(here, move, reach), view.end(here, move, reach + planner.HERO_RADIUS)
+                if not view.terrain_clear(here, beyond):
+                    break
+                if not view.intervals(point, beyond):
+                    ways.append((reach, -view._walk_clearance(beyond, beyond), beyond))
+                    break
+        deadline = time.monotonic() + timeout
+        for *_, point in sorted(ways):
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            self.walk_to(*point, radius=20, timeout=left, sidestep=False)
+            if not burning(self.obs()):
+                break
+        return not burning(self.obs())
+
     def talk_to(self, npc_id, x: float, y: float, timeout: float = 12.0, *, gift: bool = False) -> bool:
         """Open a story character's dialogue (the caller has its bridge row).
 
@@ -1122,7 +1160,10 @@ class Macro:
 
         def approach(px, py, radius, cap):
             start = self.hero_xy()
-            if move(px, py, radius, cap) or visit[0] != "A_Story01":
+            reached = move(px, py, radius, cap)
+            if not reached:
+                self.leave_lava()  # the cap can run out on a crossing
+            if reached or visit[0] != "A_Story01":
                 return
             obs = self.obs()
             here = self._obs_xy(obs)
@@ -1143,7 +1184,9 @@ class Macro:
         if not self.cross_story_ledge(x, y, timeout=deadline - time.monotonic()):
             return dialogue()
         if key not in rings:  # the straight approach once per place; retries go round him
-            approach(x, y, TALK_RADIUS, 4.0)
+            here = self.hero_xy()
+            far = math.dist(here, (x, y)) if None not in here else 0.0
+            approach(x, y, TALK_RADIUS, max(4.0, far / TALK_PACE))
             if press():
                 return True
             if changed(self.obs()):
