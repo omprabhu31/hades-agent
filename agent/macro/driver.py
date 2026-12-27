@@ -138,6 +138,10 @@ STORY_LEDGE_CORNER_S = 1.0
 STORY_LEDGE_TRIES = 3
 STORY_LEDGE_HOP_S = 0.75  # press, dash and settle
 STORY_LEDGE_APPROACH = 80.0  # the straight walk to the takeoff starts this near the route's end
+LAVA_EXIT_STEP, LAVA_EXIT_REACH = 15, 600  # how the nearest dry ground is sought
+LAVA_EXIT_OFF_MAP = 60  # and from ground that burns although the map calls it dry
+LAVA_FADE_S = 1.0  # `hero.lava`, the red edge of the screen, lasts up to 0.8 s longer than the lava (live122)
+TALK_PACE = 150.0  # units a second at least on the way to a character, stops beside lava included
 STORY_LEDGE_REACH = 40.0  # dash only from this near the takeoff: there is lava beside the stairs
 
 
@@ -1032,6 +1036,76 @@ class Macro:
                 break
         return bool(self.obs().get("screens"))
 
+    def leave_lava(self, timeout: float = 4.0) -> bool:
+        """Walk to the nearest dry ground if he was left standing in lava.
+
+        A walk that runs out of time on a crossing ends in the lava, and no
+        route starts from there, so every later one failed at once too (live122,
+        B_Combat06: he burnt through all his lives waiting for a character;
+        handoff 300). The seconds are not the caller's: burning costs more than
+        a late answer. Returns whether he stands dry."""
+        def burning(obs):
+            return bool((obs.get("hero") or {}).get("lava"))
+
+        first = self.obs()
+        visit = self._geometry_visit(first)
+
+        def busy(obs):
+            return (bool((obs.get("room") or {}).get("combat") or obs.get("screens"))
+                    or self._geometry_visit(obs) != visit or None in self._obs_xy(obs))
+
+        if not burning(first) or busy(first):
+            return not burning(first)
+        from agent.env.navigation import AIM_SECTORS, LavaView, lava_escape_zones
+        deadline = time.monotonic() + timeout
+        refused, faded = set(), 0.0
+        while time.monotonic() < deadline:
+            obs = self.obs()
+            if not burning(obs) or busy(obs):
+                break
+            here = self._obs_xy(obs)
+            grid, mirror = self._geometry_view(obs)
+            view = LavaView(obs, grid, mirror)
+            if grid is None and not view.centres:
+                return False  # nothing tells which way is dry
+            dry = not view.intervals(here, here)
+            if dry and faded < LAVA_FADE_S:
+                _wait(0.1)  # the red edge of the screen outlasts the lava
+                faded += 0.1
+                continue
+            faded = 0.0
+
+            def margin(point):
+                at = planner.transform(point, mirror)
+                return grid.lava_clearance(at, at, planner.HERO_RADIUS) if grid else planner.HERO_RADIUS
+
+            zones, ways = lava_escape_zones(obs), []
+            for move in range(1, AIM_SECTORS + 1):
+                narrow = None
+                # Where the map calls it dry and he burns on, it is a little off there.
+                for reach in range(LAVA_EXIT_OFF_MAP if dry else LAVA_EXIT_STEP, LAVA_EXIT_REACH, LAVA_EXIT_STEP):
+                    # Dry there, and for a body's width beyond.
+                    point, beyond = view.end(here, move, reach), view.end(here, move, reach + planner.HERO_RADIUS)
+                    if (move in refused or not view.terrain_clear(here, beyond)
+                            or not planner.RoomGrid.zones_clear(here, beyond, zones, escape=True, tight=True)):
+                        break
+                    if not view.intervals(point, beyond):
+                        room = margin(beyond)
+                        if room >= planner.HERO_RADIUS - 1:
+                            ways.append((False, reach, -room, move, beyond))
+                            narrow = None
+                            break
+                        narrow = narrow or (True, reach, -room, move, beyond)
+                if narrow:
+                    ways.append(narrow)
+            if not ways:
+                break
+            *_, move, point = min(ways)
+            refused.add(move)  # another way if this one does not get him out
+            self.walk_to(*point, radius=8, timeout=deadline - time.monotonic(), sidestep=False, abort=busy,
+                         lava_walk=(here, move))
+        return not burning(self.obs())
+
     def talk_to(self, npc_id, x: float, y: float, timeout: float = 12.0, *, gift: bool = False) -> bool:
         """Open a story character's dialogue (the caller has its bridge row).
 
@@ -1122,7 +1196,10 @@ class Macro:
 
         def approach(px, py, radius, cap):
             start = self.hero_xy()
-            if move(px, py, radius, cap) or visit[0] != "A_Story01":
+            reached = move(px, py, radius, cap)
+            if not reached:
+                self.leave_lava()  # the cap can run out on a crossing
+            if reached or visit[0] != "A_Story01":
                 return
             obs = self.obs()
             here = self._obs_xy(obs)
@@ -1143,7 +1220,9 @@ class Macro:
         if not self.cross_story_ledge(x, y, timeout=deadline - time.monotonic()):
             return dialogue()
         if key not in rings:  # the straight approach once per place; retries go round him
-            approach(x, y, TALK_RADIUS, 4.0)
+            here = self.hero_xy()
+            far = math.dist(here, (x, y)) if None not in here else 0.0
+            approach(x, y, TALK_RADIUS, max(4.0, far / TALK_PACE))
             if press():
                 return True
             if changed(self.obs()):
@@ -2109,9 +2188,17 @@ class Macro:
         _wait(0.45)
         return True
 
-    def _walk_geometry(self, x, y, radius, deadline, *, until=None, door=False, boat=False, goal_ok=None,
-                       retry=False, walk_ok=None, world_goal=False, recover_unsnapped_start=False,
-                       recover_off_floor=False):
+    def _walk_geometry(self, *args, **options):
+        """`_planned_walk`, which does not end with him standing in lava: the
+        callers go on to other walks and waits (handoff 300)."""
+        reached = self._planned_walk(*args, **options)
+        if reached is False and (self.obs().get("hero") or {}).get("lava"):
+            self.leave_lava()
+        return reached
+
+    def _planned_walk(self, x, y, radius, deadline, *, until=None, door=False, boat=False, goal_ok=None,
+                      retry=False, walk_ok=None, world_goal=False, recover_unsnapped_start=False,
+                      recover_off_floor=False):
         """Try local geometry, caching failed goals unless retries are enabled.
 
         `walk_ok` is always in world coordinates. `goal_ok` is in map coordinates
