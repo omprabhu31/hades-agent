@@ -6,7 +6,7 @@ import pytest
 
 from agent.env.actions import CAST, DASH, IDLE
 from agent.env.combat import bank_pulse_reach
-from agent.env.navigation import ISLAND_STALL_DECISIONS, LavaView
+from agent.env.navigation import ISLAND_STALL_DECISIONS, LavaView, Navigator
 from agent.env.observations import nearest_units
 from agent.macro import planner
 from agent.policy import heuristic, lava_ways
@@ -561,3 +561,79 @@ def test_he_walks_round_the_wall_to_the_launch_and_keeps_it(dead_end, monkeypatc
         assert ways.grid.terrain_step_clear(position, position)
     assert dash and position[0] > 20 and len(launches) == 1
     assert not plan.skips  # he gained ground all the way, though not in a straight line
+
+
+# From here the shortest dash ends some 40 units short of the second bank (handoff 277).
+SHORT = -80, 0
+
+
+def test_a_landing_may_be_a_little_short_of_the_bank_but_not_far(ways):
+    view = LavaView({}, ways.grid)
+    distance = planner.LAVA_DASH_DISTANCE
+    assert not view.dash_clear(SHORT, 1, distance) and view.wade_clear(SHORT, 1, distance)
+    assert view.intervals(*[view.landing_span(SHORT, 1, distance)[0]] * 2)
+    assert not view.wade_clear((-150, 0), 1, distance)  # 110 units short
+    assert not view.wade_clear(SHORT, 3, distance)  # into the wall
+    assert not view.wade_clear(SHORT, 1, distance, ((250, 0, 60, 1.0),))
+
+
+def test_only_a_wet_crossing_leaves_from_further_back(ways):
+    view, here = LavaView({}, ways.grid), ways.bank(SHORT)
+    closer = {ways.bank((400, 0))}
+    assert 0 < ways._soft_landing(SHORT, 1, here, closer) <= lava_ways._WET
+    assert ways._soft_landing((-150, 0), 1, here, closer) is None
+    assert ways._soft_landing((12.5, 0), 5, here, closer) is None  # back onto his own bank
+    assert ways.step(view, SHORT, (400, 0), (), None, wet=True) == (1, True, False)
+    assert ways.step(view, SHORT, (400, 0), (), None)[1] is False
+    # A dry launch at hand is still the better one.
+    assert ways.step(view, (12.5, 0), (400, 0), (), None, wet=True) == (1, True, False)
+    # Too far back he walks up first.
+    move, dash, _ = ways.step(view, (-320, 0), (400, 0), (), None, wet=True)
+    assert move in (8, 1, 2) and not dash
+
+
+def apart(ways, seconds, health=100, position=SHORT):
+    policy, obs, targets = stalled(ways, position, [spread_shot(1, 400, 0)], 0)
+    obs["hero"]["hp"], obs["hud"] = health, True
+    policy._game_now = 50.0
+    policy._lava_apart_at, policy._lava_apart_bank = 50.0 - seconds, ways.bank(position)
+    return policy, obs, targets
+
+
+@pytest.mark.parametrize("seconds, health, crosses", [
+    (heuristic._LAVA_APART - 0.1, 100, False), (heuristic._LAVA_APART, 100, True),
+    (heuristic._LAVA_APART, heuristic._WADE_HEALTH, False),
+])
+def test_after_seconds_apart_he_takes_a_wet_crossing_if_he_can_afford_it(ways, seconds, health, crosses):
+    policy, obs, targets = apart(ways, seconds, health)
+    step = policy._cross_lava_bank(obs, SHORT, targets[0], targets)
+    assert (step == (1, DASH)) == crosses and policy.wading == (1 if crosses else 0)
+
+
+def test_the_seconds_apart_begin_anew_on_the_next_bank_and_with_a_hit(ways):
+    policy, obs, targets = apart(ways, 60)
+    assert policy._crossing_due(SHORT, targets[0])
+    assert not policy._crossing_due((250, 0), targets[0])
+    policy, obs, targets = apart(ways, 60)
+    obs["room"] = {"name": "B_Test", "depth": 1, "combat": True}
+    policy._island_progress_visit = "B_Test", 1
+    for health in 1.0, 0.8:
+        obs["enemies"][0]["hpFrac"] = health
+        policy._observe_island_progress(obs, SHORT)
+    assert policy._lava_apart_at == 50.0
+
+
+def test_the_later_checks_let_only_the_meant_dash_land_wet(ways, monkeypatch):
+    policy, obs, _ = apart(ways, 60)
+    policy._lava_failed_target = None
+    for wading, kept in (0, False), (1, True), (2, False):
+        policy.wading = wading
+        assert (policy._guard_lava(obs, SHORT, 1, DASH, 0, None) == (1, DASH)) == kept
+
+    navigator = Navigator({}, {})
+    monkeypatch.setattr(navigator._lava_alignment, "terrain_view", lambda obs: (None, ways.grid, (True, None)))
+    obs["room"] = {"name": "B_Test", "depth": 1, "combat": True}
+    for frame, (wading, kept) in enumerate([(0, False), (1, True)]):
+        applied = navigator.adjust((1, DASH, 0), obs, frame=2 * frame, paused=True, wading=wading)
+        assert (tuple(applied[:2]) == (1, DASH)) == kept
+    assert "wading" in vars(HeuristicPolicy())

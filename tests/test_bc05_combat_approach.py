@@ -12,6 +12,7 @@ from agent.env.actions import ATTACK, CAST, DASH, IDLE, aim_sector
 from agent.env.observations import nearest_units
 from agent.macro import planner
 from agent.env.combat import bank_pulse_reach
+from agent.policy import heuristic
 from agent.policy.heuristic import HeuristicConfig, HeuristicPolicy
 from agent.policy.unstick import UnstickPolicy
 from test_asphodel_crossings import island_grid
@@ -106,8 +107,9 @@ def test_live070_leaves_failed_island_search_pose(monkeypatch, live070):
 
 
 @pytest.mark.parametrize("seed", [1, 2, 3])
-def test_live070_takes_the_dash_to_the_south_west_island(live070, seed):
+def test_live070_takes_the_dash_to_the_south_west_island(live070, seed, monkeypatch):
     """Handoff 206: the only takeoffs lie within 16 units of the bank's edge."""
+    monkeypatch.setattr(heuristic, "_LAVA_APART", math.inf)  # no wet landing (277)
     grid, frames = live070
     policy = UnstickPolicy(HeuristicPolicy())
     policy.configure_bank_pulses(bank_pulse_reach(1.0))
@@ -340,7 +342,6 @@ def test_crush_shot_does_not_fire_far_at_a_fresh_target_after_the_visit_cap(monk
     assert not policy._crush_cast_after_failed_bank(obs, (12.5, 12.5), target, [target], [], 0)
     # If no search can start for it, a bounded wait still releases the shot
     # (Codex review of fe72629: a short bank where recovery cannot move).
-    from agent.policy import heuristic
     waits = [policy._crush_cast_after_failed_bank(obs, (12.5, 12.5), target, [target], [], 0)
              for _ in range(heuristic.CRUSH_NO_SEARCH_DECISIONS)]
     assert waits.index(True) == heuristic.CRUSH_NO_SEARCH_DECISIONS - 2

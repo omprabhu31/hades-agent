@@ -7,9 +7,11 @@ import json
 import math
 from time import perf_counter
 
+import numpy as np
+
 from agent.env.navigation import (
     BANK_PLAN_SLACK, BANK_PULSE_STEP, COMBAT_GUARD_STEP, COMBAT_WALK_STEP, LAVA_WALK_CLEARANCE,
-    LavaView, NARROW_BANK_GUARD, combat_direction,
+    LavaView, NARROW_BANK_GUARD, WADE, combat_direction,
 )
 from agent.macro import planner
 
@@ -27,6 +29,11 @@ _MAX_TAP_FAILURES = 2
 _SKIP = 60  # decisions a launch that failed is left out, twice as long each time
 _CROWD_WAIT = 6
 _FIELDS = 32
+# A landing this far short of the bank costs 2 to 4 HP: lava burns every 0.2 s for
+# 1, 1, 2, 2, 3 HP and so on, and he walks out at half speed (handoff 277).
+_WET = WADE
+_WET_STEP = 20.0
+_LANDINGS = (_NEAR, (_NEAR + _FAR) / 2, _FAR)
 _OFF_FIELD = 1000.0
 _NEIGHBOURS = tuple((dx, dy, math.hypot(dx, dy)) for dx in (-1, 0, 1) for dy in (-1, 0, 1) if dx or dy)
 _AROUND = ((0, 0), *((dx, dy) for dx, dy, _ in _NEIGHBOURS))
@@ -66,29 +73,88 @@ class LavaWays:
         self._fields = {}
         self._around = None
 
+    def _soft_landing(self, point, move, here, closer):
+        """How far he has to wade at worst after a dash from here to a nearer bank, or None."""
+        dx, dy = _DIRECTIONS[move - 1]
+        worst = 0.0
+        for reach in _LANDINGS:
+            wade = 0.0
+            while wade <= _WET:
+                ahead = self._label(planner.cell_at(*_advance(point, move, reach + wade)))
+                if ahead in closer:
+                    break
+                if ahead == here or wade and self._label(
+                        planner.cell_at(*_advance(point, move, reach - wade))) == here:
+                    return None  # his own bank is the nearer one
+                wade += _WET_STEP
+            else:
+                return None
+            worst = max(worst, wade)
+        if not self.grid.terrain_step_clear(point, _advance(point, move, _FAR + worst), include_lava=False):
+            return None
+        return worst
+
+    def _soft_field(self, here, closer):
+        """Steps from each cell of a bank to the nearest place for such a dash (once for each bank)."""
+        key = "soft", here, frozenset(closer)
+        if key not in self._fields:
+            cells = np.array([(x, y) for x, runs in self.rows.items() for lo, hi, label in runs if label == here
+                              for y in range(lo, hi + 1)])
+            reach = math.ceil((_FAR + _WET) / planner.CELL) + 1
+            low = cells.min(axis=0) - reach
+            banks = np.full(cells.max(axis=0) - low + reach + 1, -1)
+            for x, runs in self.rows.items():
+                for lo, hi, label in runs:
+                    if 0 <= x - low[0] < len(banks) and label is not None:
+                        banks[x - low[0], max(lo - low[1], 0):max(hi + 1 - low[1], 0)] = label
+            nearer = np.isin(banks, list(closer))
+            sources = set()
+            for move in range(1, 9):
+                possible = np.ones(len(cells), bool)
+                for landing in _LANDINGS:
+                    reached = np.zeros(len(cells), bool)
+                    for wade in np.arange(0, _WET + 1, _WET_STEP):
+                        x, y = _advance((0, 0), move, landing + wade)
+                        ahead = cells - low + (round(x / planner.CELL), round(y / planner.CELL))
+                        reached |= nearer[ahead[:, 0], ahead[:, 1]]
+                    possible &= reached
+                sources.update(cell for cell in map(tuple, cells[possible].tolist())
+                               if cell not in sources
+                               and self._soft_landing(planner.centre(cell), move, here, closer) is not None)
+            self._keep(key, self._spread(dict.fromkeys(sources, 0.0), here))
+        return self._fields[key]
+
+    def _keep(self, key, field):
+        if len(self._fields) >= _FIELDS:
+            self._fields.pop(next(iter(self._fields)))
+        self._fields[key] = field
+
+    def _spread(self, sources, bank):
+        """Steps from each cell of a bank to the nearest source, which has some of its own."""
+        dry = {(x, y) for x, runs in self.rows.items() for lo, hi, label in runs if label == bank
+               for y in range(lo, hi + 1)}
+        steps, pending = dict(sources), sorted((spent, cell) for cell, spent in sources.items())
+        while pending:
+            spent, (x, y) = heappop(pending)
+            if spent > steps[x, y]:
+                continue
+            for dx, dy, stride in _NEIGHBOURS:
+                cell, total = (x + dx, y + dy), spent + stride
+                if cell in dry and total < steps.get(cell, math.inf):
+                    steps[cell] = total
+                    heappush(pending, (total, cell))
+        return steps
+
     def _field(self, point, bank):
         """Steps from each cell of a bank to the cell of `point` (about 5 ms, then kept)."""
         source = planner.cell_at(*point)
         if (source, bank) not in self._fields:
-            dry = {(x, y) for x, runs in self.rows.items() for lo, hi, label in runs if label == bank
-                   for y in range(lo, hi + 1)}
             # A launch at the very shore lies in a cell without a bank.
             x, y = source
-            steps = {cell: math.dist(point, planner.centre(cell)) / planner.CELL
-                     for cell in ((x + dx, y + dy) for dx in range(-2, 3) for dy in range(-2, 3)) if cell in dry}
-            pending = sorted((spent, cell) for cell, spent in steps.items())
-            while pending:
-                spent, (x, y) = heappop(pending)
-                if spent > steps[x, y]:
-                    continue
-                for dx, dy, stride in _NEIGHBOURS:
-                    cell, total = (x + dx, y + dy), spent + stride
-                    if cell in dry and total < steps.get(cell, math.inf):
-                        steps[cell] = total
-                        heappush(pending, (total, cell))
-            if len(self._fields) >= _FIELDS:
-                self._fields.pop(next(iter(self._fields)))
-            self._fields[source, bank] = steps
+            self._keep((source, bank), self._spread(
+                {cell: math.dist(point, planner.centre(cell)) / planner.CELL
+                 for cell in ((x + dx, y + dy) for dx in range(-2, 3) for dy in range(-2, 3))
+                 if self._label(cell) == bank}, bank))
         return self._fields[source, bank]
 
     @staticmethod
@@ -156,8 +222,10 @@ class LavaWays:
         return min((row for row in cells if row[0] <= reach), default=(0.0, None))[1]
 
     def step(self, view, position, goal, zones, bank_guard, blocked=(), first_clear=None,
-             plan=None, crowded=None, narrow_move=0, deadline=math.inf):
-        """Return (move, dash, short pulse) from the actual observed pose."""
+             plan=None, crowded=None, narrow_move=0, deadline=math.inf, wet=False):
+        """Return (move, dash, short pulse) from the actual observed pose.
+
+        With `wet` he may land up to `_WET` short of the bank."""
         until = min(deadline, perf_counter() + _WALK_SECONDS)
         grid, mirror = self.grid, view.mirror
         start, goal = (planner.transform(point, mirror) for point in (position, goal))
@@ -208,6 +276,21 @@ class LavaWays:
                     return move, False
                 if status is True:
                     risky = move
+            if risky is None and wet and self.bank(point) == here:
+                wades = []
+                for move in range(1, 9):
+                    if point == start and (world_move(move) in blocked or
+                                           first_clear is not None and not first_clear(world_move(move), True)):
+                        continue
+                    wade = self._soft_landing(point, move, here, closer)
+                    if wade is None:
+                        continue
+                    near, far = (_advance(point, move, reach) for reach in (_NEAR, _FAR))
+                    if launch_clear(point, near, far) and not (crowded and crowded(
+                            planner.transform(near, mirror), planner.transform(far, mirror))):
+                        wades.append((wade, move))
+                if wades:
+                    return min(wades)[1], False
             return risky, risky is not None
 
         move, risky = launch_from(start)
@@ -217,6 +300,71 @@ class LavaWays:
             if plan is not None:
                 plan.stop_taps()
             return world_move(move), True, False
+
+        def walk_clear(point, end, limit):
+            return (grid.zones_clear(point, limit, zones, tight=True)
+                    and grid.terrain_step_clear(point, limit, include_lava=False)
+                    and view.walk_clear(*(planner.transform(p, mirror) for p in (point, end, limit))))
+
+        def first_allowed(move):
+            world = world_move(move)
+            return world not in blocked and (first_clear is None or first_clear(world, False))
+
+        def search(left):
+            # Use actual controller strides, including the shorter guarded press
+            # near a bank. The next observation will validate the actual launch.
+            def candidates(point):
+                for move in range(1, 9):
+                    if point == start and not first_allowed(move):
+                        continue
+                    yield _advance(point, move, COMBAT_WALK_STEP), move, False, COMBAT_GUARD_STEP
+                    if bank_guard is not None:
+                        narrow = point == start and world_move(move) == narrow_move
+                        guard = min(bank_guard, NARROW_BANK_GUARD) if narrow else bank_guard
+                        yield _advance(point, move, BANK_PULSE_STEP), move, True, guard
+
+            serial = count()
+            frontier, seen, best = [], set(), None
+
+            def extend(point, cost, first):
+                for end, move, short, guard in candidates(point):
+                    distance = left(end)
+                    spent = cost + COMBAT_WALK_STEP * (2 if short else 1)
+                    heappush(frontier, (spent + distance, next(serial), spent, distance,
+                                        point, end, move, guard, first or (move, short)))
+
+            initial_distance = left(start)
+            extend(start, 0, None)
+            while frontier and perf_counter() < until:
+                _, _, cost, distance, point, end, move, guard, first = heappop(frontier)
+                key = round(end[0] / _SAMPLE), round(end[1] / _SAMPLE)
+                if key in seen:
+                    continue
+                limit = _advance(point, move, guard)
+                if not walk_clear(point, end, limit):
+                    continue
+                seen.add(key)
+                if distance <= COMBAT_WALK_STEP:
+                    found, crowded_end = launch_from(end)
+                    if found is not None and not crowded_end:
+                        return world_move(first[0]), False, first[1]
+                rank = distance + (math.dist(start, end) if distance >= initial_distance else 0)
+                if best is None or rank < best[0]:
+                    best = rank, first
+                extend(end, cost, first)
+            if best is not None:
+                move, short = best[1]
+                return world_move(move), False, short
+            return None
+
+        if wet:
+            began = perf_counter()
+            soft = self._soft_field(here, closer)
+            until += perf_counter() - began
+            if self._walk_left(soft, start) < math.inf:
+                if plan is not None:
+                    plan.stop_taps()
+                return search(lambda point: self._walk_left(soft, point))
 
         def available(link):
             point, heading = link
@@ -243,15 +391,6 @@ class LavaWays:
                     break
         if chosen is None:
             return (0, False, False) if risky else None
-
-        def walk_clear(point, end, limit):
-            return (grid.zones_clear(point, limit, zones, tight=True)
-                    and grid.terrain_step_clear(point, limit, include_lava=False)
-                    and view.walk_clear(*(planner.transform(p, mirror) for p in (point, end, limit))))
-
-        def first_allowed(move):
-            world = world_move(move)
-            return world not in blocked and (first_clear is None or first_clear(world, False))
 
         goal_point, heading = chosen
         began = perf_counter()
@@ -329,51 +468,7 @@ class LavaWays:
             # Along the bank, not across the lava: the straight line led into dead ends (handoff 276).
             return straight if straight <= 2 * COMBAT_WALK_STEP else self._way_left(chosen[0], here, point)
 
-        # Use actual controller strides, including the shorter guarded press
-        # near a bank. The next observation will validate the actual launch.
-        def candidates(point):
-            for move in range(1, 9):
-                if point == start and not first_allowed(move):
-                    continue
-                yield _advance(point, move, COMBAT_WALK_STEP), move, False, COMBAT_GUARD_STEP
-                if bank_guard is not None:
-                    narrow = point == start and world_move(move) == narrow_move
-                    guard = min(bank_guard, NARROW_BANK_GUARD) if narrow else bank_guard
-                    yield _advance(point, move, BANK_PULSE_STEP), move, True, guard
-
-        serial = count()
-        frontier, seen, best = [], set(), None
-
-        def extend(point, cost, first):
-            for end, move, short, guard in candidates(point):
-                distance = left(end)
-                spent = cost + COMBAT_WALK_STEP * (2 if short else 1)
-                heappush(frontier, (spent + distance, next(serial), spent, distance,
-                                    point, end, move, guard, first or (move, short)))
-
-        initial_distance = left(start)
-        extend(start, 0, None)
-        while frontier and perf_counter() < until:
-            _, _, cost, distance, point, end, move, guard, first = heappop(frontier)
-            key = round(end[0] / _SAMPLE), round(end[1] / _SAMPLE)
-            if key in seen:
-                continue
-            limit = _advance(point, move, guard)
-            if not walk_clear(point, end, limit):
-                continue
-            seen.add(key)
-            if distance <= COMBAT_WALK_STEP:
-                found, crowded_end = launch_from(end)
-                if found is not None and not crowded_end:
-                    return world_move(first[0]), False, first[1]
-            rank = distance + (math.dist(start, end) if distance >= initial_distance else 0)
-            if best is None or rank < best[0]:
-                best = rank, first
-            extend(end, cost, first)
-        if best is not None:
-            move, short = best[1]
-            return world_move(move), False, short
-        return None
+        return search(left)
 
 
 

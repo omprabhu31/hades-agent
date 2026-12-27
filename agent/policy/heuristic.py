@@ -374,6 +374,10 @@ _BURST_STRIKE = 290.0  # the blast itself, with a little for rounding
 # before he takes a crossing of the map for a target that hovers over the lava
 # (handoff 276); for one on a bank it is 48, about 5 s (262)
 _LAVA_HOVER_STALL = 12
+# Seconds without hurting anybody after which he takes a crossing with a wet
+# landing, however far he has walked on his own bank (handoff 277)
+_LAVA_APART = 3.0
+_WADE_HEALTH = 15  # a wet landing costs 2 to 4 HP
 _HOVER_REACH = 230.0  # a swing from the bank still reaches what hovers this far out
 _WITCH_SPREAD = math.tan(math.radians(20))
 _WITCH_CHARGE_CLEARANCE = 105.0
@@ -2608,6 +2612,7 @@ class HeuristicPolicy:
         self._island_stuck_decisions = 0  # like idle, but a new route alone does not clear it
         self._lava_bank_stalled = False
         self._lava_bank_kept = None  # his bank, the bank he is crossing to and the place there
+        self._lava_apart_at, self._lava_apart_bank = math.inf, None
         self._lava_bank_taps = deque(maxlen=3)
         self._lava_bank_target = None
         self._lava_bank_plan = lava_ways.BankPlan()
@@ -2907,6 +2912,7 @@ class HeuristicPolicy:
         self._cast_reach = self.config.cast_max
         self.approach_pulse = False
         self.reflex_movement = False  # the wrapper yields movement when a reflex is active
+        self.wading = 0  # the heading of a dash that may land short of a bank (handoff 277)
         self._hold_spawn_position = self._island_repositioning = self._ranged_walk = False
 
     def _observe_frame(self, raw_obs: dict) -> None:
@@ -3128,6 +3134,7 @@ class HeuristicPolicy:
             self._island_toughness.clear()
             self._lava_bank_stalled = False
             self._lava_bank_kept = None
+            self._lava_apart_at, self._lava_apart_bank = math.inf, None
             self._lava_bank_taps.clear()
             self._lava_bank_target = None
             self._lava_bank_plan = lava_ways.BankPlan()
@@ -3180,6 +3187,8 @@ class HeuristicPolicy:
                    for key, values in toughness.items() if key in self._island_toughness
                    for now, then in zip(values, self._island_toughness[key]))
         self._island_toughness = toughness
+        if hurt or damaged:
+            self._lava_apart_at = self._game_now
         if hurt:
             self.bank_pulse_guard = self._full_bank_guard
         if hurt or progressed:
@@ -3703,6 +3712,7 @@ class HeuristicPolicy:
 
     def act(self, raw_obs: dict) -> np.ndarray:
         """Choose [movement, button, aim] from the env's visible raw_obs."""
+        self.wading = 0
         # A narrow fallback pulse is local to that decision. An ordinary
         # route found now uses its own guard again.
         if self._lava_bank_saved_guard is not None:
@@ -4491,7 +4501,8 @@ class HeuristicPolicy:
         if not movement:
             return movement, button
         if button == DASH:
-            if self._lava_dash_ok(position, movement):
+            if self._lava_dash_ok(position, movement) or movement == self.wading and view.wade_clear(
+                    position, movement, self.config.dash_distance, lava_escape_zones(obs)):
                 return movement, button
         elif (not bank_detour and walk_dry(movement)
               and (self._ranged_magma_check is None or check_walk is None or check_walk(movement))):
@@ -7315,6 +7326,8 @@ class HeuristicPolicy:
         here = ways.bank(start)
         # The route search has nowhere to lead him for a target over the lava,
         # so for that one the shorter wait will do.
+        health = visible_hud(obs).get("hp")
+        wet = self._game_now - self._lava_apart_at >= _LAVA_APART and (health is None or health > _WADE_HEALTH)
         if here is None or any(
                 row[0] <= self.config.attack_range and row[3].get("name") != SEARCH_NAME
                 and (ways.bank(planner.transform(unit_position(row[3]), view.mirror)) == here
@@ -7350,7 +7363,8 @@ class HeuristicPolicy:
 
         step = ways.step(view, position, goal, zones, guard,
                          blocked=self._stall_headings, first_clear=first_clear, plan=self._lava_bank_plan,
-                         crowded=crowded if len(melee) >= 2 else None, narrow_move=narrow_move, deadline=deadline)
+                         crowded=crowded if len(melee) >= 2 else None, narrow_move=narrow_move, deadline=deadline,
+                         wet=wet)
         if step is None:
             return None
         if goal != unit_position(target[3]):  # begun for one over the lava
@@ -7360,6 +7374,8 @@ class HeuristicPolicy:
         if dash:
             if not self._protective_dash_ready or self._previous_button == DASH:
                 return 0, IDLE
+            if wet:
+                self.wading = move
             return move, DASH
         self.approach_pulse = True
         self._combat_approach.short_bank_pulse = short
@@ -7379,11 +7395,14 @@ class HeuristicPolicy:
         ways = view and view.grid and lava_ways.for_grid(view.grid)
         if not ways:
             return False
-        if self._lava_bank_stalled:
+        here = ways.bank(planner.transform(position, view.mirror))
+        if here not in (self._lava_apart_bank, None):
+            self._lava_apart_at, self._lava_apart_bank = self._game_now, here
+        if self._lava_bank_stalled or self._game_now - self._lava_apart_at >= _LAVA_APART:
             return True
         bank = ways.bank(planner.transform(unit_position(target[3]), view.mirror))
         kept = self._lava_bank_kept
-        if kept is not None and ways.bank(planner.transform(position, view.mirror)) not in (kept[0], None):
+        if kept is not None and here not in (kept[0], None):
             kept = self._lava_bank_kept = None  # he is over
         return (kept is not None and bank in (None, kept[1])
                 or bank is None and self._island_stuck_decisions >= _LAVA_HOVER_STALL)
@@ -12751,8 +12770,8 @@ class HeuristicPolicy:
             if self._combat_approach.escalation_holding:
                 self.reflex_movement = True  # retain the hold through Unstick
                 return 0, IDLE, aim
-            if (island and not self._combat_approach.no_route
-                    and not self._lava_bank_plan.skipped and not can_cast and adjacent is None
+            if (island and not self._combat_approach.no_route and not can_cast and adjacent is None
+                    and (not self._lava_bank_plan.skipped or self._game_now - self._lava_apart_at >= _LAVA_APART)
                     and self._crossing_due(position, target)):
                 # A route that comes and goes must not turn him round on the
                 # way to a launch (handoff 276). Once a launch has failed the

@@ -108,6 +108,9 @@ MAGMA_RADIUS = 150.0
 MAGMA_Y_SCALE = 0.6
 
 
+WADE = 100.0  # lava costs 1, 1, 2, 2, 3 HP and so on every 0.2 s, and he walks 270 units/s in it
+
+
 class LavaView:
     """Visible lava footprints in world coordinates for one observation."""
 
@@ -233,6 +236,23 @@ class LavaView:
         return (not self.intervals(near, far, live_only=True, live_margin=planner.HERO_RADIUS)
                 and self.grid.lava_dash_clear(*(planner.transform(point, self.mirror)
                                                 for point in (start, near, far))))
+
+    def wade_clear(self, start, move, distance, zones=()):
+        """Whether every landing of this dash is dry or at most `WADE` short of dry ground
+        straight on (handoff 277)."""
+        near, far = self.landing_span(start, move, distance)
+        for landing in (near, ((near[0] + far[0]) / 2, (near[1] + far[1]) / 2), far):
+            wet = sorted(self.intervals(landing, self.end(landing, move, WADE)))
+            reached = 0.0
+            for enter, leave in wet:
+                if enter > reached + 1e-6:
+                    break
+                reached = max(reached, leave)
+            if reached >= 1 - 1e-6:
+                return False
+        end = self.end(start, move, distance * planner.LAVA_DASH_FRACTIONS[-1])
+        return (self.terrain_clear(start, end) and not self.intervals(near, far, live_only=True)
+                and planner.RoomGrid.zones_clear(start, end, zones, escape=True, tight=True))
 
     def hop_obstacle(self, start, move, distance, *, zones=()):
         """Units of wall under a safe dash over a small obstacle, else None.
@@ -1680,7 +1700,8 @@ class Navigator:
 
     def adjust(self, action, obs: dict, *, frame: int | None = None, paused: bool = False,
                approach_pulse: bool = False, bank_guard: float | None = None,
-               guarded_spawn_wait: bool = False, spawn_wait_ranged_clear=None, known_enemies=None) -> np.ndarray:
+               guarded_spawn_wait: bool = False, spawn_wait_ranged_clear=None, known_enemies=None,
+               wading: int = 0) -> np.ndarray:
         """Return the action to apply: `action` with its movement possibly re-routed.
 
         `frame` is the bridge frame of `obs`; `paused` is set while the policy
@@ -1890,6 +1911,8 @@ class Navigator:
                 mapped = lava.grid is not None and bool(lava.grid.lava_ids)
                 dry_start = not lava.intervals(position, position)
                 if ((mapped or dry_start)
+                        and not (applied == wading and lava.wade_clear(
+                            position, applied, planner.LAVA_DASH_DISTANCE, lava_escape_zones(obs)))
                         and not (lava.dash_clear(position, applied, planner.LAVA_DASH_DISTANCE)
                                  and planner.RoomGrid.zones_clear(position, end, lava_escape_zones(obs),
                                                                  escape=True, tight=True))):
