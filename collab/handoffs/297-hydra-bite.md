@@ -1,5 +1,5 @@
 # 297: A dash out of the bite of the Hydra's side heads
-Status: IN REVIEW
+Status: DONE (merged; live check open)
 Owner: Claude (lead)
 ## Goal
 Fewer hits by the bite (`HydraSnap`, 5 HP each) of the side heads in B_Boss01: 50 hits, 232 HP in live116 to live120, in fights that cost about 107 HP each.
@@ -24,3 +24,6 @@ Both of `6be5d5a1`.
 
 Antigravity: merge after fixes. Done by the lead, tested, not re-reviewed: the head lunges, so the ground in question reaches 380 before it (it was 300, and 4 of 53 hits came from further off);
 no dash after the snap, when it protects too late (8 of the 32 new dashes of live118 and live120 did, now 1 of 30); the head's place before the cue may be 0.25 s old, not 0.5; the replay counts only dashes that protect him.
+
+Grok: merge after fixes. Done by the lead, tested, not re-reviewed: a Wavemaker's bite asks for the pull past which 184's roar test no longer takes it for a roar (20 of 40 other cues in live121 lay between the two); the reach as above.
+Left: in two hits of live116 the dash was still recharging or had no landing clear of lava, and he cannot walk out in 0.23 s; a bite that follows another cue of the same head within 1 s is not told apart.

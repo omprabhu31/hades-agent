@@ -47,6 +47,12 @@ def test_a_bite_that_cannot_reach_him_is_let_be(scene):
     assert policy._hydra_heads[9].snap > -math.inf
 
 
+def test_a_wavemaker_that_pulls_back_a_little_roars():
+    policy = HeuristicPolicy()
+    attack(policy, 70, name="HydraHeadWavemaker")
+    assert policy._hydra_heads[9].snap == -math.inf
+
+
 def test_the_snap_itself_opens_no_new_bite():
     policy = HeuristicPolicy()
     attack(policy, 110)

@@ -7995,7 +7995,9 @@ class HeuristicPolicy:
                 head.opening = None
             if head.cue is not None and now - head.cue[0] >= _HYDRA_PULL_AGE:
                 launch, (x, y), (ux, uy) = head.cue
-                if (origin[0] - x) * ux + (origin[1] - y) * uy <= -_HYDRA_BITE_PULL:
+                # A roar pulls the Wavemaker back too, by less than a bite.
+                pull = _HYDRA_ROAR_PULL if name.startswith("HydraHeadWavemaker") else _HYDRA_BITE_PULL
+                if (origin[0] - x) * ux + (origin[1] - y) * uy <= -pull:
                     head.snap = launch + _HYDRA_BITE_SNAP
                 head.cue = None
             if 0 <= head.snap - now <= _HYDRA_BITE_DASH and enemy.get("angle") is not None:
