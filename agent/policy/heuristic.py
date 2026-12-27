@@ -674,6 +674,7 @@ _LOUT_ALONG = (-120.0, 730.0)
 # and a hero after their spawner takes them on purpose (_SKULL_LUNGE).
 _SWING_ROOTS = 0.25  # a swing on their line needs this long before he can walk off it
 _NUMBSKULL_CUE = "EnemyWretchSwarmerAttackCharge"
+_HADES_NUMBSKULL = "SwarmerSuperElite"  # lunges at 3200, not 1800, and bites for 10, not 3 (handoff 286)
 _NUMBSKULLS = {"Swarmer", "SwarmerElite"}
 
 # A plain Bloodless (BloodlessMelee, handoff 241) lunges too: it fires 0.52 s after
@@ -682,6 +683,7 @@ _NUMBSKULLS = {"Swarmer", "SwarmerElite"}
 # within 90 of the line, 1 of 111 farther off.
 _BLOODLESS_CUE = "EnemySkellyAttackCharge"
 _BLOODLESS = {"BloodlessNaked", "BloodlessNakedElite"}
+_HADES_BLOODLESS = "BloodlessNakedSuperElite"  # 10 lunges of live119: up to 262 units while the blow lasts
 # A Thug (HeavyMelee, handoff 243) strikes 0.54 s after its pose starts, goes about
 # 100 units and hits for 0.18 s, 310 ahead and up to 80 to each side: 72 of 186
 # blows hit him within 120 of the line and up to 434 ahead, 0 of 344 elsewhere.
@@ -715,6 +717,7 @@ _SLAM_DASHED = 0.25  # a dash is over, and still protects him, so long after its
 _SLAM_SPARE = 0.16  # a decision and the start of a dash
 _SLAM_NEARER = 0.1  # of the line's half width: a step towards its edge, not along it
 _SLAM = _Lunge(_SLAM_CUE, 0.37, 0.25, 1.0, 1.5, 80.0, (0.0, 1250.0), wave=True)
+_ELITE_SLAM = replace(_SLAM, ways=(-17.0, -8.5, 0.0, 8.5, 17.0))
 
 
 def _slam_reaches(distance: float) -> float:
@@ -739,7 +742,14 @@ _LUNGES = {**dict.fromkeys(_LOUTS, _LOUT_LUNGE),
            **dict.fromkeys(_NUMBSKULLS, _Lunge(_NUMBSKULL_CUE, 0.50, 0.3, 0.33, 0.6, 45.0, (-40.0, 580.0))),
            **dict.fromkeys(_BLOODLESS, _Lunge(_BLOODLESS_CUE, 0.52, 0.3, 0.20, 0.7, 90.0, (-20.0, 450.0))),
            **dict.fromkeys(_THUGS, _Lunge(_THUG_CUE, 0.54, 0.3, 0.22, 0.9, 80.0, (-30.0, 440.0))),
-           "ShadeShieldUnit": _SLAM, "ShadeShieldUnitElite": replace(_SLAM, ways=(-17.0, -8.5, 0.0, 8.5, 17.0))}
+           "ShadeShieldUnit": _SLAM, "ShadeShieldUnitElite": _ELITE_SLAM}
+# Those that Hades calls up, in his room only (handoff 286). Of the elite shield
+# Shade's two attacks theirs only has the slam.
+_HADES_LUNGES = {"PunchingBagUnitSuperElite": _LOUT_LUNGE,
+                 _HADES_NUMBSKULL: _Lunge(_NUMBSKULL_CUE, 0.50, 0.3, 0.33, 0.6, 45.0, (-40.0, 1010.0)),
+                 _HADES_BLOODLESS: _Lunge(_BLOODLESS_CUE, 0.52, 0.3, 0.20, 0.7, 90.0, (-20.0, 500.0)),
+                 "ShadeShieldUnitSuperElite": _ELITE_SLAM}
+_ALL_LUNGES = {**_LUNGES, **_HADES_LUNGES}
 # Elite shield Shades follow the visible punch with two spin blows (handoff 258).
 _SHIELD_PUNCH = "ShadeShield_AttackCharge"
 _SHIELD_ELITE = "ShadeShieldUnitElite"
@@ -2879,6 +2889,7 @@ class HeuristicPolicy:
         self._spear_view: dict = {}  # Longspear Shades in view at the last decision: since when
         self._archer_flights: dict = {}  # id -> (angle, x, y, fire_at, end) after a seen launch
         self._archer_commit: dict = {}  # id -> +1 or -1, the side being left
+        self._dash_kept = False  # for a blow of Hades', while a helper of his is there
         self._elysium_splitter = SplitterThreat()
         self.elysium_splitter_steps = True  # off only for open-loop replay
         self._brim_side: dict = {}  # brimstone id -> +1 or -1 while leaving its beam
@@ -3826,6 +3837,10 @@ class HeuristicPolicy:
 
     @property
     def _protective_dash_ready(self) -> bool:
+        return not self._dash_kept and self._dash_recharged
+
+    @property
+    def _dash_recharged(self) -> bool:
         # Outside B_Boss01, a routed approach still counts decisions so it
         # cannot spend a newly recharged dash ahead of the next reflex.
         return not self._weave_lock_left and (
@@ -3941,6 +3956,8 @@ class HeuristicPolicy:
         self._observe_spawner_pursuit(raw_obs, position)
         self._observe_island_progress(raw_obs, position)
         self._observe_motion(raw_obs, position)
+        # Not in Hades' room: a dash for a leap (10 HP) is missing for his spin (40),
+        # and costs as much as it saves (model of handoff 286).
         if room.startswith("C_") and position is not None:
             self._observe_longspears(raw_obs)
         if position is not None:
@@ -3989,6 +4006,7 @@ class HeuristicPolicy:
         self._guard_lava_reentry = False
         self.spawn_wait_ranged_clear = None
         self._lava_ranged = ()
+        self._dash_kept = False
         self._wave_lanes = []  # rebuilt from the remembered shots by _observe_waves
         self._leaving_lava = self._emergency_move = False
         self._stall_windup = None
@@ -5012,8 +5030,10 @@ class HeuristicPolicy:
 
     def _lunge_of(self, enemy) -> _Lunge | None:
         """How this unit lunges, if its line is kept clear in this room."""
-        name = enemy.get("name")
-        if name in _NUMBSKULLS and not (self._frame_room[0] or "").startswith("A_"):
+        name, room = enemy.get("name"), self._frame_room[0] or ""
+        if name in _HADES_LUNGES:
+            return _HADES_LUNGES[name] if room == styx.HADES_ROOM else None
+        if name in _NUMBSKULLS and not room.startswith("A_"):
             return None
         return _LUNGES.get(name)
 
@@ -5240,7 +5260,7 @@ class HeuristicPolicy:
                 self._lout_lunges[key] = _LoutLane(zone, began, began + lunge.charge, late, origin,
                                                    enemy["angle"], origin)
         for key, lane in list(self._lout_lunges.items()):
-            lunge = _LUNGES[key[1]]
+            lunge = _ALL_LUNGES[key[1]]
             if key not in louts and lane.place is not None:
                 # Rooted until it fires; then it may lunge out of the picture.
                 # A wave that he did not see leave is not his to reckon with (hard rule 5).
@@ -5272,7 +5292,7 @@ class HeuristicPolicy:
         self._skull_soon = False
         for key, lane in self._lout_lunges.items():
             zone, comes = lane.zone, lane.fires - now
-            if _LUNGES[key[1]].wave:
+            if _ALL_LUNGES[key[1]].wave:
                 # Behind the wave the line is free again, for all of his own size.
                 size = max(_hero_half_width((across[1], across[0])) for across in zone.normals)
                 near_by = zone.margin - size
@@ -5284,7 +5304,8 @@ class HeuristicPolicy:
             if gap < 1:
                 walk = (1 - gap) * zone.margin / _HERO_SPEED + self._decision_seconds
                 urgent |= lane.late and not isinstance(zone, _SlamZone) or walk >= comes
-                self._skull_soon |= (key[1] in _NUMBSKULLS | _THUGS or isinstance(zone, _SlamZone)) and (
+                skull = key[1] in _NUMBSKULLS | _THUGS or key[1] == _HADES_NUMBSKULL
+                self._skull_soon |= (skull or isinstance(zone, _SlamZone)) and (
                     lane.late and not isinstance(zone, _SlamZone) or comes < walk + _SWING_ROOTS)
             elif all(zone.clearance(position, LavaView.end(position, move, reach)) >= 1
                      for move in range(1, AIM_SECTORS + 1)):
@@ -7600,6 +7621,19 @@ class HeuristicPolicy:
             key=lambda row: (row[0], math.dist(row[1], mapped)), default=(None, None))[1]
         return None if goal is None else planner.transform(goal, mirror)
 
+    def _exalted_here(self) -> bool:
+        """Whether Elysium's fighters can be here: there, or called up by Hades (handoff 286)."""
+        room = self._frame_room[0] or "" if self._frame_room else ""
+        return room.startswith("C_") or room == styx.HADES_ROOM
+
+    def _hades_first(self) -> bool:
+        """Whether Hades' next blow needs the dash that a dodge of his helper would spend.
+
+        His blows cost 20 to 40, theirs 8 to 19. One that comes while this dash
+        still protects him, or once the next is ready, does not count."""
+        return (self._frame_room[0] == styx.HADES_ROOM
+                and _SPEAR_DASH[1] < self._styx.dash_for < _DASH_RECHARGE + self._decision_seconds)
+
     def _in_styx(self) -> bool:
         return bool(self._frame_room) and (self._frame_room[0] or "").startswith("D_")
 
@@ -7832,7 +7866,7 @@ class HeuristicPolicy:
 
     def _dash_ready_in(self, seconds) -> bool:
         """Whether his dash will have recharged by then."""
-        if self._protective_dash_ready:
+        if self._dash_recharged:
             return True
         left = self._dash_wait * self._decision_seconds
         if self._dash_at is not None:
@@ -11742,7 +11776,7 @@ class HeuristicPolicy:
             self._beam_fire_cues = active_cues
 
         chariots = []
-        if position is not None and (self._frame_room[0] or "").startswith("C_"):
+        if position is not None and self._exalted_here():
             chariots = self._chariot_pursuit(targets)
 
         if self._in_styx():
@@ -11779,6 +11813,9 @@ class HeuristicPolicy:
         ranged.extend(stadium_threats)
         release_dash |= stadium_dash
         styx_zones, self._styx_due = self._styx_threats(obs, position)
+        # From here on every dodge walks instead, whichever rule it comes from.
+        self._dash_kept = (not self._styx_due and self._hades_first()
+                           and any((row[3].get("name") or "").endswith("SuperElite") for row in targets))
         ranged.extend(styx_zones)
         release_dash |= self._styx_due
         puddles, puddle_dash = self._puddle_zones(obs, hero, position)
@@ -12097,6 +12134,10 @@ class HeuristicPolicy:
             def check_ram(action, *, source):
                 return check_reflex(action, source=source, threats=ram_threats)
 
+            if self._styx_due and self._protective_dash_ready:
+                dodge = evade(ram_threats, True)  # Hades' own blow first
+                if dodge is not None and dodge[1] == DASH:
+                    return dodge
             dodge = self._chariot_escape(obs, position, facing, chariots, hazards, fuses, check_ram)
             self._chariot_move = dodge[0]
             self.reflex_movement = self._emergency_move = self._ranged_walk = True
