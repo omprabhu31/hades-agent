@@ -1814,6 +1814,8 @@ class _StoneRing(_RangedZone):
     must pass while the dash protects him, not before and not after."""
     start: tuple[float, float] = (0.0, 0.0)  # his place at this decision
     front: float = 0.0  # how far it has grown
+    reach: float = math.inf  # and will at most
+    passing: bool = True  # this dash is to get him past it; else it only must not run into it
     dashed: bool = False
 
     def after_dash(self):
@@ -1832,7 +1834,11 @@ class _StoneRing(_RangedZone):
             return 0.0
         dx, dy = end[0] - self.start[0], end[1] - self.start[1]
         length = math.hypot(dx, dy)
-        return self._rate((dx / length, dy / length)) if length else 0.0
+        if not length:
+            return 0.0
+        way = dx / length, dy / length
+        # About 300 units are usual. One that also works with this length is better.
+        return self._rate(way) * (1.0 if self._passes(way, 0.0, length) else 0.8)
 
     def _rate(self, way):
         """1 if a dash that way gets through it even if the ring is a little
@@ -1841,17 +1847,18 @@ class _StoneRing(_RangedZone):
             return 0.0
         return 1.0 if self._passes(way, -_RING_SLACK) and self._passes(way, _RING_SLACK) else 0.6
 
-    def _passes(self, way, off):
+    def _passes(self, way, off, length=_RING_DASH):
         for k in range(60):
             t = k * 0.01
             if _RING_SAFE[0] <= t <= _RING_SAFE[1]:
                 continue
-            gone = _RING_DASH * min(1.0, max(0.0, t - 0.05) / 0.2)
+            gone = length * min(1.0, max(0.0, t - 0.05) / 0.2)
             x, y = self.start[0] + way[0] * gone - self.origin[0], self.start[1] + way[1] * gone - self.origin[1]
             front = self.front + off + _RING_SPEED * t
             ahead = math.hypot(x, y / self.y_scale) - front
             # Until the stone bursts there is no ring, however near he is.
-            if front >= 0 and -_RING_TAIL < ahead < self.margin or t > _RING_SAFE[1] and ahead > 0:
+            if 0 <= front <= self.reach and (-_RING_TAIL < ahead < self.margin) or (
+                    self.passing and t > _RING_SAFE[1] and 0 < ahead < self.reach + self.margin - front):
                 return False  # it hits him, or is still to come
         return True
 

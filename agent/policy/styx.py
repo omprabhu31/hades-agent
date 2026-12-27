@@ -59,6 +59,7 @@ _MERGED = 340.0  # so near him eighteen beams leave no gap
 _RING = 875.0  # speed of the growing rings
 _RING_AHEAD, _RING_TAIL = 125.0, 20.0  # a ring hits from so far ahead of its front (ten hits of live119, 9 to 122) to so far behind
 _STONE_NEAR, _STONE_LEAVE = 300.0, 0.7  # so far off, across, a dash through the ring works; so long before it he leaves
+_RING_BRACE = 260.0  # ahead of its front, 0.3 s of its way
 _RING_SOON = 0.8  # seconds of its way: from farther off no dash meets it
 _SKULL_AHEAD = 120.0  # a skull, too
 _STONE_RING, _PHASE_RING = 1600.0, 3000.0  # how far they grow, across
@@ -66,6 +67,7 @@ _PHASE_WAIT = 3.0  # from his bar's refill to the ring at the latest
 _SKULL_CIRCLE = 1250.0 / math.radians(70)  # the tightest turn of a skull, as a radius
 _HELD = 0.15  # a dart this much later than its pose says has no date
 _STONE_WORN = 0.5  # health of a stone: destroyed ones were last seen below it, burnt-out ones above (live119)
+_SAME_STONE = 60.0  # they lie still
 _AMMO_FUSE = 5.1  # AttackAndDie waits 0.1 before the five it counts down
 
 
@@ -125,7 +127,8 @@ class StyxFights:
         self._skulls: list = []  # the two his combo throws aside, as attacks of their own
         self._step_from = None  # (when, where) he was at the last decision
         self._pace = 0.0, 0.0  # his way since then, a second
-        self._ammo: dict = {}  # id -> (first seen, place, health)
+        self._ammo: dict = {}  # id -> (first seen, place, health, whether it had only just appeared then)
+        self._ammo_at = -math.inf  # when he last looked for them
         self._rings: list = []  # (place, when it began, how far it grows)
 
     # What is drawn -------------------------------------------------------
@@ -396,7 +399,7 @@ class StyxFights:
         merged = [self._zone(attack.place, _MERGED)] if attack.all_round else []
         return [zone, *merged], zone.clearance(position, position) < 1
 
-    def _ring_ways(self, position, now, step, open_ways):
+    def _ring_ways(self, position, now, step, open_ways, dash_ready_in=lambda seconds: True):
         """The rings on their way to him, and whether to dash now.
 
         A ring outruns him and is caught up by no walk. It leaves him one short
@@ -406,40 +409,63 @@ class StyxFights:
         # is all the warning there is.
         coming = [(place, since + _AMMO_FUSE, _STONE_RING) for since, place, _, fresh in self._ammo.values() if fresh]
         # Beside it he only runs ahead of the ring with a dash, so he is not to be there.
-        rows = [self._zone(place, _STONE_NEAR, y_scale=0.5) for place, began, _ in coming if 0 < began - now < _STONE_LEAVE]
-        due, headings = False, None
+        stones = [self._zone(place, _STONE_NEAR, y_scale=0.5) for place, began, _ in coming if 0 < began - now < _STONE_LEAVE]
+        rings, due, headings = [], False, None
         for place, began, reach in (*self._rings, *coming):
             front = _RING * (now - began)
             flat = math.hypot(position[0] - place[0], (position[1] - place[1]) / 0.5)
-            if not -_RING_TAIL < flat - front < _RING_SOON * _RING or flat > reach + 40.0:
+            if not -_RING_TAIL < flat - front < _RING_SOON * _RING or flat > reach + _RING_AHEAD:
                 continue
-            ring = self._ring(place, _RING_AHEAD, y_scale=0.5, start=position, front=front)
+            ring = self._ring(place, _RING_AHEAD, y_scale=0.5, start=position, front=front, reach=reach)
             headings = open_ways() if headings is None else headings
-            ways = ring.ways(headings)
-            # Now, unless the next decision has a better choice.
-            if any(ways) and ways >= replace(ring, front=front + _RING * (step + 0.02)).ways(headings):
-                due = True
-                rows.append(ring)
-        return rows, due
+            # A wait that lets the ring reach him first is no choice.
+            ways = {wait: replace(ring, front=front + _RING * wait).ways(headings)
+                    if not wait or flat - front - _RING * wait >= _RING_AHEAD else (0, 0)
+                    for wait in (0.0, step + 0.02, 2 * step + 0.02, 3 * step + 0.02)}
+            ready = next((wait for wait, found in ways.items() if any(found) and dash_ready_in(wait)), None)
+            if ready is None:
+                # No dash helps, and he does what he would have done. Only when the next one
+                # is all but back does he begin no swing: it is for what comes behind the ring.
+                if flat - front < _RING_BRACE and not dash_ready_in(0.0) and dash_ready_in(max(ways)):
+                    due = True
+                    rings.append(ring)
+                continue
+            # Now, unless the next decision has a better choice and even a late
+            # one still has any. Or he holds himself ready for a dash that comes back in time.
+            here, later, late = list(ways.values())[:3]
+            now_or_never = ready > 0 or here >= later or not any(late)
+            due |= now_or_never
+            rings.append(replace(ring, passing=now_or_never))
+        # The dash through one must not end in another.
+        return stones + (rings if due else []), due
 
     def _watch_ammo(self, now, units, drawn) -> None:
+        # Only what shows now: a number may turn up again at a place he cannot see.
         listed = {unit["id"]: unit for unit in units if unit.get("name") == AMMO and unit.get("id") is not None
-                  and _place(unit) is not None and not unit.get("lastSeen")}
-        for ident, unit in listed.items():
-            if drawn(_place(unit)):
-                # New where he saw the bare ground a moment ago, it has only just appeared.
-                known = self._ammo.get(ident, (now, None, 0.0, drawn(_place(unit), before=True)))
-                self._ammo[ident] = known[0], _place(unit), unit.get("hpFrac") or 0.0, known[3]
-        for ident, (since, place, left, _) in list(self._ammo.items()):
-            # Whether it is still listed counts only where he would see it. The
-            # number may by now belong to another unit.
-            if ident in listed if drawn(place) else now - since < _AMMO_FUSE:
+                  and _place(unit) is not None and not unit.get("lastSeen") and drawn(_place(unit))}
+        gap, self._ammo_at = now - self._ammo_at, now
+        for ident, (since, place, left, fresh) in list(self._ammo.items()):
+            unit = listed.get(ident)
+            if drawn(place) and unit is not None and math.dist(_place(unit), place) < _SAME_STONE:
+                if fresh and now - since > _AMMO_FUSE + 0.15:
+                    self._ammo[ident] = since, place, left, False  # not burnt out when it should have: its date was wrong
+                continue
+            if not drawn(place) and now - since < _AMMO_FUSE:
                 continue
             del self._ammo[ident]
-            # Gone sooner, and well worn down, he has destroyed it. One first
-            # seen when he came near may have lain there for a while.
-            if now - since > _AMMO_FUSE - 0.4 or left > _STONE_WORN:
-                self._rings.append((place, min(now, since + _AMMO_FUSE), _STONE_RING))
+            if fresh:
+                # Gone sooner, he has destroyed it.
+                if now - since > _AMMO_FUSE - 0.4:
+                    self._rings.append((place, min(now, since + _AMMO_FUSE), _STONE_RING))
+            elif drawn(place) and drawn(place, before=True) and left > _STONE_WORN and gap < 0.4:
+                # One that lay there already when he came near tells it only by its
+                # health, and not always (two of live119's seven were destroyed from
+                # 0.66 and 0.84), and when only by its going before his eyes.
+                self._rings.append((place, now, _STONE_RING))
+        for ident, unit in listed.items():
+            # New where he saw the bare ground a moment ago, it has only just appeared.
+            known = self._ammo.get(ident, (now, None, 0.0, gap < 0.4 and drawn(_place(unit), before=True)))
+            self._ammo[ident] = known[0], _place(unit), unit.get("hpFrac") or 0.0, known[3]
 
     # What to do ----------------------------------------------------------
 
@@ -486,7 +512,7 @@ class StyxFights:
         self._skulls = [skull for skull in self._skulls if now <= skull.launch + self._lasts(skull)]
         for skull in self._skulls:
             blows.extend(self._blows(skull, position, now))
-        rings, ring_due = self._ring_ways(position, now, step, open_ways)
+        rings, ring_due = self._ring_ways(position, now, step, open_ways, dash_ready_in)
         zones.extend(rings)
         due |= ring_due
         for blow in blows:

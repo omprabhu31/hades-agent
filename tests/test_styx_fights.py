@@ -170,6 +170,7 @@ def test_a_wind_up_broken_off_is_forgotten():
 def test_his_stone_blows_only_if_it_was_left_alone():
     def rings(until):
         fights = StyxFights(_RangedZone, _StoneRing)
+        fights.look(-STEP, STEP, (900.0, 0.0), [], lambda ident: False, lambda seconds: True)
         for tick in range(until):
             fights.look(tick * STEP, STEP, (900.0, 0.0), [unit("HadesAmmo", (0.0, 0.0), hpFrac=0.3)], lambda ident: False,
                         lambda seconds: True)
@@ -178,8 +179,8 @@ def test_his_stone_blows_only_if_it_was_left_alone():
         return due.index(True) * STEP if True in due else None
     assert rings(20) is None
     # Its ring grows by 875 a second and hits 120 ahead of its front: 0.9 s for 900 units. A dash
-    # to meet it starts up to half a second sooner.
-    assert 0.4 <= rings(50) <= 0.9
+    # to meet it starts up to half a second sooner, and 0.3 s before that he holds himself ready.
+    assert 0.2 <= rings(50) <= 0.9
 
 
 def test_outside_the_styx_its_rules_are_never_asked(monkeypatch):
@@ -209,11 +210,13 @@ class Watch:
 
     def __init__(self):
         self.fights, self.now = StyxFights(_RangedZone, _StoneRing), 0.0
+        self.drawn = False
 
     def __call__(self, *rows, at=(0.0, 0.0), hidden=(), box=BOX, dash=True, drawn=True):
         self.now += STEP
+        shown, self.drawn = self.drawn, drawn
         return self.fights.look(self.now, STEP, at, list(rows), lambda ident: ident in hidden, lambda seconds: dash, box,
-                                lambda place, before=False: drawn)
+                                lambda place, before=False: shown if before else drawn)
 
     def hide(self, at=(300.0, 0.0), decisions=12):
         for _ in range(3):
@@ -372,7 +375,7 @@ def test_a_stone_first_seen_later_has_no_date():
     watch = Watch()
     watch(drawn=False)
     watch(unit("HadesAmmo", (100.0, 0.0)))  # it came into the picture
-    assert not any(watch(unit("HadesAmmo", (100.0, 0.0)))[1] for _ in range(60))
+    assert not any(any(watch(unit("HadesAmmo", (100.0, 0.0)))) for _ in range(60))
     watch(at=(700.0, 0.0))
     assert len(watch.fights._rings) == 1  # burnt out, unworn: now its ring is on the way
 
@@ -385,6 +388,21 @@ def test_a_stone_beaten_down_leaves_no_ring_and_a_whole_one_does():
             watch(unit("HadesAmmo", (400.0, 0.0), hpFrac=health))
         watch()
         assert len(watch.fights._rings) == rings
+
+
+def test_a_stone_he_saw_appear_and_vanish_early_was_destroyed():
+    watch = Watch()
+    watch()
+    for _ in range(10):
+        watch(unit("HadesAmmo", (400.0, 0.0), hpFrac=0.84))  # as one of live119's, by a heavy blow
+    watch()
+    assert not watch.fights._rings and not watch.fights._ammo
+
+
+def test_without_a_dash_a_ring_does_not_freeze_him():
+    watch = Watch()
+    watch.fights._rings = [((0.0, 0.0), 0.0, 1600.0)]
+    assert not any(any(watch(at=(700.0, 0.0), dash=False)) for _ in range(20))
 
 
 def test_hades_strikes_on_time_though_his_pose_ends_early():
@@ -639,6 +657,7 @@ def test_a_stone_whose_number_another_unit_has_is_gone():
 
 def test_his_stone_goes_off_after_five_seconds_and_a_tenth():
     watch = Watch()
+    watch()
     watch(unit("HadesAmmo"))
     began = watch.now
     for _ in range(53):
@@ -682,3 +701,98 @@ def test_the_spins_lunge_is_taken_at_its_most():
     watch = Watch()
     zones, _ = watch(unit(at=(1095.0, 0.0), pose="HadesSpinPreview", ago=0.55))
     assert any(zone.clearance((0.0, 0.0), (0.0, 0.0)) < 1 for zone in zones)
+
+
+# Points of the reviews of 281 ------------------------------------------------
+
+def test_two_rings_at_once_are_both_got_past():
+    ring = {"y_scale": 0.5, "start": (0.0, 0.0)}
+    # The one is met by the dash to the left, the other bursts there while it lands.
+    first = _StoneRing((-700.0, 0.0), 125.0, front=350.0, **ring).after_dash()
+    second = _StoneRing((-350.0, 0.0), 125.0, front=-260.0, passing=False, **ring).after_dash()
+    assert first.clearance(None, (-300.0, 0.0)) >= 1 and second.clearance(None, (-300.0, 0.0)) == 0
+
+    watch = Watch()
+    watch.fights._rings = [((-700.0, 0.0), 0.0, 1600.0), ((-350.0, 0.0), 0.65, 1600.0)]
+    looks = [watch() for _ in range(12)]
+    assert any(due and sum(isinstance(zone, _StoneRing) for zone in zones) == 2 for zones, due in looks)
+
+
+def test_he_dashes_where_the_ring_lets_him_through_and_not_just_anywhere():
+    ways = set()
+    for place in ((700.0, 0.0), (-700.0, 0.0), (0.0, 350.0), (0.0, -350.0)):
+        policy = HeuristicPolicy(infer_stalls=False)
+        act(policy)
+        policy._styx._rings = [(place, policy._game_now, 1600.0)]
+        move = next(move for move, button, _ in (act(policy) for _ in range(12)) if button == DASH)
+        way = combat_direction(move - 1)
+        assert way[0] * place[0] + way[1] * place[1] > 0, (place, move)  # to meet it
+        ways.add(move)
+    assert len(ways) == 4
+
+
+def test_a_stones_number_used_again_out_of_the_picture_is_not_known():
+    watch = Watch()
+    watch()
+    for _ in range(3):
+        watch(unit("HadesAmmo", (400.0, 0.0)))
+    place = next(iter(watch.fights._ammo.values()))[1]
+    for _ in range(3):
+        watch(unit("HadesAmmo", (3000.0, 0.0)), drawn=False)
+    assert [stone[1] for stone in watch.fights._ammo.values()] == [place]
+
+
+def test_a_stone_first_seen_later_that_goes_out_of_the_picture_leaves_no_ring():
+    watch = Watch()
+    watch(drawn=False)
+    for _ in range(10):
+        watch(unit("HadesAmmo", (400.0, 0.0)))
+    for _ in range(10):
+        watch(drawn=False)
+    watch()
+    assert not watch.fights._rings
+
+
+def test_a_stone_that_does_not_burn_out_on_time_loses_its_date():
+    watch = Watch()
+    watch()
+    for _ in range(54):
+        watch(unit("HadesAmmo", (400.0, 0.0)))
+    assert [stone[3] for stone in watch.fights._ammo.values()] == [False]
+
+
+def test_with_slow_decisions_he_still_leaves_the_stone_and_meets_its_ring():
+    fights, now, due = StyxFights(_RangedZone, _StoneRing), 0.0, []
+    for step in range(30):
+        now += 0.3
+        rows = [unit("HadesAmmo", (0.0, 0.0))] if 0.5 < now < 5.7 else []
+        due.append((now, fights.look(now, 0.3, (700.0, 0.0), rows, lambda ident: False, lambda seconds: True)[1]))
+    times = [at for at, wanted in due if wanted]
+    # It appears at 0.6 and burns out at 5.7; its ring is at him 0.66 s later.
+    assert times and 5.5 < times[0] < 6.3 and times[-1] < 6.5
+
+
+def test_both_skulls_of_the_combo_keep_their_own_launch():
+    watch = Watch()
+    for ago in (0.3, 0.4, 0.5):
+        watch(unit(at=(0.0, 0.0), angle=90.0, pose="HadesBattleAttackRange_StartHold", ago=ago), at=(0.0, 600.0))
+    for k in range(6):
+        watch(unit(at=(0.0, 0.0), angle=90.0, firedAgo=0.05 + k * STEP), at=(0.0, 600.0))
+    first = watch.now - 0.55
+    watch(unit(at=(0.0, 0.0), angle=270.0, firedAgo=0.0), at=(0.0, 600.0))
+    assert [skull.launch for skull in watch.fights._skulls] == [pytest.approx(first), pytest.approx(watch.now)]
+
+
+def test_he_begins_no_swing_when_his_dash_is_all_but_back_as_a_ring_arrives():
+    def due(back):
+        watch = Watch()
+        watch.fights._rings = [((0.0, 0.0), 0.0, 1600.0)]
+        return [round(700.0 - 875.0 * watch.now) for _ in range(12)
+                if watch.fights.look(tick(watch), STEP, (700.0, 0.0), [], lambda ident: False,
+                                     lambda seconds: watch.now + seconds >= back)[1]]
+
+    def tick(watch):
+        watch.now += STEP
+        return watch.now
+    assert due(0.85) and all(left < 260 for left in due(0.85))
+    assert not due(3.0)
