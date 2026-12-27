@@ -663,3 +663,14 @@ def test_a_new_visit_forgets_the_hits():
     assert cloud.riding(1.25) and not cloud.riding(1.5)
     cloud.reset()
     assert not cloud.riding(1.25)
+
+
+def test_he_dashes_also_instead_of_a_walk_out_of_something_else(monkeypatch):
+    fight, _ = ridden([7, 0])
+    policy, obs = fight.policy, fight.obs()
+    policy._alecto_saws._struck = policy._game_now - 0.2, policy._game_now
+    targets = [(500.0, 0, None, obs["enemies"][0])]
+    assert policy._alecto_saw_walk((7, IDLE, 0), obs, fight.hero, targets, [])[1] == DASH
+    # The hold in her rage keeps priority.
+    policy._alecto_rage_until = policy._game_now + 1
+    assert policy._alecto_saw_walk((7, IDLE, 0), obs, fight.hero, targets, []) == (7, IDLE, 0)

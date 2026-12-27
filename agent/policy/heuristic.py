@@ -12837,13 +12837,14 @@ class HeuristicPolicy:
 
         planted = not move and button != DASH
         swing = button in (ATTACK, SPECIAL) and distance < self.config.attack_range
+        if saws.ready and button != DASH:
+            off = self._alecto_saw_dash(action, obs, position, origin)
+            if off is not None:
+                return off  # also instead of a walk out of something else's way
         # A drawn throw without a cloud keeps the orbit below, as before 154.
         if saws.ready and not saws.uncovered(self._game_now, _ALECTO_SAW_WINDOW):
             if button == DASH or not (takeover or planted or swing):
                 return action  # a moving dodge of something drawn keeps priority
-            off = self._alecto_saw_dash(action, obs, position, origin)
-            if off is not None:
-                return off
             return self._alecto_saw_steer(action, obs, position, origin, swing, fuses)
         approach = (takeover and move and button in (IDLE, CAST) and not self.reflex_movement
                     and distance < _ALECTO_SAW_ORBIT + _ALECTO_SAW_BAND and radial(move) < -1e-6)
