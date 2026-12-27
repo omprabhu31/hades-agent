@@ -305,7 +305,7 @@ _LEAP_BLAST = 390.0, 250.0  # half axes of the blast (350 and 210) with his body
 _SPEAR_DASH = (0.07, 0.24)
 _SPEAR_DASHED = 0.26  # from the decision to the landing
 # The small mines of Wretched Pests (handoff 273): seconds from the lighting
-_MINE_DODGE = 0.70  # to the dash, safe from 0.05 to 0.29 s after its decision
+_MINE_DODGE = 0.65  # to the dash, safe from 0.05 to 0.29 s after its decision
 _MINE_KEPT = 2.0  # until the mine is surely gone
 # Snakestones' fans (handoff 267)
 _FAN_AHEAD = 1.2  # seconds of a way played forward
@@ -1373,7 +1373,8 @@ def _along(start: tuple[float, float], end: tuple[float, float], sector: int) ->
 def _danger_rows(hazards: list[UnitRow]) -> list[UnitRow]:
     """Hazard rows that can hurt the hero; pots, rubble and decoration are not."""
     return [row for row in hazards
-            if hazard_class(row[3]) in ("plate", "lane", "fuse", "lava") and not row[3].get("disabled")]
+            if hazard_class(row[3]) in ("plate", "lane", "fuse", "lava") and not row[3].get("disabled")
+            and not walkgraph.small_mine(row[3])]
 
 
 def _fuse_rows(hazards: list[UnitRow]) -> list[UnitRow]:
@@ -2740,7 +2741,7 @@ class HeuristicPolicy:
         self._brim_side: dict = {}  # brimstone id -> +1 or -1 while leaving its beam
         self._brimstones = brimstones.Brimstones()
         self._fans = snakestones.Fans()
-        self._mines_lit = {}  # id of a small mine: when it was seen to light
+        self._mines_visit, self._mines_lit = None, {}  # id of a small mine: when it was seen to light
         self._fan_kept = None, 0.0  # (visit, seconds) for which a fan kept him standing since his last swing
         self._fan_bold = -math.inf  # until when a way may cost _FAN_BOLD burns
         self._fan_walls: dict = {}  # (visit, crystal's place, bearing) -> how far a beam gets
@@ -10748,27 +10749,46 @@ class HeuristicPolicy:
         self._combat_approach.interrupt()
         return move, DASH
 
-    def _out_of_mines(self, hazards):
+    def _see_mines(self, visit, hazards) -> None:
+        """Note when each small mine was first seen lit."""
+        now = self._game_now
+        if visit != self._mines_visit:
+            self._mines_visit, self._mines_lit = visit, {}
+        self._mines_lit = {key: at for key, at in self._mines_lit.items() if 0 <= now - at < _MINE_KEPT}
+        for _, _, _, unit in hazards:
+            if unit.get("id") is not None and unit.get("fusing") and walkgraph.small_mine(unit):
+                self._mines_lit.setdefault(unit["id"], now)
+
+    def _out_of_mines(self, obs, position, hazards):
         """A dash for the moment the small mines round him blow, or None.
 
-        They blow 0.92 to 1.0 s after they are seen to light (live114 to
+        They blow 0.90 to 1.0 s after they are seen to light (live114 to
         live117). Until then he goes on with what he was doing, which mostly
-        takes him through; dashing at once only took him back."""
-        lit = [row for row in hazards if walkgraph.small_mine(row[3]) and row[3].get("fusing")]
-        now = self._game_now
-        self._mines_lit = {key: at for key, at in self._mines_lit.items() if 0 <= now - at < _MINE_KEPT}
-        for row in lit:
-            self._mines_lit.setdefault(row[3].get("id"), now)
-        due = [row for row in lit if now - self._mines_lit[row[3].get("id")] >= _MINE_DODGE
-               and _in_blast(row[3].get("name") or "", row[1], row[2])]
+        takes him through; dashing at once only took him back. 5 HP a mine are
+        not worth a dash into anything else."""
+        if position is None or not self._protective_dash_ready or self._previous_button == DASH:
+            return None
+        due = [row for row in hazards
+               if row[3].get("fusing") and walkgraph.small_mine(row[3]) and _in_blast(row[3]["name"], row[1], row[2])
+               and self._game_now - self._mines_lit.get(row[3].get("id"), math.inf) >= _MINE_DODGE - 1e-6]
         if not due:
             return None
-        _, dx, dy, _ = due[0]
+        _, dx, dy, _ = min(due, key=lambda row: self._mines_lit[row[3]["id"]])
         aim = aim_sector(math.atan2(-dy, dx))
-        ahead = [self._previous_move - 1] if self._previous_move else []
-        away = [(aim + _HALF_TURN + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2)]
-        move, _ = self._pick_dash([*ahead, *away], _landing_rows(hazards))
-        return move, DASH, aim
+        away = (aim + _HALF_TURN) % AIM_SECTORS
+
+        def rank(move):
+            turn = (move - 1 - away) % AIM_SECTORS
+            return move != self._previous_move, min(turn, AIM_SECTORS - turn)
+
+        move = self._safe_dash(obs, position, rank)
+        if not move:  # against a wall the dash protects him as well
+            landing = _landing_rows(hazards)
+            move = next((move for move in sorted(range(1, AIM_SECTORS + 1), key=rank)
+                         if self._dash_clear(move - 1, landing) and not self._enters_shot(position, move, DASH)
+                         and self._touchdown_step_safe(position, move, DASH)
+                         and self._dash_clears_pits(obs, position, move)), 0)
+        return (move, DASH, aim) if move else None
 
     def _out_of_fans(self, obs, position, movement, button):
         """Leave a Snakestone's closing fan of beams, or dash through it (handoff 267).
@@ -11203,6 +11223,7 @@ class HeuristicPolicy:
         goals = _stadium_goals(self._frame_room[0], _hydra_goals(targets))
         adjacent = self._adjacent_target(obs, position, goals)
         fuses = _fuse_rows(hazards)
+        self._see_mines(_room_visit(obs), hazards)  # before any reflex returns
 
         if self._beam_fire_cues:
             active_cues = {}
@@ -11530,11 +11551,6 @@ class HeuristicPolicy:
                 blast = _RangedZone(source, radius, y_scale=y_scale)
                 return check_reflex(dodge, emergency=True, source=source, escape_zone=blast) or dodge
 
-        dodge = self._out_of_mines(hazards)
-        if dodge is not None and not self._call_protected and self._protective_dash_ready:
-            self.reflex_movement = self._emergency_move = True
-            return check_reflex(dodge, emergency=True) or dodge
-
         if self._call_protected:
             if unmapped_lava:
                 escape = self._leave_unmapped_lava(obs, position, facing)
@@ -11632,6 +11648,10 @@ class HeuristicPolicy:
                 dodge = evade([*ranged, *shield_spins], True, replan=True) or dodge
             if dodge is not None:
                 return dodge
+        dodge = self._out_of_mines(obs, position, hazards)
+        if dodge is not None:
+            self.reflex_movement = self._emergency_move = True
+            return dodge
         if (self._hydra_heads or self._hydra_drawn) and position is not None and not unmapped_lava:  # a puddle comes first
             def check_dodge(action):
                 """Also not into what only a later step looks at, or none does (reviews of 200).

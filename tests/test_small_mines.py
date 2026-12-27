@@ -51,7 +51,7 @@ def lit_for(seconds, *mines, policy=None):
 def test_the_dash_comes_with_the_blow_and_not_before():
     """Seen lit at 0.1 s, the mine blows 0.92 to 1.0 s later; a dash is safe from 0.05 to 0.29 s."""
     dodges = [step for step, (dodge, _) in enumerate(lit_for(0.9, mine(60, 0, True))) if dodge]
-    assert dodges and 0.70 - 1e-6 <= dodges[0] * 0.1 <= 0.85
+    assert dodges and 0.65 - 1e-6 <= dodges[0] * 0.1 <= 0.75
 
 
 def test_no_dash_outside_the_blast():
@@ -67,4 +67,47 @@ def test_each_mine_keeps_its_own_clock():
     assert policy._mines_lit[1000001] == first and policy._mines_lit[1000002] > first
     for k in range(6, 40):
         policy.act(frame(0.1 * k))
+    assert not policy._mines_lit
+
+
+def due(policy, *rows, before=()):
+    """The first dash for the blow, with `rows` lit since 0.1 s."""
+    for k in range(9):
+        move, button, _ = map(int, policy.act(frame(0.1 * k, *rows, *(before if k < 6 else ()))))
+        if button == DASH and k > 6:
+            return move
+        policy.note_applied_movement(1)
+        policy.note_applied_button(0)
+    return None
+
+
+def test_the_dash_keeps_out_of_walls(monkeypatch):
+    """No shot in the air, so no other check would have looked (reviews of 273)."""
+    policy = HeuristicPolicy()
+    open_ways = {3, 4}
+    monkeypatch.setattr(policy, "_heading_clear", lambda obs, position, move, *_: move in open_ways)
+    assert due(policy, mine(60, 0, True)) in open_ways
+
+
+def test_with_walls_all_round_it_still_protects_but_never_goes_into_a_pit(monkeypatch):
+    policy = HeuristicPolicy()
+    monkeypatch.setattr(policy, "_heading_clear", lambda *_: False)
+    assert due(policy, mine(60, 0, True))
+    policy = HeuristicPolicy()
+    monkeypatch.setattr(policy, "_dash_clears_pits", lambda *_, **__: False)
+    assert due(policy, mine(60, 0, True)) is None
+
+
+def test_the_clock_runs_while_a_barrel_comes_first():
+    policy = HeuristicPolicy()
+    policy.act(frame(0.0))
+    policy.act(frame(0.1, mine(60, 0, True), mine(-50, 0, True, name="BlastCubeFused", id=9)))
+    assert 1000001 in policy._mines_lit
+
+
+def test_a_new_room_and_a_mine_without_a_number_start_no_clock():
+    policy = HeuristicPolicy()
+    policy.act(frame(0.0, mine(60, 0, True), mine(80, 0, True, id=None)))
+    assert set(policy._mines_lit) == {1000001}
+    policy.act({**frame(0.1), "room": {"name": "A_Elsewhere", "depth": 4, "combat": True, "biome": "Tartarus"}})
     assert not policy._mines_lit
