@@ -129,15 +129,14 @@ WEAPONS = {**BOLTS, **WAVES, **DARTS, **BURROWERS, **TRAPS}
 # Boons that change a shot's speed, or its shooter's clock, as Frenzy does, by an
 # amount that was not checked live. The first two slow the shots themselves
 # (Powers.lua:753, TraitData.lua). The others set ElapsedTimeMultiplier on
-# enemies in TraitData.lua. Most Demeter boons are known by their god; these
-# have none in the data.
+# enemies in TraitData.lua. Demeter's other boons do not count: her Chill slows
+# the enemy, not a shot that has left (handoffs 282 and 303; user, 2026-12-27).
 SLOWING_TRAITS = {
     "FreezeTimeDashTrait", "SlowProjectileTrait",
     "DemeterRetaliateTrait", "InstantChillKill", "ShieldLoadAmmo_DemeterRangedTrait", "StationaryRiftTrait",
     "IceStrikeArrayTrait",
     "CollisionTouchTrait", "HermesRushAreaSlow", "HermesPlannedRushTrait", "HermesPlannedRushTrait2",
 }
-SLOWING_GOD = "Demeter"
 # The bridge sends each launch, death and deflection in three snapshots.
 MAX_FRAME_STEP = 3
 # At most this many deaths fit in a snapshot (SNAP_CAP in AgentBridge.lua).
@@ -166,8 +165,8 @@ def _table(value) -> dict:
 
 
 def _slows(trait) -> bool:
-    name, god = _table(trait).get("name"), _table(trait).get("god")
-    return god == SLOWING_GOD or isinstance(name, str) and (name in SLOWING_TRAITS or SLOWING_GOD in name)
+    name = _table(trait).get("name")
+    return isinstance(name, str) and name in SLOWING_TRAITS
 
 
 def _event_key(kind: str, row: dict) -> tuple[str, str]:

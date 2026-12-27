@@ -321,10 +321,15 @@ def test_gate_5_an_elite_without_attributes_passes(grid, attrs):
 
 
 @pytest.mark.parametrize("traits", [[{"name": "FreezeTimeDashTrait"}], [{"name": "SlowProjectileTrait"}], None,
-                                    [{"name": "ZeusWeaponTrait", "god": "Zeus"}, {"name": "Any", "god": "Demeter"}],
+                                    [{"name": "ZeusWeaponTrait", "god": "Zeus"}, {"name": "InstantChillKill"}],
                                     [{"name": "DemeterRetaliateTrait"}], [{"name": "IceStrikeArrayTrait"}]])
 def test_gate_5_no_rows_while_a_boon_may_slow_the_shot(grid, traits):
     assert not any(Game(launch(), traits=traits).until(12).values())
+
+
+@pytest.mark.parametrize("name", ["DemeterWeaponTrait", "DemeterRushTrait", "DemeterShoutTrait"])
+def test_gate_5_demeters_chill_hides_no_shot(grid, name):
+    assert Game(launch(), traits=[{"name": name, "god": "Demeter"}]).until(10.5)[10.5]
 
 
 @pytest.mark.parametrize("gap", ["frames", "lost", "error", "absent"])
