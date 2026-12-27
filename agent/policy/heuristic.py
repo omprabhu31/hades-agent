@@ -1153,7 +1153,16 @@ def _away(aim: int) -> int:
 
 # Spawners keep refilling the room; live 2026-11-27 two of six baseline deaths
 # were in the Skullomat room A_Combat07 (Witch shots and Numbskull bites).
-_SPAWNER_PRIORITY = {"LightSpawner": 2}
+# A Soul Catcher sends 18 butterflies every 11 s that home on him for 15 s and die
+# with it (EnemyProjectiles.sjson, DieWithOwner). It keeps away from him, so as the
+# nearest enemy it was always the last: 0 to 27 HP lost when dead within 11 s, 48 to
+# 169 after 20 s and more (handoff 288). Only a flame wheel comes before it, and
+# a neighbour that winds up (`_adjacent_target`). To strike every enemy in reach on
+# the way cost the whole gain in the model.
+_CATCHER = "FlurrySpawner"
+_SPAWNER_PRIORITY = {"LightSpawner": 2, _CATCHER: 3}
+_CATCHER_STAY = 150.0  # of two Catchers he stays on the one he goes for, unless the other is so much nearer
+_CATCHER_PAUSE = 60  # decisions that he leaves one alone after no way to it was found
 # The mini-boss Soul Catcher of C_MiniBoss02: new Shades come without end until
 # it is dead (EncounterData.lua, CancelSpawnsOnKillAll), so nothing else there
 # is worth a pursuit (handoff 255).
@@ -1434,7 +1443,8 @@ def _target_priority(row: UnitRow) -> int:
     if row[0] <= _ADD_CLEAR_RANGE and (row[3].get("name") or "").startswith("ShadeNaked"):
         return 0
     spawner = _SPAWNER_PRIORITY.get((row[3].get("name") or "").removesuffix("Elite"))
-    if spawner is not None:
+    # A Catcher that he only remembers is no better a goal than another enemy.
+    if spawner is not None and not (row[3].get("name") == _CATCHER and row[3].get("lastSeen")):
         return spawner
     threat = enemy_threat_class(row[3])
     if threat == "wringer" and row[0] > _WRINGER_GRAB_RANGE:
@@ -2681,6 +2691,7 @@ class HeuristicPolicy:
         self._takeoff_narrowed = False
         self._spawner_pursuit = None
         self._spawner_deferred = {}
+        self._catcher = None  # the id of the Soul Catcher he goes for
         self._spawner_progress_at = self._spawner_nearer_at = 0
         self._spawner_route_gain = 0.0
         self._spawner_progress_poses = []
@@ -9924,6 +9935,16 @@ class HeuristicPolicy:
                 or grid.attack_clear(planner.transform(position, mirror),
                                      planner.transform(unit_position(row[3]), mirror)))
 
+    def _same_catcher(self, rows: list[UnitRow], target: UnitRow) -> UnitRow:
+        """He does not waver between two Soul Catchers that are about as far away."""
+        last, self._catcher = self._catcher, None
+        if target[3].get("name") != _CATCHER or target[3].get("lastSeen"):
+            return target
+        target = next((row for row in rows if row[3].get("id") == last and row[3].get("name") == _CATCHER
+                       and not row[3].get("lastSeen") and row[0] < target[0] + _CATCHER_STAY), target)
+        self._catcher = target[3].get("id")
+        return target
+
     def _adjacent_target(self, obs: dict, position, targets: list[UnitRow]) -> UnitRow | None:
         if self._adjacent_room != _room_visit(obs):
             self._adjacent_focus = None
@@ -12973,7 +12994,7 @@ class HeuristicPolicy:
             # it out until its pause ends, unless nothing else is left.
             open_targets = [row for row in targets if self._decision_index >= self._spawner_deferred.get(
                 (visit, row[3].get("id"), row[3].get("name")), 0)] or targets
-            target = min(open_targets, key=_target_priority)
+            target = self._same_catcher(open_targets, min(open_targets, key=_target_priority))
             if (self.infer_stalls and self._lava_view is not None
                     and self._lava_view.grid is not None and self._lava_view.grid.lava_ids
                     and (target[3].get("name") or "").startswith("CrusherUnit")):
@@ -13106,6 +13127,8 @@ class HeuristicPolicy:
                 bank_guard=self.bank_pulse_guard, replan=replan,
                 magma=self._lava_view.magma if self._lava_view and not island else (),
             )
+            if self._combat_approach.no_route and target[3].get("name") == _CATCHER and len(targets) > 1:
+                self._spawner_deferred[visit, target[3].get("id"), _CATCHER] = self._decision_index + _CATCHER_PAUSE
             if self._combat_approach.escalation_started or self._combat_approach.route_adopted:
                 if self._combat_approach.route_adopted:
                     self._island_recovery_visit = None
