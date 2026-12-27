@@ -8904,7 +8904,7 @@ class HeuristicPolicy:
         # Walls only: the pit test is separate, and a segment starting inside
         # a pit fails the combined test for every heading (review of 43a8bbe).
         start, end = planner.transform(position, mirror), planner.transform(end, mirror)
-        return not any(grid._intersecting_polygons(start, end, kind="wall"))
+        return not grid.shot_stopped(start, end)
 
     def _dash_clears_pits(self, obs, position, move, *, reach=None) -> bool:
         if position is None or not move:
@@ -9626,14 +9626,14 @@ class HeuristicPolicy:
         start = planner.transform(muzzle, mirror)
         far = planner.transform(
             (muzzle[0] + along[0] * _ARCHER_LIMIT, muzzle[1] + along[1] * _ARCHER_LIMIT), mirror)
-        if not any(grid._intersecting_polygons(start, far, kind="wall")):
+        if not grid.shot_stopped(start, far):
             return _ARCHER_BARREL + _ARCHER_LIMIT
         lo, hi = 0.0, _ARCHER_LIMIT
         for _step in range(14):
             mid = (lo + hi) / 2
             end = planner.transform(
                 (muzzle[0] + along[0] * mid, muzzle[1] + along[1] * mid), mirror)
-            if any(grid._intersecting_polygons(start, end, kind="wall")):
+            if grid.shot_stopped(start, end):
                 hi = mid
             else:
                 lo = mid
@@ -10924,14 +10924,14 @@ class HeuristicPolicy:
         start = planner.transform(origin, mirror)
         far = planner.transform(
             (origin[0] + along[0] * reach, origin[1] + along[1] * reach), mirror)
-        if not any(grid._intersecting_polygons(start, far, kind="wall")):
+        if not grid.shot_stopped(start, far):
             return reach
         lo, hi = 0.0, reach
         for _step in range(14):
             mid = (lo + hi) / 2
             end = planner.transform(
                 (origin[0] + along[0] * mid, origin[1] + along[1] * mid), mirror)
-            if any(grid._intersecting_polygons(start, end, kind="wall")):
+            if grid.shot_stopped(start, end):
                 hi = mid
             else:
                 lo = mid

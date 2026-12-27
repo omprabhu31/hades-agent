@@ -1,5 +1,5 @@
 # 272: Elysium's spear statues in the room maps
-Status: IN REVIEW
+Status: DONE
 Owner: Claude (lead)
 
 ## Goal
@@ -12,8 +12,8 @@ The route search knows that Zagreus can not walk through a spear statue.
 - The outline as it stands in the map file fits: 4 of about 18,000 recorded places in five of these rooms lie inside one, by at most 11 units, and he is often at its edge. Moved 60 units up or down, or unturned, 247, 449 and 26 lie inside (`272/outline.py`).
 
 ## Change
-- `scripts/room_geometry.py`: the placed units named in `SOLID_UNITS` go into `blocking_polygons`. They do not stop shots there, as before; what the game does is not known.
-- The maps themselves are not in the repo: after the merge, with the game closed, `python -m scripts.validate_walk_planner --all-rooms` (20 s). Built into `runtime/analysis/272/geometry`, exactly the six rooms with statues differ from the maps in use.
+- `scripts/room_geometry.py`: the placed units named in `SOLID_UNITS` go into `blocking_polygons`. They do not stop shots there, as before; what the game does is not known. `RoomGrid.shot_stopped` keeps them out of the estimates for Splitters, Snakestones, Brimstones and ballistas (`_projectile_wall_stop`, `_bolt_stop`); every other wall ends those estimates as before.
+- The maps themselves are not in the repo: after the merge, with the game closed, copy the six rebuilt files. `python -m scripts.validate_walk_planner --all-rooms` (20 s) would also do, but it touches the Asphodel maps, whose table of lava ways (262) is then ignored until `python -m scripts.build_lava_ways` has run again. Built into `runtime/analysis/272/geometry`, exactly the six rooms with statues differ from the maps in use.
 
 ## Acceptance criteria
 - `272/walk.py 20 old|new`: the whole policy walks to and kills one still enemy, starting beside a statue, in a world where the statues are solid.
@@ -26,3 +26,14 @@ The route search knows that Zagreus can not walk through a spear statue.
 | the other five | 100 of 100 | 100 of 100 | 3.6 | 3.6 |
 
 The longest walks left (31 and 32 s, C_Combat07) are real detours round the room, the same with both maps.
+
+## Reviews
+Antigravity and Grok, both on `f012f2cf`: merge after fixes.
+- Both, medium: the shot estimates asked every wall polygon, so a statue would have cut them short (33 of 224 estimates in Antigravity's replay of live114 to live117). Fixed with `shot_stopped` and a test.
+- Antigravity, medium: rebuilding all maps would have switched 262's table off without a word. The six files are copied instead.
+- Grok, low: the unit test had no flipped or scaled statue. Added.
+- `ShotView`'s gate also asks for walls, and now drops a row at a statue. Left as it is: that only shows the policy less, and loosening a gate is the user's decision. Neither replay had a row that changed.
+- Open: a hero just inside an outline (2 of 10,880 decisions, by at most 11 units) has no heading the map allows; in one recorded case (live115, C_Combat05) he would no longer step out of a spear's trigger. In another, 36 HP of spear hits would have been avoided. `_spear_exit` could squeeze out as `_leave_wedge` does.
+- Open: whether statues stop shots; ballistas (`ArcherTrap`, 11 of them) as solid bodies; C_Combat07 has never been visited in a kept log.
+
+The fixes were tested, not reviewed again. Suite: 1,048, 2,073 and 1,991 passed, 10 skipped, 1 xfailed; pyflakes clean.

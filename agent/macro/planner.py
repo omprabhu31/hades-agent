@@ -1029,6 +1029,12 @@ class RoomGrid:
                 or not any(item.get("stops_projectiles", True)
                            for item in self._intersecting_polygons(start, target, kind="wall")))
 
+    def shot_stopped(self, start, end):
+        """Whether a wall ends a shot. Elysium's statues do not, as far as is
+        known; shots were judged without them before they were mapped (272)."""
+        return any(item.get("kind") != "PhalanxTrap"
+                   for item in self._intersecting_polygons(start, end, kind="wall"))
+
     def _plan(self, start, target, radius, zones, *, allow_dash, approach, door, tight,
               narrow=False, expansion_budget=None, reverse=False, crossing=None, static_gaps=False, goal_ok=None,
               walk_ok=None, room_box=False, report_unsnapped=False, report_exhausted=False):
