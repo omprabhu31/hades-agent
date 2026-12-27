@@ -1,6 +1,8 @@
-from agent.env.actions import DASH, IDLE, SPECIAL
+import pytest
+
+from agent.env.actions import CAST, DASH, IDLE, SPECIAL
 from agent.policy.fetch_stones import StoneFetch, detour_budget, detour_cost
-from agent.policy.heuristic import HeuristicPolicy
+from agent.policy.heuristic import HeuristicPolicy, _RangedZone
 
 
 DIO = {"name": "DionysusRangedTrait"}
@@ -60,10 +62,52 @@ def test_stalled_choice_waits_then_tries_another_stone():
                             600, lambda point: 3 if point == stones[1] else 5)
 
     assert choose(0) == 3
-    assert choose(0.3, -60) == 3  # now closer to the other one
+    assert choose(0.2, -60) == 3  # now closer to the other one
+    assert choose(0.4) == 3
     assert choose(0.5) == 5      # missed the progress deadline
     assert choose(0.7) == 5
+    assert choose(0.9) == 5
     assert choose(1.0) == 0     # both resting, so combat gets the decision
+
+
+def _walk(fetch, now, start, stone=(0, -400), budget=5000):
+    return fetch.choose(now, start, {1: stone}, (350, 0), False, budget, lambda point: 3)
+
+
+def test_a_dodge_costs_no_patience():
+    fetch = StoneFetch()
+    assert _walk(fetch, 0, (0, 0)) == 3
+    assert _walk(fetch, 0.7, (150, 0)) == 3  # he dodged, and is farther off now
+    assert _walk(fetch, 0.9, (150, 0)) == 3
+    assert _walk(fetch, 1.0, (150, 0)) == 3
+    assert _walk(fetch, 1.2, (150, 0)) == 0  # but standing still 0.45 s of his own does
+
+
+def test_no_walk_lasts_for_ever_and_none_begins_far_off():
+    fetch = StoneFetch()
+    assert [_walk(fetch, k / 10, (0, 4 * -k), (0, -700)) for k in range(5)] == [3] * 5  # 4 a step is no progress
+    assert _walk(fetch, 0.5, (0, -20), (0, -700)) == 0
+    fetch = StoneFetch()
+    assert all(_walk(fetch, k / 10, (0, -30 * k), (0, -700)) == 3 for k in range(16))
+    assert _walk(fetch, 1.7, (0, -480), (0, -700)) == 0
+    assert _walk(StoneFetch(), 0, (0, 0), (0, -735)) == 3
+    assert _walk(StoneFetch(), 0, (0, 0), (0, -736)) == 0
+
+
+def test_the_cheapest_stone_first():
+    stones = {1: (-300, 0), 2: (300, 0)}
+    fetch = StoneFetch()
+    fetch.choose(0, (0, 0), stones, (600, 0), False, 600, lambda point: 5 if point[0] < 0 else 1)
+    assert fetch.active[0] == 2
+
+
+def test_a_stone_out_of_the_picture_counts_only_as_long_as_it_can_lie_there():
+    fetch = StoneFetch()
+    fetch.observe(("A_Boss01", 12), 0, 1, [{"id": 1, "name": "AmmoPack", "x": 0, "y": 0}], lambda point: True)
+    fetch.observe(("A_Boss01", 12), 24, 0, (), lambda point: False)
+    assert fetch.all_on_floor
+    fetch.observe(("A_Boss01", 12), 26, 0, (), lambda point: False)
+    assert not fetch.all_on_floor
 
 
 def observation(stone=(0, -230), *, name="A_Test", enemy=None, combat=True, **hero):
@@ -232,3 +276,83 @@ def test_not_through_a_long_lunge(monkeypatch):
 
     assert _fetches(monkeypatch, scene("Harmless"))
     assert not _fetches(monkeypatch, scene(pose))
+
+
+def _set(**state):
+    return lambda policy: [setattr(policy, name, value) for name, value in state.items()]
+
+
+@pytest.mark.parametrize("state", [
+    {"_failed_moves": {2, 3, 4}}, {"_sword_chain": 1}, {"_beam_left": 3},
+    {"_wave_commitment": (3, 1)}, {"_crossing": True}, {"_strafed": True}, {"reflex_movement": True},
+    {"_stall_origin": (0, 0)}, {"_petrify_press": True}, {"_ranged_terrain_unknown": True},
+    {"_previous_button": DASH}, {"_previous_button": CAST},
+    {"_lava_ranged": (_RangedZone((0, -90), 60),)}, {"_wave_lanes": [_RangedZone((0, -90), 60)]},
+], ids=str)
+def test_what_he_is_doing_already_comes_first(monkeypatch, state):
+    obs = observation()
+    assert _fetches(monkeypatch, obs)
+    assert not _fetches(monkeypatch, obs, _set(**state))
+
+
+def test_not_when_a_guard_changed_the_decision(monkeypatch):
+    monkeypatch.setattr(HeuristicPolicy, "_leave_ledge", lambda self, obs, position, movement, button: (7, button))
+    assert not _fetches(monkeypatch, observation())
+
+
+@pytest.mark.parametrize("change", [{"lastSeen": True}, {"x": 1600}], ids=str)
+def test_only_with_the_enemy_in_the_picture(monkeypatch, change):
+    enemy = {"id": 42, "name": "Thug", "x": 700, "y": 0, "hpFrac": 1, "los": True, "angle": 180}
+    assert _fetches(monkeypatch, observation(enemy=enemy))
+    assert not _fetches(monkeypatch, observation(enemy={**enemy, **change}))
+
+
+def test_not_while_poisoned(monkeypatch):
+    assert not _fetches(monkeypatch, observation(poisoned=True))
+
+
+def test_not_through_an_enemy_or_a_hot_trap(monkeypatch):
+    enemy = {"id": 42, "name": "Thug", "x": 0, "y": -140, "hpFrac": 1, "los": True, "angle": 0}
+    assert not _fetches(monkeypatch, observation((0, -330), enemy=enemy))
+    obs = observation()
+    monkeypatch.setattr("agent.policy.heuristic.planner.combat_zones", lambda obs: ([(0, -110, 60)], []))
+    assert not _fetches(monkeypatch, obs)
+
+
+def test_not_across_lava_nor_in_asphodel_without_its_map(monkeypatch):
+    class Lava:
+        def __getattr__(self, name):
+            return ()
+
+        @staticmethod
+        def intervals(start, end):
+            return [(0.2, 0.4)] if end[1] < -50 else []
+
+    original = HeuristicPolicy._fetch_stone
+
+    def with_lava(self, *args):
+        self._lava_view = Lava()
+        try:
+            return original(self, *args)
+        finally:
+            self._lava_view = None
+
+    with monkeypatch.context() as patch:
+        patch.setattr(HeuristicPolicy, "_fetch_stone", with_lava)
+        assert not _fetches(patch, observation())
+    assert not _fetches(monkeypatch, observation(name="B_NoMap"))
+
+
+def test_without_a_use_for_the_stone_he_keeps_swinging(monkeypatch):
+    def scene(x):
+        return observation(traits=[], castAmmo=1, enemy={"id": 42, "name": "Thug", "x": x, "y": 0, "hpFrac": 1,
+                                                         "los": True, "angle": 180})
+    assert not _fetches(monkeypatch, scene(150))
+
+
+def test_a_walk_under_way_ends_when_the_stone_is_worth_nothing_any_more(monkeypatch):
+    enemy = {"id": 42, "name": "Thug", "x": 150, "y": 0, "hpFrac": 1, "los": True, "angle": 180}
+    monkeypatch.setattr(HeuristicPolicy, "_choose", _planned(SPECIAL, enemy))
+    policy = HeuristicPolicy()
+    assert tuple(policy.act(observation(enemy=enemy)))[:2] == (3, IDLE)
+    assert tuple(policy.act(observation(enemy=enemy, traits=[], castAmmo=2)))[1] == SPECIAL

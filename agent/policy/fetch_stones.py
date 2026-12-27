@@ -17,6 +17,7 @@ _PROGRESS = 24.0
 _PATIENCE = 0.45
 _MAX_TRY = 1.6
 _REST = 2.0
+_PAUSE = 0.25  # no decision takes so long: he had something else to do in between
 _FLOOR_LIFETIME = 25.0
 _FIRST_LODGED_WORTH = 1.3
 
@@ -53,6 +54,7 @@ class StoneFetch:
         self.floor = {}
         self.visible = {}
         self.most_held = 0
+        self.asked = -math.inf
 
     def observe(self, visit, now, ammo, pickups, drawn):
         if self.visit != visit:
@@ -74,8 +76,12 @@ class StoneFetch:
 
     def choose(self, now, start, stones, target, in_reach, budget, step):
         self.rest = {ident: until for ident, until in self.rest.items() if now < until}
+        away, self.asked = now - self.asked, now
         if self.active is not None:
             ident, best, improved, began = self.active
+            if away > _PAUSE and ident in stones:
+                # A dodge in between is no failed walk: go on from where it left him.
+                best, improved, began = math.dist(start, stones[ident]), improved + away, began + away
             point = stones.get(ident)
             if point is None:
                 self.active = None

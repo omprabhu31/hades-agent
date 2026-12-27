@@ -1,5 +1,5 @@
 # 285: he picks up his own stones in a fight
-Status: IN PROGRESS (review)
+Status: DONE (merged; live check open)
 Owner: Codex (implementation); Claude (lead) reviews with a second agent
 
 ## Goal
@@ -166,3 +166,23 @@ Hades' safety gate, missed with 24 seeds, was the spread. New seeds 400 up, take
 | Room | none | 24 | 0.1259 to 0.1284 | 0.97 to 1.07 | 92.8 to 89.8 |
 
 With the weak casts there is no change beyond the spread (30 more seeds without a boon: 35.1 to 38.1 and 88.4 to 89.2 a second). Suite: 1,547; 1,708; 978; 1,044 passed (10 skipped, 1 xfailed), pyflakes clean.
+
+## The reviews (Grok and Claude) and what came of them
+Grok (`a81cac4a`, "do not merge"): fetches while Hades was faded (12 decisions of live119), while Theseus aimed (14), in Hades' cast hold (14), in the Hydra's slam (10) and Megaera's beam charge (2), and beside Hades' skulls (37); Ares' cast was not priced.
+Now he fetches nothing while Hades is faded, while Theseus aims, or while a boss other than Hades and the Hydra has a wind-up drawn; the Hydra's slam and the long lunges are kept clear with their real reach; Ares counts like Zeus.
+Hades' skulls and his cast hold are in the closed-loop model: keeping 200 or 300 off drawn skulls changed nothing there (taken/dealt 0.0358 without, 0.0347, 0.0352; 32 seeds), so there is no such rule.
+
+Claude (`a81cac4a`, "merge after fixes"):
+- **A dodge used up the stone's patience**, and the stone was then left alone for 2 s (99 of 131 rests in its model runs). The clock now stands still while he does something else.
+- **The tests guarded few of the conditions.** Now 45 tests; 28 of 29 conditions taken out one at a time are noticed. The one that is not is the stall gate, which another gate covers in the test's scene.
+- **The gains above are upper bounds.** The model's stones land nearer (60 to 180 from the impact, live 100 to 923 from the nearest enemy) and sooner (4.9 s, live 6.3 s), and its casts weigh more against his swings (0.61 of the damage, live119 0.35).
+  In a setting like the live numbers (`runtime/analysis/285-review-claude/vary.py hades dio START 24 air=5.9 land=100,600 swing=250`), the final code on 48 seeds nobody had used (1100 up):
+
+| Seeds | damage a second | change (95%) | taken/dealt (95%) |
+|---|---|---|---|
+| 1100 to 1123 | 104.8 to 125.4 | +20% (10, 30) | -16% (-29, -3) |
+| 1124 to 1147 | 103.6 to 118.9 | +15% (4, 27) | -17% (-36, +1) |
+
+- Known and left: the price in reach leaves out the way back (no measurable difference); the bonus for each Pom may be too high at bosses; in ordinary rooms with a weak cast it can cost a little (-5.5% in the harshest setting).
+
+Suite: 1,547; 1,740; 978; 1,044 passed (10 skipped, 1 xfailed), pyflakes clean.
