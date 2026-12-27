@@ -73,6 +73,13 @@ def test_a_loss_before_a_death_defiance_or_a_hidden_bar_is_forgotten(between):
     assert not wrath.live(0.2)
 
 
+def test_the_last_marks_of_a_spell_start_no_other():
+    wrath = begun(stand=0.1)
+    for t, hp in ((SPELL + 0.1, 90), (SPELL + 0.3, 80), (SPELL + FUSE + 0.2, 70), (SPELL + FUSE + 0.4, 60)):
+        wrath.observe(VISIT, t, (0, 0), hp, None)
+    assert not wrath.live(SPELL + FUSE + 0.4)
+
+
 def test_begun_out_of_sight_two_equal_ticks_tell():
     assert ticks(10, 10) and ticks(10, 0, 10)
     assert not ticks(10) and not ticks(10, 20) and not ticks(10, 10, every=0.5)
@@ -114,6 +121,29 @@ def test_he_leaves_the_marks_instead_of_swinging_on():
     away, _ = fight(True)
     assert any(button == ATTACK for _, button in still)
     assert sum(move > 0 for move, _ in away[6:]) > sum(move > 0 for move, _ in still[6:])
+
+
+@pytest.mark.parametrize("hud", (True, False))
+def test_a_hidden_bar_tells_nothing(hud):
+    policy = HeuristicPolicy()
+    for k, hp in enumerate((100, 90, 80)):
+        obs = {**stadium(0.1 * k, hp=hp), "hud": hud}
+        obs["enemies"][0].update(x=3000.0)
+        policy.act(obs)
+    assert policy._wrath.live(policy._game_now) is hud
+
+
+def test_a_way_into_another_attack_weighs_as_much_as_the_strikes():
+    class Marks:
+        def strikes(self, now, way, until, shielded=None):
+            return 2 if abs(way(0.4)[0]) < 60 else 0  # he has to go east or west
+
+    for closed, ways in (({1, 2, 8}, {4, 5, 6}), ({4, 5, 6}, {1, 2, 8})):
+        policy = HeuristicPolicy()
+        policy.act(stadium(0.0))
+        move, button = policy._out_of_marks(stadium(0.0), (0.0, 0.0), 0, IDLE, Marks(), 9, 3,
+                                            lambda move: move not in closed)
+        assert move in ways and button == IDLE
 
 
 def test_the_walk_out_of_another_attack_goes_on_unless_it_costs_more():

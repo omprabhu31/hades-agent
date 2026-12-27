@@ -54,9 +54,11 @@ class Wrath:
             if now > self.until:
                 self.since = now
             self.until = now + SPELL
+        elif now <= self.until + FUSE + _TICK:
+            self._loss = -float("inf"), 0  # the last marks of a spell already known
         elif lost > 0:
             when, before = self._loss
-            if theseus is None and now > self.until and now - when <= _TICK and abs(lost - before) < 1:
+            if theseus is None and now - when <= _TICK and abs(lost - before) < 1:
                 self.since, self.until = when - FUSE, now + SPELL - FUSE
             self._loss = now, lost
 

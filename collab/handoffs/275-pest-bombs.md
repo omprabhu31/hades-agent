@@ -1,5 +1,5 @@
 # 275: out from under the armoured Pest's bombs
-Status: IN REVIEW (with 274, on one branch)
+Status: DONE (with 274, on one branch)
 Owner: Claude (lead)
 
 ## Goal
@@ -24,9 +24,12 @@ Model (`runtime/analysis/275/sim.py`): the whole policy, closed loop, on two rea
 
 | Room | Pests | HP a fight before | after | bombs that hit before | after | seconds before | after |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| D_Mini10 | one | 67.5 | 15.0 | 27 of 36 | 6 of 44 | 6.4 | 8.3 |
-| D_Mini10 | two | 242.5 | 75.0 | 97 of 114 | 30 of 178 | 13.3 | 20.1 |
-| D_Combat03 | one | 82.5 | 10.0 | 33 of 39 | 4 of 49 | 7.5 | 9.0 |
-| D_Combat03 | two | 247.5 | 52.5 | 99 of 136 | 21 of 168 | 16.1 | 19.6 |
+| D_Mini10 | one | 67.5 | 10.0 | 27 of 36 | 4 of 45 | 6.4 | 8.6 |
+| D_Mini10 | two | 242.5 | 80.0 | 97 of 114 | 32 of 178 | 13.3 | 20.4 |
+| D_Combat03 | one | 82.5 | 5.0 | 33 of 39 | 2 of 48 | 7.5 | 9.1 |
+| D_Combat03 | two | 247.5 | 57.5 | 99 of 136 | 23 of 174 | 16.1 | 19.5 |
 
 Not modelled: other enemies in the room.
+
+## Reviews
+With 274, see there (Grok and Claude: merge after fixes). On the bombs alone: the place is right (the game's own marker lay within 38 units of where he stood at all 18 recorded throws, by both reviewers' counts), but the time rests on four hits, all from more than 490 units. Two bombs that should have hit by it did not (live117 from 1,066 units, live116 from 329). Next: compare the times in the next sessions, above all from close by.

@@ -307,7 +307,7 @@ _LEAP_BLAST = 390.0, 250.0  # half axes of the blast (350 and 210) with his body
 _SPEAR_DASH = (0.07, 0.24)
 _SPEAR_DASHED = 0.26  # from the decision to the landing
 # Theseus' Wrath (handoff 274): seconds of a way played forward, the first leg, and a swing's hold
-_WRATH_AHEAD, _WRATH_LEG, _WRATH_HOLD = 1.3, 0.4, 0.35
+_WRATH_AHEAD, _WRATH_LEG, _WRATH_HOLD = 1.3, 0.4, 0.42
 _WRATH_DASH = 2  # strikes that a dash must save
 _WRATH_OVER = 3  # strikes on the walk out of another attack before he gives that up: 10 HP each, a charge does 18 to 24
 # The small mines of Wretched Pests (handoff 273): seconds from the lighting
@@ -4045,13 +4045,13 @@ class HeuristicPolicy:
         if position is not None and not self._call_protected and self._in_styx() and self._fans.fans:
             movement, button = self._out_of_fans(raw_obs, position, movement, button)
         if position is not None and room == _STADIUM:
-            self._wrath.observe(_room_visit(raw_obs), self._game_now, position, hero.get("hp"), next(
+            self._wrath.observe(_room_visit(raw_obs), self._game_now, position, hud.get("hp"), next(
                 (enemy for enemy in raw_obs.get("enemies") or () if enemy.get("name") == "Theseus"
                  and not enemy.get("lastSeen") and not self._cue_view.lost_sight(enemy.get("id"))), None))
             if not self._call_protected and self._wrath.live(self._game_now):
                 meant = movement, button
                 movement, button = self._out_of_marks(
-                    raw_obs, position, movement, button, self._wrath, _WRATH_DASH, _WRATH_OVER)
+                    raw_obs, position, movement, button, self._wrath, _WRATH_DASH, _WRATH_OVER, check_walk)
                 dodging |= (movement, button) != meant  # no Call now
         if position is not None and self._in_styx():
             bombs = self._pest_bombs
@@ -4063,7 +4063,7 @@ class HeuristicPolicy:
                            and not enemy.get("lastSeen")])
             if not self._call_protected and bombs.live(self._game_now):
                 meant = movement, button
-                movement, button = self._out_of_marks(raw_obs, position, movement, button, bombs, 1, 2)
+                movement, button = self._out_of_marks(raw_obs, position, movement, button, bombs, 1, 2, check_walk)
                 dodging |= (movement, button) != meant
         if self.nova_weave:
             if button in (ATTACK, CAST, DASH) and button != self._previous_button and self._weave_lock_left:
@@ -10930,13 +10930,14 @@ class HeuristicPolicy:
         self._combat_approach.interrupt()
         return best, DASH if dash else IDLE
 
-    def _out_of_marks(self, obs, position, movement, button, marks, worth, over):
+    def _out_of_marks(self, obs, position, movement, button, marks, worth, over, check_walk=None):
         """Out from under strikes whose place and time he knows: Theseus' Wrath
         (handoff 274) and the armoured Pest's bombs (275).
 
         `marks.strikes` counts those that hit him on a given way; a dash must
         save `worth` of them, and a walk out of another attack goes on unless
-        it costs `over`.
+        it costs `over`. As many strikes weighs a way that `check_walk` refuses:
+        it leads into another attack.
 
         What he meant to do stays if it costs no strike more than the best way:
         a swing fits in when he can still leave its marks in time."""
@@ -10990,7 +10991,10 @@ class HeuristicPolicy:
         def turn(move):
             return min((move - wish) % AIM_SECTORS, (wish - move) % AIM_SECTORS) if wish else 0
 
-        steps = {move: cost(leg(position, move, 0.05), _WRATH_LEG) for move in range(1, AIM_SECTORS + 1)
+        def other(move):
+            return over if check_walk is not None and not check_walk(move) else 0
+
+        steps = {move: cost(leg(position, move, 0.05), _WRATH_LEG) + other(move) for move in range(1, AIM_SECTORS + 1)
                  if (move not in self._failed_moves and not self._enters_shot(position, move)
                      and self._touchdown_step_safe(position, move, IDLE)
                      and self._heading_clear(obs, position, move, stride, fuses, (), ()))}
@@ -11007,7 +11011,7 @@ class HeuristicPolicy:
                 def way(at):
                     gone = length * min(1.0, max(0.0, at - 0.05) / 0.21)
                     return position[0] + dx * gone, position[1] + dy * gone
-                costs[move] = cost(way, _SPEAR_DASHED, (0.05, 0.29))
+                costs[move] = cost(way, _SPEAR_DASHED, (0.05, 0.29)) + other(move)
                 return costs[move], turn(move)
 
             dash = self._safe_dash(obs, position, rank)

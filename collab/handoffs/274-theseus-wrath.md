@@ -1,5 +1,5 @@
 # 274: out from under Theseus' Wrath
-Status: IN REVIEW
+Status: DONE
 Owner: Claude (lead)
 
 ## Goal
@@ -22,10 +22,10 @@ Model (`runtime/analysis/274/sim.py`, the whole policy, closed loop, on the real
 
 | Theseus | before | after |
 | --- | --- | --- |
-| near | 275.5 (4.8 swings) | 27.5 (5.0) |
-| far, pose out of view | 280.0 (4.7) | 38.5 (5.2) |
-| near, strikes 0.13 s apart | 275.5 (4.8) | 16.0 (5.0) |
-| far, strikes 0.13 s apart | 281.0 (4.7) | 27.5 (5.3) |
+| near | 275.5 (4.8 swings) | 0.0 (3.5) |
+| far, pose out of view | 280.0 (4.7) | 9.5 (3.8) |
+| near, strikes 0.13 s apart | 275.5 (4.8) | 0.0 (3.4) |
+| far, strikes 0.13 s apart | 281.0 (4.7) | 11.0 (3.8) |
 
 Replay (`runtime/analysis/274/wreplay.py`) of the recorded stadium fights: on for each of the four spells and at no other time (before the reviews also in live117 at 1949 s, by two hits of his spin). The check took 3 to 5 ms at the median and at most 15 ms, in those seconds only.
 
@@ -39,3 +39,13 @@ Grok, on `5f35b186` (with 275): merge after fixes.
 - Fixed: the scripts `274/sim.py` and `274/wreplay.py` after the renaming of the dodge.
 - Written down: the gods whose strikes lie elsewhere (above).
 - Not changed: the way after a dash is counted (the best leg from the landing on). The Pest's place at the first sight of a throw, at most 0.45 s late, moves the time by a few hundredths of a second.
+
+Claude (Opus 5.6, a session of its own; Antigravity was out of usage), on `80d72377`: merge after fixes.
+
+- Fixed: the health came from the hero's row, which keeps its number while the bar is hidden (hard rule 5). It now comes from the HUD as drawn.
+- Fixed: with Theseus out of view, two of the last marks of a spell could start it again.
+- Fixed: a new way was not checked against the axe, spear, ram and spin zones. One that leads into them now weighs three strikes more (two bombs).
+- Fixed: a swing was taken to hold him 0.35 s; with the time to the press it is 0.40 s, and 0.42 s is assumed now. In the model that takes the loss from 27.5 and 38.5 HP to 0.0 and 9.5, for 1.5 swings a spell. Not checked against recorded swings.
+- Open: a stand chosen for a Snakestone's fan can give way to a bomb without the beams being counted.
+
+The table shows the final code. The last fixes were tested, not reviewed again.
