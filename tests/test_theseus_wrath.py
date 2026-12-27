@@ -57,6 +57,22 @@ def ticks(*losses, every=0.15):
     return wrath.live(len(losses) * every)
 
 
+def test_in_view_only_the_pose_counts():
+    """Two hits of his spin take the same as well (live117)."""
+    wrath = Wrath()
+    for k, hp in enumerate((100, 83, 66)):
+        wrath.observe(VISIT, 0.2 * k, (0, 0), hp, {"id": 1})
+    assert not wrath.live(0.4)
+
+
+@pytest.mark.parametrize("between", (50, None))
+def test_a_loss_before_a_death_defiance_or_a_hidden_bar_is_forgotten(between):
+    wrath = Wrath()
+    for k, hp in enumerate((30, 20, between, 40 if between else 20, 30 if between is None else 40)):
+        wrath.observe(VISIT, 0.05 * k, (0, 0), hp, None)
+    assert not wrath.live(0.2)
+
+
 def test_begun_out_of_sight_two_equal_ticks_tell():
     assert ticks(10, 10) and ticks(10, 0, 10)
     assert not ticks(10) and not ticks(10, 20) and not ticks(10, 10, every=0.5)
@@ -100,10 +116,26 @@ def test_he_leaves_the_marks_instead_of_swinging_on():
     assert sum(move > 0 for move, _ in away[6:]) > sum(move > 0 for move, _ in still[6:])
 
 
+def test_the_walk_out_of_another_attack_goes_on_unless_it_costs_more():
+    class Marks:
+        def __init__(self, cost):
+            self.cost = cost
+
+        def strikes(self, now, way, until, shielded=None):
+            return self.cost if way(0.4)[0] > 0 else 0  # all of them east of him
+
+    for cost, kept in ((2, True), (3, False)):
+        policy = HeuristicPolicy()
+        policy.act(stadium(0.0))
+        policy.reflex_movement, policy._following_approach = True, False
+        result = policy._out_of_marks(stadium(0.0), (0.0, 0.0), 1, IDLE, Marks(cost), 9, 3)
+        assert (result == (1, IDLE)) is kept
+
+
 @pytest.mark.parametrize("move", range(1, 9))
 def test_a_way_that_costs_nothing_is_kept(move):
     policy = HeuristicPolicy()
     policy.act(stadium(0.0))
-    assert policy._out_of_marks(stadium(0.0), (0.0, 0.0), move, IDLE, policy._wrath, 2) == (move, IDLE)
-    assert policy._out_of_marks(stadium(0.0), (0.0, 0.0), move, DASH, policy._wrath, 2) == (move, DASH)
+    assert policy._out_of_marks(stadium(0.0), (0.0, 0.0), move, IDLE, policy._wrath, 2, 3) == (move, IDLE)
+    assert policy._out_of_marks(stadium(0.0), (0.0, 0.0), move, DASH, policy._wrath, 2, 3) == (move, DASH)
     assert EVERY < FUSE

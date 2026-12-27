@@ -309,6 +309,7 @@ _SPEAR_DASHED = 0.26  # from the decision to the landing
 # Theseus' Wrath (handoff 274): seconds of a way played forward, the first leg, and a swing's hold
 _WRATH_AHEAD, _WRATH_LEG, _WRATH_HOLD = 1.3, 0.4, 0.35
 _WRATH_DASH = 2  # strikes that a dash must save
+_WRATH_OVER = 3  # strikes on the walk out of another attack before he gives that up: 10 HP each, a charge does 18 to 24
 # The small mines of Wretched Pests (handoff 273): seconds from the lighting
 _MINE_DODGE = 0.65  # to the dash, safe from 0.05 to 0.29 s after its decision
 _MINE_KEPT = 2.0  # until the mine is surely gone
@@ -4048,8 +4049,10 @@ class HeuristicPolicy:
                 (enemy for enemy in raw_obs.get("enemies") or () if enemy.get("name") == "Theseus"
                  and not enemy.get("lastSeen") and not self._cue_view.lost_sight(enemy.get("id"))), None))
             if not self._call_protected and self._wrath.live(self._game_now):
+                meant = movement, button
                 movement, button = self._out_of_marks(
-                    raw_obs, position, movement, button, self._wrath, _WRATH_DASH)
+                    raw_obs, position, movement, button, self._wrath, _WRATH_DASH, _WRATH_OVER)
+                dodging |= (movement, button) != meant  # no Call now
         if position is not None and self._in_styx():
             bombs = self._pest_bombs
             bombs.observe(_room_visit(raw_obs), self._game_now,
@@ -4059,7 +4062,9 @@ class HeuristicPolicy:
                            if enemy.get("name") in THROWERS and unit_position(enemy) is not None
                            and not enemy.get("lastSeen")])
             if not self._call_protected and bombs.live(self._game_now):
-                movement, button = self._out_of_marks(raw_obs, position, movement, button, bombs, 1)
+                meant = movement, button
+                movement, button = self._out_of_marks(raw_obs, position, movement, button, bombs, 1, 2)
+                dodging |= (movement, button) != meant
         if self.nova_weave:
             if button in (ATTACK, CAST, DASH) and button != self._previous_button and self._weave_lock_left:
                 button = IDLE  # the special still locks him: this press would be lost
@@ -10925,12 +10930,13 @@ class HeuristicPolicy:
         self._combat_approach.interrupt()
         return best, DASH if dash else IDLE
 
-    def _out_of_marks(self, obs, position, movement, button, marks, worth):
+    def _out_of_marks(self, obs, position, movement, button, marks, worth, over):
         """Out from under strikes whose place and time he knows: Theseus' Wrath
         (handoff 274) and the armoured Pest's bombs (275).
 
         `marks.strikes` counts those that hit him on a given way; a dash must
-        save `worth` of them.
+        save `worth` of them, and a walk out of another attack goes on unless
+        it costs `over`.
 
         What he meant to do stays if it costs no strike more than the best way:
         a swing fits in when he can still leave its marks in time."""
@@ -10974,7 +10980,7 @@ class HeuristicPolicy:
         roots = button in (ATTACK, SPECIAL, CAST)
         meant = (cost(leg(position, 0, 0.0), _WRATH_HOLD) if roots or not movement
                  else cost(leg(position, movement, 0.05), _WRATH_LEG))
-        if not meant or self.reflex_movement and movement and not self._plain_approach(movement) and meant < _WRATH_DASH:
+        if not meant or self.reflex_movement and movement and not self._plain_approach(movement) and meant < over:
             return movement, button
         hazards = nearest_units(obs.get("hero") or {}, [*(obs.get("traps") or ()), *(obs.get("breakables") or ())])
         fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]

@@ -9,9 +9,10 @@ So a hero who keeps running is never there when a mark bursts, and one who
 stands to swing takes 10 health seven times a second. `strikes` plays a way
 forward against the marks already down and those his own way will add.
 
-It starts with the pose, if that was in view. If not, with the second of two
-equal losses of health within a third of a second: nothing else in the stadium
-ticks like that. The marks lie under the hero, so they need no Theseus in view.
+It starts with the pose, if that was in view. If Theseus is out of view, it
+starts with the second of two equal losses of health within a third of a
+second. In view that would not do: two hits of his spin look the same. The
+marks lie under the hero, so they need no Theseus in view.
 """
 
 from collections import deque
@@ -45,7 +46,9 @@ class Wrath:
             self._trail.append((now, hero))
         while now - self._trail[0][0] > FUSE + 0.5:
             self._trail.popleft()
-        lost = (self._hp or 0) - hp if self._hp is not None and hp is not None else 0
+        lost = self._hp - hp if self._hp is not None and hp is not None else 0
+        if hp is None or lost < 0:
+            self._loss = -float("inf"), 0  # healed, a Death Defiance, or no bar to read
         self._hp = hp
         if ((theseus or {}).get("windup") or {}).get("name") == POSE:
             if now > self.until:
@@ -53,8 +56,8 @@ class Wrath:
             self.until = now + SPELL
         elif lost > 0:
             when, before = self._loss
-            if now > self.until and now - when <= _TICK and abs(lost - before) < 1:
-                self.since, self.until = when - FUSE, now + SPELL - FUSE  # begun out of his sight
+            if theseus is None and now > self.until and now - when <= _TICK and abs(lost - before) < 1:
+                self.since, self.until = when - FUSE, now + SPELL - FUSE
             self._loss = now, lost
 
     def live(self, now) -> bool:
