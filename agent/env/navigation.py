@@ -108,6 +108,9 @@ MAGMA_RADIUS = 150.0
 MAGMA_Y_SCALE = 0.6
 
 
+WADE = 100.0  # lava costs 1, 1, 2, 2, 3 HP and so on every 0.2 s, and he walks 270 units/s in it
+
+
 class LavaView:
     """Visible lava footprints in world coordinates for one observation."""
 
@@ -234,6 +237,25 @@ class LavaView:
                 and self.grid.lava_dash_clear(*(planner.transform(point, self.mirror)
                                                 for point in (start, near, far))))
 
+    def wade_clear(self, start, move, distance, zones=()):
+        """Whether every landing of this dash is dry or at most `WADE` short of dry ground
+        straight on (handoff 277)."""
+        near, far = self.landing_span(start, move, distance)
+        for part in range(7):
+            landing = tuple(a + (b - a) * part / 6 for a, b in zip(near, far))
+            wet = sorted(self.intervals(landing, self.end(landing, move, WADE)))
+            reached = 0.0
+            for enter, leave in wet:
+                if enter > reached + 1e-6:
+                    break
+                reached = max(reached, leave)
+            if reached >= 1 - 1e-6:
+                return False
+        end = self.end(start, move, distance * planner.LAVA_DASH_FRACTIONS[-1])
+        return (self.terrain_clear(start, end)
+                and not self.intervals(near, far, live_only=True, live_margin=planner.HERO_RADIUS)
+                and planner.RoomGrid.zones_clear(start, end, zones, escape=True, tight=True))
+
     def hop_obstacle(self, start, move, distance, *, zones=()):
         """Units of wall under a safe dash over a small obstacle, else None.
 
@@ -328,8 +350,12 @@ class LavaView:
             intervals = self.intervals(start, end)
             if not intervals or intervals[0][0] != 0 or intervals[0][1] == 1:
                 continue
-            distance = intervals[0][1] * search
-            if len(intervals) > 1 and intervals[1][0] * search <= max(distance + 5, reach):
+            # Two pools with a chink between them that he can't stand in are one to him (handoff 277).
+            distance, later = intervals[0][1] * search, 1
+            while later < len(intervals) and intervals[later][0] * search - distance <= planner.HERO_RADIUS:
+                distance = max(distance, intervals[later][1] * search)
+                later += 1
+            if distance >= search or later < len(intervals) and intervals[later][0] * search <= max(distance + 5, reach):
                 continue
             exit_point = self.end(start, move, distance + 5)
             pulse = self.end(start, move, reach)
@@ -1680,7 +1706,8 @@ class Navigator:
 
     def adjust(self, action, obs: dict, *, frame: int | None = None, paused: bool = False,
                approach_pulse: bool = False, bank_guard: float | None = None,
-               guarded_spawn_wait: bool = False, spawn_wait_ranged_clear=None, known_enemies=None) -> np.ndarray:
+               guarded_spawn_wait: bool = False, spawn_wait_ranged_clear=None, known_enemies=None,
+               wading: int = 0) -> np.ndarray:
         """Return the action to apply: `action` with its movement possibly re-routed.
 
         `frame` is the bridge frame of `obs`; `paused` is set while the policy
@@ -1890,6 +1917,8 @@ class Navigator:
                 mapped = lava.grid is not None and bool(lava.grid.lava_ids)
                 dry_start = not lava.intervals(position, position)
                 if ((mapped or dry_start)
+                        and not (applied == wading and lava.wade_clear(
+                            position, applied, planner.LAVA_DASH_DISTANCE, lava_escape_zones(obs)))
                         and not (lava.dash_clear(position, applied, planner.LAVA_DASH_DISTANCE)
                                  and planner.RoomGrid.zones_clear(position, end, lava_escape_zones(obs),
                                                                  escape=True, tight=True))):

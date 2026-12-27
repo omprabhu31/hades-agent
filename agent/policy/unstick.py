@@ -110,6 +110,10 @@ class UnstickPolicy:
         return getattr(self.base, "escape_reason", None)
 
     @property
+    def wading(self) -> int:
+        return getattr(self.base, "wading", 0)
+
+    @property
     def guarded_spawn_wait(self) -> bool:
         return bool(getattr(self.base, "guarded_spawn_wait", False))
 

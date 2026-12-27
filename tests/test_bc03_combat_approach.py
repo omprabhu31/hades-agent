@@ -11,7 +11,7 @@ from agent.env import navigation
 from agent.env.actions import ATTACK, CAST, DASH, aim_sector
 from agent.macro import planner
 from agent.env.combat import bank_pulse_reach
-from agent.policy import HeuristicPolicy, UnstickPolicy
+from agent.policy import HeuristicPolicy, UnstickPolicy, heuristic
 from test_asphodel_crossings import island_grid
 from test_bc05_combat_approach import island_observation, spread_shot
 
@@ -91,6 +91,7 @@ def test_live068_approach_crosses_from_the_stuck_pose(live068_bank, stride):
     policy.configure_bank_pulses(guard)
     navigator = navigation.Navigator({}, {})
     hero = obs["hero"]
+    hero["hp"] = 100  # a wet landing (277) needs to know that he can afford it
     crossing = None
     swings = {}
     for step in range(1, 221):
@@ -98,17 +99,21 @@ def test_live068_approach_crosses_from_the_stuck_pose(live068_bank, stride):
         action = policy.act(obs)
         bank_guard = guard if policy.short_bank_pulse else None
         sent = navigator.adjust(action, obs, frame=4 * step, paused=policy.reflex_movement,
-                                approach_pulse=policy.approach_pulse, bank_guard=bank_guard)
+                                approach_pulse=policy.approach_pulse, bank_guard=bank_guard,
+                                wading=policy.wading)
         movement, button, aim = map(int, sent)
         policy.note_applied_movement(movement)
         if action[1] != button:
             policy.note_applied_button(button)
         if movement and button == DASH:
-            assert view.dash_clear(start, movement, planner.LAVA_DASH_DISTANCE)
+            wet = not view.dash_clear(start, movement, planner.LAVA_DASH_DISTANCE)
+            # A dash that may end short of the bank is only ever the policy's own choice (handoff 277).
+            assert not wet or movement == policy.wading and view.wade_clear(
+                start, movement, planner.LAVA_DASH_DISTANCE)
             end = view.end(start, movement, planner.LAVA_DASH_DISTANCE)
             if crossing is None and view.intervals(start, end):
                 assert start[0] > 3360 and step <= 20
-                assert policy.base._combat_approach._legs[0].takeoff is not None
+                assert wet or policy.base._combat_approach._legs[0].takeoff is not None
                 crossing = step
         elif movement:
             reach = bank_guard or navigation.COMBAT_GUARD_STEP
@@ -780,6 +785,7 @@ def test_live068_visit_budget_cutoff_mid_search_records_no_failure(live068_bank,
 
 @pytest.mark.parametrize("check", ["heading", "route retained"])
 def test_live068_hand_over_survives_pulse_stalls_with_hero_pinned(live068_bank, monkeypatch, check):
+    monkeypatch.setattr(heuristic, "_LAVA_APART", math.inf)  # the route alone, no wet landing (277)
     # A smaller slice keeps the handed-over frontier running for long enough
     # that the pinned hero's walk pulses trigger stall inference first.
     monkeypatch.setattr(navigation, "ISLAND_ESCALATION_EXPANSIONS", 300)
@@ -853,7 +859,8 @@ def test_combat_approach_discards_a_substituted_heading(monkeypatch):
 
 
 @pytest.mark.parametrize("withheld", [True, False], ids=["withheld", "sent"])
-def test_live068_retires_stalled_adopted_route(live068_bank, withheld):
+def test_live068_retires_stalled_adopted_route(live068_bank, monkeypatch, withheld):
+    monkeypatch.setattr(heuristic, "_LAVA_APART", math.inf)  # the route alone, no wet landing (277)
     obs, _, view = live068_bank
     enemy = next(enemy for enemy in obs["enemies"] if enemy["id"] == 4)
     obs["enemies"] = [enemy]

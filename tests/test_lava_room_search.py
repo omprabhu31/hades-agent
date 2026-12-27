@@ -11,7 +11,7 @@ from agent.env.actions import CAST, DASH, IDLE
 from agent.env.combat import bank_pulse_reach
 from agent.env.navigation import CombatApproach, LavaView
 from agent.macro import planner
-from agent.policy import HeuristicPolicy, UnstickPolicy
+from agent.policy import HeuristicPolicy, UnstickPolicy, heuristic
 
 DOORS = [{"id": 520276, "x": 3342.7, "y": 6230.6},
          {"id": 520280, "x": 2813.3, "y": 6478}]
@@ -139,7 +139,8 @@ def test_a_hazard_anywhere_restarts_the_wider_search(bank):
 
 
 @pytest.mark.parametrize("start", [PACING, (3482.0, 8072.0), (3787.0, 8174.0), (3555.0, 8060.0)])
-def test_the_hero_leaves_the_bank_and_reaches_an_enemy(bank, start):
+def test_the_hero_leaves_the_bank_and_reaches_an_enemy(bank, monkeypatch, start):
+    monkeypatch.setattr(heuristic, "_LAVA_APART", math.inf)  # the search alone, no wet landing (277)
     obs, grid = bank
     view = LavaView(obs, grid, None)
     full = bank_pulse_reach(1.0)
