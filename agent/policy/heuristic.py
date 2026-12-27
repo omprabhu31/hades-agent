@@ -675,6 +675,13 @@ _LOUT_ALONG = (-120.0, 730.0)
 # and a hero after their spawner takes them on purpose (_SKULL_LUNGE).
 _SWING_ROOTS = 0.25  # a swing on their line needs this long before he can walk off it
 _NUMBSKULL_CUE = "EnemyWretchSwarmerAttackCharge"
+# Whom Hades calls up (EnemySets.lua, EnemiesHadesLarge and Small), and who goes first. A fallen Shade's soul
+# takes up its weapon again, at full health, unless it is caught (EnemyAI.lua, ProcessPickup); the shield crystal
+# makes him and the others invulnerable (ShieldAlliesAoE). Left out: the Dracon and the hand, who hardly hurt.
+_HADES_HELPERS = {"ShadeNakedSuperElite": 0, "ShieldRangedSuperElite": 1, **{f"{name}SuperElite": 2 for name in (
+    "BloodlessPitcher", "ShadeShieldUnit", "ShadeSpearUnit", "ShadeSwordUnit", "ShadeBowUnit", "PunchingBagUnit",
+    "LightRanged", "BloodlessNaked", "Chariot", "Swarmer")}}
+_HELPER_LIMIT, _HELPER_ASIDE = 8.0, 10.0  # seconds without hurting one, and how long Hades comes first then
 _HADES_NUMBSKULL = "SwarmerSuperElite"  # lunges at 3200, not 1800, and bites for 10, not 3 (handoff 286)
 _NUMBSKULLS = {"Swarmer", "SwarmerElite"}
 
@@ -1385,6 +1392,17 @@ class _HydraDart:
 # The main Wavemaker's Roars: a volley's shots, or a frenzy's up to five fans 0.65 s apart.
 _HYDRA_ROARS = _DartKind(1.1, 3.5, 0.0, 0.0, 0.0)
 _HYDRA_ROAR_GAP = 0.9
+
+
+@dataclass
+class _HelperChase:
+    """Hades' helper he goes for, in one visit."""
+    visit: tuple
+    ident: int | None = None
+    left: float = math.inf  # its health and armour, as shares
+    since: float = -math.inf  # when it last lost some, or he turned to it
+    failed: int | None = None  # the last he got nowhere with
+    pause: float = -math.inf  # until then Hades comes first
 
 
 @dataclass
@@ -2923,6 +2941,7 @@ class HeuristicPolicy:
         self._fan_kept = None, 0.0  # (visit, seconds) for which a fan kept him standing since his last swing
         self._fan_bold = -math.inf  # until when a way may cost _FAN_BOLD burns
         self._fan_walls: dict = {}  # (visit, crystal's place, bearing) -> how far a beam gets
+        self._helper: _HelperChase | None = None
         self._brim_hp = None, None  # room visit, health in the HUD at the last decision
         self.escape_reason = None  # (branch, trap id, hold seconds) while that escape is the action
         self._chariot_move = 0
@@ -7658,6 +7677,37 @@ class HeuristicPolicy:
         """Whether Elysium's fighters can be here: there, or called up by Hades (handoff 286)."""
         room = self._frame_room[0] or "" if self._frame_room else ""
         return room.startswith("C_") or room == styx.HADES_ROOM
+
+    def _hades_helper(self, targets):
+        """The one of Hades' helpers to go for before Hades himself, or None (handoff 301).
+
+        They die in about ten swings, and he calls them only twice; left alone
+        two bow Shades shot at him for 35 s in live121. When he gets nowhere with one,
+        Hades has his turn before the next."""
+        visit = self._frame_room
+        if visit[0] != styx.HADES_ROOM or not self._cue_view.pictured:
+            return None
+        now, chase = self._game_now, self._helper
+        if chase is None or chase.visit != visit or now < chase.since:
+            chase = self._helper = _HelperChase(visit)
+        if now < chase.pause:
+            return None
+        rows = {row[3].get("id"): row for row in targets if row[3].get("name") in _HADES_HELPERS}
+        if not rows:
+            chase.ident = None
+            return None
+        rank = {key: _HADES_HELPERS[row[3]["name"]] for key, row in rows.items()}
+        if chase.ident not in rows or min(rank.values()) < rank[chase.ident]:
+            chase.ident = min(rows, key=lambda key: (key == chase.failed, rank[key], rows[key][0]))
+            chase.left, chase.since = math.inf, now
+        row = rows[chase.ident]
+        left = (row[3].get("hpFrac") or 0.0) + (row[3].get("armorFrac") or 0.0)
+        if left < chase.left:
+            chase.left, chase.since = left, now
+        elif now - chase.since > _HELPER_LIMIT:
+            chase.failed, chase.ident, chase.pause = chase.ident, None, now + _HELPER_ASIDE
+            return None
+        return row
 
     def _hades_first(self) -> bool:
         """Whether Hades' next blow needs the dash that a dodge of his helper would spend.
@@ -13256,7 +13306,12 @@ class HeuristicPolicy:
             self._spawner_pursuit = None
         add_range = config.attack_range if doomstone else _ADD_CLEAR_RANGE
         close_adds = [row for row in targets if row not in bosses and row[0] <= add_range]
-        if bosses and (not close_adds or (doomstone and doomstone[0] <= config.attack_range)):
+        helper = self._hades_helper(targets) if bosses and not doomstone and not rail.held(hero) else None
+        if self._helper is not None and self._game_now < self._helper.pause:  # one he cannot get at, however near
+            close_adds = [row for row in close_adds if row[3].get("id") != self._helper.failed]
+        if helper is not None:
+            target = helper
+        elif bosses and (not close_adds or (doomstone and doomstone[0] <= config.attack_range)):
             target = bosses[0]
         elif bosses:
             target = min(close_adds, key=_target_priority)
