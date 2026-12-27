@@ -255,3 +255,70 @@ def test_behind_a_wall_he_does_not_wait_for_good(monkeypatch):
         monkeypatch.setattr(policy._fans, "burns", burns)
         seen.append(int(policy.act(obs)[0]))
     assert not any(seen[:30]) and 5 in seen[40:], str(seen)
+
+
+def test_a_burn_without_a_fan_is_laid_to_the_nearest_crystal_out_of_view():
+    fans = Fans()
+    near, far, shown = crystal(ident=1), crystal(x=1500, ident=2), crystal(x=500, ident=3)
+    watch(fans, 10.0, (600, 0), near, far, shown, lost={1, 2})
+    fans.burnt(10.0, (600, 0), [near, far, shown])
+    assert list(fans.fans) == [1] and fans.fans[1].beams == pytest.approx([0])
+    assert fans.on_him(10.0, (600, 0))
+    assert fans.burns(10.0, still, 1.0, clear) >= 8  # it goes on burning
+    fans = Fans()
+    watch(fans, 10.0, (600, 0), crystal(x=600 + 1400), lost={1})
+    fans.burnt(10.0, (600, 0), [crystal(x=600 + 1400)])
+    assert not fans.fans  # out of its reach
+
+
+@pytest.mark.parametrize("since,known", [(FUSE - 0.1, True), (FUSE + 0.1, False)])
+def test_a_crystal_back_in_view_can_still_have_fired_unseen(since, known):
+    fans, unit = Fans(), crystal()
+    watch(fans, 10.0, (600, 0), unit, lost={1})
+    watch(fans, 10.0 + since, (600, 0), unit)
+    fans.burnt(10.0 + since, (600, 0), [unit])
+    assert bool(fans.fans) == known
+
+
+def test_a_new_room_forgets_which_crystal_was_out_of_view():
+    fans, unit = Fans(), crystal()
+    watch(fans, 10.0, (600, 0), unit, lost={1})
+    watch(fans, 10.1, (600, 0), unit, visit=2)
+    fans.burnt(10.1, (600, 0), [unit])
+    assert not fans.fans
+
+
+def test_on_him_asks_for_a_burning_beam():
+    fans = fired()
+    assert not fans.on_him(10.1, (600, 0))
+    assert fans.on_him(10.0 + WARM, (600, 0))
+    assert not fans.on_him(10.0 + WARM, (600, 150))
+
+
+def burning(policy, losses, **changes):
+    """He has gone from (800, 0) to (1200, 0): the crystal is off the picture."""
+    hp = 200
+    for step, loss in enumerate(losses):
+        obs = scene(step / 10, hero=(1200 if step else 800, 0))
+        del obs["enemies"][0]["firedAgo"]
+        hp -= loss
+        obs["hero"].update(hp=hp, **changes)
+        policy.act(obs)
+    return bool(policy._fans.fans)
+
+
+@pytest.mark.parametrize("losses,felt", [
+    ((0, 0, 9, 9), True),
+    ((0, 0, 9, 0), False),  # a blow
+    ((0, 0, 9, 0, 9), False),
+    ((0, 0, 9, 40), False),  # more than a beam takes
+])
+def test_two_small_losses_running_are_a_beam_he_did_not_see(monkeypatch, losses, felt):
+    assert burning(policy_with_intent(monkeypatch), losses) == felt
+
+
+def test_poison_is_not_taken_for_a_beam(monkeypatch):
+    assert not burning(policy_with_intent(monkeypatch), (0, 0, 9, 9), poisoned=True)
+    policy = policy_with_intent(monkeypatch)
+    monkeypatch.setattr(policy, "_lying_poison", lambda *_: [((1200.0, 0.0), 100.0, 1.0)])
+    assert not burning(policy, (0, 0, 9, 9))

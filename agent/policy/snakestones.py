@@ -48,6 +48,7 @@ class Fans:
         self._visit = None
         self.fans: dict = {}  # crystal id: Fan
         self._trail: deque = deque()  # (game time, the hero's place)
+        self._away: dict = {}  # crystal id: when its cues last could not be read
 
     def observe(self, visit, now, hero, enemies, lost, fell) -> None:
         """`lost(id)`: out of view. `fell(place)`: cannot have left the view from there."""
@@ -55,10 +56,13 @@ class Fans:
             self._visit = visit
             self.fans.clear()
             self._trail.clear()
+            self._away.clear()
         if not self._trail or now > self._trail[-1][0]:
             self._trail.append((now, hero))
         while now - self._trail[0][0] > FUSE + 0.5:
             self._trail.popleft()
+        self._away.update((enemy.get("id"), now) for enemy in enemies or ()
+                          if enemy.get("name") in SIDES and lost(enemy.get("id")))
         shown = {enemy.get("id"): enemy for enemy in enemies or ()
                  if enemy.get("name") in SIDES and enemy.get("x") is not None and not lost(enemy.get("id"))}
         for ident, enemy in shown.items():
@@ -91,14 +95,14 @@ class Fans:
                 return True
         return False
 
-    def burnt(self, now, hero, enemies, unread) -> None:
+    def burnt(self, now, hero, enemies) -> None:
         """He loses health from one decision to the next, as in a beam, off every
-        beam he knows. `unread(id)`: a crystal whose launch he could not have
-        seen. The nearest of these he remembers is the one: its beams have
-        closed on him by now, and have only just begun to burn."""
+        beam he knows. A crystal out of view within the time of a fan can have
+        fired it. The nearest of these is taken: its beams have closed on him by
+        now, and have only just begun to burn."""
         near = [(math.dist(place, hero), enemy["id"], place) for enemy in enemies or ()
                 if enemy.get("name") in SIDES and enemy.get("id") not in self.fans and enemy.get("x") is not None
-                and unread(enemy.get("id")) for place in [(float(enemy["x"]), float(enemy["y"]))]]
+                and now - self._away.get(enemy.get("id"), -math.inf) <= FUSE for place in [(float(enemy["x"]), float(enemy["y"]))]]
         if near and min(near)[0] <= REACH:
             _, ident, place = min(near)
             self.fans[ident] = Fan(now - WARM - TICK, now, place, [_bearing(place, hero)])

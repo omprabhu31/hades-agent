@@ -11326,7 +11326,7 @@ class HeuristicPolicy:
                 and (obs.get("room") or {}).get("combat") is True and not self._fans.on_him(self._game_now, position)
                 and not any(_PuddleZone(place, clear, y_scale=scale).clearance(position, position) < 1
                             for place, clear, scale in self._lying_poison(0.0))):
-            self._fans.burnt(self._game_now, position, obs.get("enemies"), self._cue_view.lost_sight)
+            self._fans.burnt(self._game_now, position, obs.get("enemies"))
 
     def _out_of_fans(self, obs, position, movement, button):
         """Leave a Snakestone's closing fan of beams, or dash through it (handoff 267).
