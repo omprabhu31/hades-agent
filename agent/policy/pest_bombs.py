@@ -11,8 +11,8 @@ He knows of a bomb from the throw, if he saw it, and from its marker, a ring
 on the floor that is drawn where the bomb will come down and goes when it does.
 A ring without a throw he saw is a bomb whose time he does not know well: it
 comes down some time between a throw from the edge of the picture and one from
-far beyond it. If the ring was there already when it came into the picture, he
-does not know when it was thrown either.
+far beyond it. If its place was not in the picture at the look before, he does
+not know when it was thrown either.
 """
 
 import math
@@ -27,7 +27,7 @@ SAME = 0.12  # closer than this it is the same throw
 SEEN = 0.45  # a throw first seen later than this may have begun out of sight
 SOONEST, LATEST = 1.2, 2.1  # to the ground from a throw he did not see (26 recorded ones: 1.52 to 2.08 s)
 MARKED = 0.06  # a ring and a throw closer than this may belong together
-NEAR = 200.0  # and so may a ring this near to where the throw should come down
+NEAR = 300.0  # and so may a ring this near to where the throw should come down (0.3 s between looks: up to 274)
 STEADY = 0.03  # a ring's time of throwing from one look to the next (ages are rounded to 0.01 s)
 KEPT = 3.0  # longer than any bomb flies
 MARKER = "GrenadierWeapon"
@@ -56,17 +56,17 @@ class PestBombs:
         self._visit = None
         self._bombs: list[Bomb] = []
         self._looked = -math.inf
+        self._showed = None  # `shows` of the look before
 
     def observe(self, visit, now, place_at, throwers, rings=(), shows=lambda place: False) -> None:
         """`place_at(time)`: where he was; `throwers`: (id, place, seconds since its shot) of each Pest in view;
         `rings`: (place, age) of each marker drawn; `shows(place)`: whether a ring there would be seen."""
         if visit != self._visit:
-            # What is there at the first look was there for a time he does not know.
-            self._visit, self._bombs, self._looked = visit, [], now
+            self._visit, self._bombs, self._looked, self._showed = visit, [], now, None
         self._bombs = [bomb for bomb in self._bombs if now < bomb.soonest + KEPT]
         self._throws(now, place_at, throwers)
         self._rings(now, [(tuple(place), now - age) for place, age in rings], shows)
-        self._looked = now
+        self._looked, self._showed = now, shows
 
     def _throws(self, now, place_at, throwers) -> None:
         for ident, origin, ago in throwers:
@@ -119,30 +119,36 @@ class PestBombs:
                 abs(thrown - bomb.ring[1]) if math.dist(place, bomb.ring[0]) < 1 and abs(thrown - bomb.ring[1]) < STEADY
                 else None)):
             still.add(id(bomb))
-            if bomb.origin is None:
-                bomb.latest = max(bomb.latest, now + 0.1)  # it has not come down yet
         # A ring that is gone although it would show: the bomb has come down.
         self._bombs = [bomb for bomb in self._bombs
                        if bomb.ring is None or id(bomb) in still or not shows(bomb.place)]
-        # A ring drawn since the last look was thrown when its age says. An older one was out of the picture.
-        fresh = [thrown + RING > self._looked - STEADY for _, thrown in rings]
-        ages = dict(zip(rings, fresh))
+        # A ring that was drawn since the last look, at a place he could see then too, was thrown when its age says.
+        # Any other came into the picture with its floor, and its age is not used.
+        ages = {ring: ring[1] + RING > self._looked - STEADY and self._showed is not None and self._showed(ring[0])
+                for ring in rings}
         unmarked = [bomb for bomb in self._bombs if bomb.ring is None and bomb.origin is not None]
 
         def belongs(bomb, place, thrown):
             away = math.dist(place, bomb.place)
-            return away if away < NEAR and (not ages[place, thrown] or abs(thrown - bomb.thrown) < MARKED) else None
+            due = abs(thrown - bomb.thrown) < MARKED if ages[place, thrown] else bomb.thrown + RING <= now + STEADY
+            return away if due and away < NEAR else None
 
         before = list(rings)
         for bomb, n in pairs(unmarked, belongs):
+            others = sum(not ages[ring] and math.dist(ring[0], bomb.place) < NEAR for ring in before)
             bomb.place, bomb.ring = before[n][0], before[n]
             self._time(bomb)
+            if not ages[bomb.ring] and others > 1:  # he cannot say which of them is this throw's
+                bomb.soonest, bomb.latest = now, now - RING + LATEST
         for ring in rings:
             place, thrown = ring
             if ages[ring]:
                 self._bombs.append(Bomb(place, thrown + SOONEST, thrown + LATEST, thrown=thrown, ring=ring))
             else:
-                self._bombs.append(Bomb(place, now, self._looked - RING + LATEST, ring=ring))
+                self._bombs.append(Bomb(place, now, now - RING + LATEST, ring=ring))
+        for bomb in self._bombs:  # while its ring is drawn it has not come down
+            if (id(bomb) in still or bomb.ring in before) and (bomb.origin is None or bomb.latest <= now):
+                bomb.latest = max(bomb.latest, now + 0.1)
 
     def live(self, now) -> bool:
         return any(now < bomb.latest for bomb in self._bombs)

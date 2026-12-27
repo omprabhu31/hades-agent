@@ -300,7 +300,7 @@ local GroundWarningFuse = 0.75
 -- (EnemyWeapons.sjson, GrenadierWeapon). All 69 recorded bombs ended within 14
 -- units of that. The row goes with the bomb's end; should that event be missed,
 -- the time of the lob ends it (60 degrees from 101 up, gravity 1000).
-local BotherBarrel, BotherEndSlack, BotherTimeSlack = 55, 40, 0.1
+local BotherBarrel, BotherEndSlack, BotherTimeSlack, BotherNotice = 55, 40, 0.04, 0.1
 local GroundWarningQueueLimit = 8
 -- Kept on AB so handlers always use the current room's queues.
 local function resetGroundWarnings(room)
@@ -2572,14 +2572,17 @@ local function stageGroundWarning(args, kind)
   local request = { state = state, source = source, kind = kind, owner = args.Id,
                     weapon = args.Weapon, before = before, expected = expected, x = x, y = y,
                     firstEquip = firstEquip,
-                    readable = before ~= nil or args.AutoEquip == true }
+                    readable = before ~= nil or args.AutoEquip == true, staged = now() }
   queue[#queue + 1] = request
   countGroundWarning(state, source, "queued")
   return request
 end
 
 -- Where the Bother's marker is drawn and how long, from the thrower at the launch.
+-- A notice that comes late says neither when it was thrown nor from where, and
+-- the bomb may be over: no row then.
 local function placeBotherRing(request)
+  if now() - request.staged > BotherNotice then return false end
   local x, y = loc(request.owner)
   local ok, degrees = pcall(GetAngle, { Id = request.owner })
   if type(x) ~= "number" or type(y) ~= "number" or not ok or type(degrees) ~= "number" then return false end

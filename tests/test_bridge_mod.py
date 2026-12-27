@@ -2766,14 +2766,14 @@ def test_bother_marker_whose_end_is_missed_goes_when_the_lob_is_over(lua):
       owner.ObjectId = 7
       locs[7], locs[51] = { X = 0, Y = 0 }, { X = 600, Y = 0 }
       FireWeaponFromUnit({ Weapon = "GrenadierWeapon", Id = 7, DestinationId = 51, Projectile = "GrenadierWeapon" })
-      _worldTime = 10.25
+      _worldTime = 10.05
       FireEvent(owner, "GrenadierWeapon", 1, "GrenadierWeapon")
     """)
-    lasts = flight(600) + 0.1
-    lua.globals()._worldTime = 10.25 + lasts - 0.01
+    lasts = flight(600) + 0.04
+    lua.globals()._worldTime = 10.05 + lasts - 0.01
     row, = lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings").values()
     assert (row.kind, row.x, row.y) == ("GrenadierWeapon", 0, -655)
-    lua.globals()._worldTime = 10.25 + lasts + 0.01
+    lua.globals()._worldTime = 10.05 + lasts + 0.01
     assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0
 
 
@@ -2794,6 +2794,25 @@ def test_two_bother_markers_of_one_thrower_go_one_by_one_the_older_first(lua):
     """)
     row, = lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings").values()
     assert row.age == pytest.approx(1.3)
+
+
+def test_a_late_launch_notice_gives_no_bother_marker(lua):
+    """The bomb may have come down, or its thrower turned, before the notice came."""
+    lua.globals().fireDelivery = "deferred"
+    lua.execute("""
+      _worldTime = 10
+      local owner = ActiveEnemies[7]
+      owner.ObjectId = 7
+      locs[7], locs[51] = { X = 0, Y = 0 }, { X = 0, Y = -100 }
+      FireWeaponFromUnit({ Weapon = "GrenadierWeapon", Id = 7, DestinationId = 51, Projectile = "GrenadierWeapon" })
+      _worldTime = 10.8
+      for _, hook in ipairs(projectileDeathHooks) do
+        hook({ name = "GrenadierWeapon", AttackerTable = owner, ProjectileVolley = -1, LocationX = 0, LocationY = -155 })
+      end
+      FireEvent(owner, "GrenadierWeapon", 1, "GrenadierWeapon")
+    """)
+    assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0
+    assert lua.eval('AgentBridge.GroundWarnings.diagnostics["7:GrenadierWeapon"].noRing') == 1
 
 
 def test_the_bother_marker_whose_time_is_up_goes_first(lua):

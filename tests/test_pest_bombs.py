@@ -147,6 +147,63 @@ def test_a_ring_that_came_into_view_before_its_thrower_is_one_bomb():
         assert len(bombs._bombs) == 2
 
 
+def test_a_ring_at_a_place_he_could_not_see_before_has_no_known_time():
+    """At the same two looks its age, 0.2 or 0.31 s, makes no difference."""
+    def after(age, shows):
+        bombs = PestBombs()
+        seen(bombs, 0.6, shows=shows)
+        seen(bombs, 1.0, ((0.0, 0.0), 1.0 - age))
+        return [(bomb.soonest, bomb.latest, bomb.thrown) for bomb in bombs._bombs]
+
+    hidden = after(0.2, lambda place: False)
+    assert hidden == after(0.31, lambda place: False) and hidden[0][2] is None
+    assert after(0.2, everywhere) != after(0.31, everywhere)
+
+
+def test_an_older_ring_is_not_taken_for_a_throw_whose_own_is_not_drawn_yet():
+    bombs, there = PestBombs(), ((-55.0, 0.0), 0.3)
+    seen(bombs, 0.9, shows=lambda place: False)
+    seen(bombs, 1.0, there, throwers=[(5, (625.0, 0.0), 0.05)])
+    seen(bombs, 1.2, there, ((-50.0, 0.0), 0.95), throwers=[(5, (625.0, 0.0), 0.25)])
+    old, new = sorted(bombs._bombs, key=lambda bomb: bomb.place)
+    assert old.origin is None and old.soonest == 1.0
+    assert new.origin is not None and new.latest == pytest.approx(0.95 + flight(620))
+
+
+def test_of_two_older_rings_he_cannot_say_which_is_the_throw_he_saw():
+    bombs = thrown(ago=0.3)  # at 0.7 s, its ring not in the picture
+    seen(bombs, 1.05, shows=lambda place: False)
+    seen(bombs, 1.1, ((-55.0, 0.0), 0.5), ((-20.0, 0.0), 0.7))
+    assert len(bombs._bombs) == 2 and all(bomb.soonest == 1.1 for bomb in bombs._bombs)
+
+
+def test_one_ring_belongs_to_one_throw():
+    bombs = PestBombs()
+    seen(bombs, 0.85)
+    seen(bombs, 1.0, ((-55.0, 0.0), 0.7), throwers=[(5, (600.0, 0.0), 0.3), (6, (610.0, 0.0), 0.29)])
+    assert len(bombs._bombs) == 2 and sum(bomb.ring is not None for bomb in bombs._bombs) == 1
+
+
+def test_a_bomb_whose_ring_is_still_drawn_has_not_come_down():
+    lands = 0.9 + flight(625)
+    bombs = thrown()
+    for now in (1.1, lands - 0.05, lands + 0.02):
+        seen(bombs, now, ((-55.0, 0.0), 0.9))
+    assert bombs.live(lands + 0.02) and bombs.strikes(lands + 0.02, still, 1) == 1
+    seen(bombs, lands + 0.1)
+    assert not bombs._bombs
+    bombs = PestBombs()  # first seen after the longest time expected, at a slow look
+    seen(bombs, 0.0)
+    seen(bombs, 2.13, ((0.0, 0.0), 0.0))
+    assert bombs.live(2.13) and bombs.strikes(2.13, still, 1) == 1
+
+
+def test_at_its_last_moment_it_is_over_for_both_questions():
+    bombs = thrown()
+    at = bombs._bombs[0].latest
+    assert not bombs.live(at) and bombs.strikes(at, still, 1) == 0
+
+
 def test_a_ring_at_the_first_look_has_no_known_time():
     bombs = PestBombs()
     seen(bombs, 1.0, ((0.0, 0.0), -0.5))
@@ -178,7 +235,7 @@ def test_a_ring_that_was_there_before_it_came_into_view_has_no_known_time():
         seen(bombs, 1.3, ((0.0, 0.0), at))
         return [(bomb.place, bomb.soonest, bomb.latest, bomb.thrown) for bomb in bombs._bombs]
 
-    assert after(0.2) == after(0.8) == [((0.0, 0.0), 1.3, 1.2 - 0.2 + LATEST, None)]
+    assert after(0.2) == after(0.8) == [((0.0, 0.0), 1.3, pytest.approx(1.3 - 0.2 + LATEST), None)]
     assert after(1.09) == [((0.0, 0.0), pytest.approx(1.09 + SOONEST), pytest.approx(1.09 + LATEST), pytest.approx(1.09))]
 
 
@@ -279,3 +336,16 @@ def test_he_is_gone_when_it_comes_down_and_swings_until_then():
 def test_the_marker_alone_moves_him_out():
     hit, buttons = fight("SomeoneElse", marker=True)
     assert not hit and ATTACK in buttons
+
+
+def test_without_the_picture_a_ring_that_is_not_sent_is_not_gone():
+    for pictured in (True, False):
+        policy, ring = HeuristicPolicy(), {"kind": "GrenadierWeapon", "x": 0.0, "y": 0.0}
+        for k in range(1, 5):
+            obs = frame(0.1 * k, 0.0, 0.0, "SomeoneElse")
+            if k == 3:
+                obs["groundWarnings"] = [{**ring, "age": 0.21}]
+            if k == 4 and not pictured:
+                del obs["view"]
+            policy.act(obs)
+        assert policy._pest_bombs.live(0.4) is not pictured
