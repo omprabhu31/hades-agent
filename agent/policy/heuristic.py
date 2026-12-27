@@ -1228,6 +1228,16 @@ _HYDRA_CHAIN = 1.0  # a side head's fires closer together than this are one atta
 _HYDRA_PULL_AGE = 0.08
 _HYDRA_PULL_BACK = 15.0
 _HYDRA_LANDS_BY = 0.7  # the blast cues 0.55 s after the slam, the snap 0.8 s after the bite
+# Any side head's bite (handoff 297): it pulls back from him (85 of 87 bites by more
+# than 30 units, 5 of 64 other attacks), then neither moves nor turns until the snap.
+# The head lunges with the snap: 51 of 53 hits took heroes up to 380 ahead of where it
+# stood (the others at 427 and 479), none more than 96 to the side. A dash protects him from
+# 0.05 to 0.29 s after its decision, so one after the snap comes too late.
+_HYDRA_BITE_PULL = 30.0
+_HYDRA_BITE_SNAP = 0.8
+_HYDRA_BITE_DASH = 0.23
+_HYDRA_BITE_HALF = 150.0
+_HYDRA_BITE_BEHIND, _HYDRA_BITE_AHEAD = 50.0, 380.0
 # HydraDart leaves the mouth 150 units out (BarrelLength), so it starts beyond
 # a hero who stands against the head: 0 of 15 darts hit at 33 to 55 units,
 # while 4 or 5 of each volley of 5 hit a hero standing at 97 to 215.
@@ -1350,6 +1360,9 @@ class _HydraHead:
     slam: float = -math.inf
     landed: tuple[float, float] | None = None  # where the slam came down
     wave: tuple[tuple[float, float], float] | None = None  # place and axis of a fire cue: Roar or bite
+    # A fire cue that may open a bite: when, the head's place before it and the hero's bearing.
+    cue: tuple[float, tuple[float, float], tuple[float, float]] | None = None
+    snap: float = -math.inf  # when the jaws of a bite close
     walks: int = 0  # decisions spent walking in during this attack
     stalls: int = 0
     gap: float = math.inf  # distance at the last of them
@@ -7958,6 +7971,12 @@ class HeuristicPolicy:
                     self._hydra_wave_fire(head, enemy, origin, axis, position, launch)
                 elif name == "HydraHeadDartmaker":
                     self._hydra_dart_fire(head, enemy, row[0], axis, launch, firing)
+                if (not name.startswith("HydraHeadImmortal") and launch - head.onset > _HYDRA_CHAIN
+                        and launch - head.posed > 0.3):
+                    start = head.seen[1] if head.seen and now - head.seen[0] <= 0.25 else origin
+                    dx, dy = position[0] - start[0], position[1] - start[1]
+                    length = math.hypot(dx, dy) or 1.0
+                    head.cue = launch, start, (dx / length, dy / length)
                 head.onset = launch
             elif fired < head.fired and not name.startswith("HydraHeadImmortal"):
                 # Too late to dodge, but what follows it must not open a new attack.
@@ -7974,6 +7993,20 @@ class HeuristicPolicy:
                 if (origin[0] - x) * ux + (origin[1] - y) * uy >= -_HYDRA_PULL_BACK:
                     head.slam, head.landed = head.onset, None
                 head.opening = None
+            if head.cue is not None and now - head.cue[0] >= _HYDRA_PULL_AGE:
+                launch, (x, y), (ux, uy) = head.cue
+                # A roar pulls the Wavemaker back too, by less than a bite.
+                pull = _HYDRA_ROAR_PULL if name.startswith("HydraHeadWavemaker") else _HYDRA_BITE_PULL
+                if (origin[0] - x) * ux + (origin[1] - y) * uy <= -pull:
+                    head.snap = launch + _HYDRA_BITE_SNAP
+                head.cue = None
+            if 0 <= head.snap - now <= _HYDRA_BITE_DASH and enemy.get("angle") is not None:
+                axis = math.radians(enemy["angle"])
+                bite = _RangedZone(origin, _HYDRA_BITE_HALF, ((math.sin(axis), math.cos(axis)),),
+                                   forward_reach=_HYDRA_BITE_AHEAD - _HYDRA_BITE_HALF,
+                                   near=_HYDRA_BITE_HALF - _HYDRA_BITE_BEHIND)
+                threats.append(bite)
+                dash |= bite.clearance(position, position) < 1
             if now - head.slam <= _HYDRA_SLAM_WINDOW:
                 blast = _RangedZone(head.landed or origin, _HYDRA_SLAM_CLEARANCE, y_scale=_HYDRA_SLAM_Y_SCALE)
                 threats.append(blast)
