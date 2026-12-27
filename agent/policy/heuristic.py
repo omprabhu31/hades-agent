@@ -309,6 +309,9 @@ _SPEAR_DASHED = 0.26  # from the decision to the landing
 # Theseus' Wrath (handoff 274): seconds of a way played forward, the first leg, and a swing's hold
 _WRATH_AHEAD, _WRATH_LEG, _WRATH_HOLD = 1.3, 0.4, 0.35
 _WRATH_DASH = 2  # strikes that a dash must save
+# The small mines of Wretched Pests (handoff 273): seconds from the lighting
+_MINE_DODGE = 0.65  # to the dash, safe from 0.05 to 0.29 s after its decision
+_MINE_KEPT = 2.0  # until the mine is surely gone
 # Snakestones' fans (handoff 267)
 _FAN_AHEAD = 1.2  # seconds of a way played forward
 _FAN_ROOM = (600.0, 450.0, 300.0, 200.0, 120.0, 60.0)
@@ -1375,18 +1378,24 @@ def _along(start: tuple[float, float], end: tuple[float, float], sector: int) ->
 def _danger_rows(hazards: list[UnitRow]) -> list[UnitRow]:
     """Hazard rows that can hurt the hero; pots, rubble and decoration are not."""
     return [row for row in hazards
-            if hazard_class(row[3]) in ("plate", "lane", "fuse", "lava") and not row[3].get("disabled")]
+            if hazard_class(row[3]) in ("plate", "lane", "fuse", "lava") and not row[3].get("disabled")
+            and not walkgraph.small_mine(row[3])]
+
+
+def _fuse_rows(hazards: list[UnitRow]) -> list[UnitRow]:
+    """Whatever can blow up near him, but for the small mines (`_out_of_mines`)."""
+    return [row for row in hazards if hazard_class(row[3]) == "fuse" and not walkgraph.small_mine(row[3])]
 
 
 def _landing_rows(hazards: list[UnitRow]) -> list[UnitRow]:
-    """Hazards a dash must not end on: armed plates, lit fuses and mines."""
+    """Hazards a dash must not end on: armed plates and lit fuses."""
     rows = []
     for row in hazards:
         unit, kind = row[3], hazard_class(row[3])
         name = unit.get("name") or ""
         if kind == "plate" and not unit.get("disabled"):
             rows.append(row)
-        elif kind == "fuse" and (unit.get("fusing") or name.startswith(("BloodMine", "ImpulseMine"))):
+        elif kind == "fuse" and (unit.get("fusing") or name.startswith("ImpulseMine")):
             rows.append(row)
     return rows
 
@@ -2738,6 +2747,7 @@ class HeuristicPolicy:
         self._brimstones = brimstones.Brimstones()
         self._fans = snakestones.Fans()
         self._wrath, self._pest_bombs = Wrath(), PestBombs()
+        self._mines_visit, self._mines_lit = None, {}  # id of a small mine: when it was seen to light
         self._fan_kept = None, 0.0  # (visit, seconds) for which a fan kept him standing since his last swing
         self._fan_bold = -math.inf  # until when a way may cost _FAN_BOLD burns
         self._fan_walls: dict = {}  # (visit, crystal's place, bearing) -> how far a beam gets
@@ -4028,7 +4038,7 @@ class HeuristicPolicy:
         # never reached the first check.
         if position is not None and not self._call_protected and self._brimstones.beams:
             hazards = nearest_units(hero, [*raw_obs.get("traps", []), *raw_obs.get("breakables", [])])
-            beam_fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
+            beam_fuses = _fuse_rows(hazards)
             movement, button, aim = self._off_brimstone(
                 raw_obs, position, (movement, button, aim), beam_fuses)
         if position is not None and not self._call_protected and self._in_styx() and self._fans.fans:
@@ -4414,7 +4424,8 @@ class HeuristicPolicy:
         # A stationary swing turns towards the cursor before it fires.
         hero = obs.get("hero") or {}
         hazards = (*obs.get("traps", []), *obs.get("breakables", []))
-        fuses = nearest_units(hero, [unit for unit in hazards if hazard_class(unit) == "fuse"])
+        fuses = nearest_units(hero, [unit for unit in hazards
+                                      if hazard_class(unit) == "fuse" and not walkgraph.small_mine(unit)])
         return not fuses or _safe_to_fire(
             fuses, nearest_units(hero, obs.get("enemies", [])), aim,
             line_range=1050 if self._piercing_wave else 0, melee_facing=aim * SECTOR_ANGLE)
@@ -6052,7 +6063,7 @@ class HeuristicPolicy:
 
         hazards = nearest_units(raw_obs.get("hero") or {},
                                 [*raw_obs.get("traps", []), *raw_obs.get("breakables", [])])
-        fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
+        fuses = _fuse_rows(hazards)
         trap_zones = walkgraph.trap_zones(raw_obs)
         headings = [move for move in range(1, AIM_SECTORS + 1)
                     if move not in self._failed_moves and move not in self._stall_headings]
@@ -8285,7 +8296,7 @@ class HeuristicPolicy:
         if all(gap >= 1 for gap in preferred):
             return move
         hazards = nearest_units(obs["hero"], [*obs.get("traps", []), *obs.get("breakables", [])])
-        fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
+        fuses = _fuse_rows(hazards)
         zones, _ = planner.combat_zones(obs)
         toward = aim_sector(math.atan2(-dy, dx)) + 1
         destination = unit_position(target)
@@ -9910,7 +9921,7 @@ class HeuristicPolicy:
             math.dist(position, unit_position(enemy)) <= _MELEE_CUE_REACH.get((enemy.get("windup") or {}).get("name"), -1)
             for enemy in obs.get("enemies") or () if isinstance(enemy, dict) and unit_position(enemy) is not None))
         hazards = nearest_units(obs.get("hero") or {}, [*(obs.get("traps") or ()), *(obs.get("breakables") or ())])
-        fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
+        fuses = _fuse_rows(hazards)
         for turn in (1, -1, 2, -2):
             move = (movement - 1 + turn) % AIM_SECTORS + 1
             if (not enters(move) and (dash or check_walk is None or check_walk(move))
@@ -10111,7 +10122,7 @@ class HeuristicPolicy:
     def _safe_dash(self, obs, position, rank) -> int:
         """The first heading by `rank` whose dash and landing are safe, or 0."""
         hazards = nearest_units(obs.get("hero") or {}, [*(obs.get("traps") or ()), *(obs.get("breakables") or ())])
-        fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
+        fuses = _fuse_rows(hazards)
         landing, reach = _landing_rows(hazards), self.config.dash_distance * _LANDING_FRACTIONS[-1]
         return next((move for move in sorted(range(1, AIM_SECTORS + 1), key=rank)
                      if (move not in self._failed_moves and self._dash_clear(move - 1, landing)
@@ -10329,7 +10340,7 @@ class HeuristicPolicy:
             keep(movement)
             return movement, button
         hazards = nearest_units(obs.get("hero") or {}, [*(obs.get("traps") or ()), *(obs.get("breakables") or ())])
-        fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
+        fuses = _fuse_rows(hazards)
         reach = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds)
         wish = self._bow_move or movement or self._previous_move
 
@@ -10478,7 +10489,7 @@ class HeuristicPolicy:
                for spear in self._spears.values()):
             return action
         hazards = nearest_units(obs["hero"], [*(obs.get("traps") or ()), *(obs.get("breakables") or ())])
-        fuses = [hazard for hazard in hazards if hazard_class(hazard[3]) == "fuse"]
+        fuses = _fuse_rows(hazards)
         spears = [trap for trap in obs.get("traps") or () if self._phalanx_hot(trap)]
         orbs = self._observe_splitters(obs, position)
         toward = aim_sector(math.atan2(-dy, dx)) if distance else aim
@@ -10761,6 +10772,47 @@ class HeuristicPolicy:
         self._combat_approach.interrupt()
         return move, DASH
 
+    def _see_mines(self, visit, hazards) -> None:
+        """Note when each small mine was first seen lit."""
+        now = self._game_now
+        if visit != self._mines_visit:
+            self._mines_visit, self._mines_lit = visit, {}
+        self._mines_lit = {key: at for key, at in self._mines_lit.items() if 0 <= now - at < _MINE_KEPT}
+        for _, _, _, unit in hazards:
+            if unit.get("id") is not None and unit.get("fusing") and walkgraph.small_mine(unit):
+                self._mines_lit.setdefault(unit["id"], now)
+
+    def _out_of_mines(self, obs, position, hazards):
+        """A dash for the moment the small mines round him blow, or None.
+
+        They blow 0.90 to 1.0 s after they are seen to light (live114 to
+        live117). Until then he goes on with what he was doing, which mostly
+        takes him through; dashing at once only took him back. 5 HP a mine are
+        not worth a dash into anything else."""
+        if position is None or not self._protective_dash_ready or self._previous_button == DASH:
+            return None
+        due = [row for row in hazards
+               if row[3].get("fusing") and walkgraph.small_mine(row[3]) and _in_blast(row[3]["name"], row[1], row[2])
+               and self._game_now - self._mines_lit.get(row[3].get("id"), math.inf) >= _MINE_DODGE - 1e-6]
+        if not due:
+            return None
+        _, dx, dy, _ = min(due, key=lambda row: self._mines_lit[row[3]["id"]])
+        aim = aim_sector(math.atan2(-dy, dx))
+        away = (aim + _HALF_TURN) % AIM_SECTORS
+
+        def rank(move):
+            turn = (move - 1 - away) % AIM_SECTORS
+            return move != self._previous_move, min(turn, AIM_SECTORS - turn)
+
+        move = self._safe_dash(obs, position, rank)
+        if not move:  # against a wall the dash protects him as well
+            landing = _landing_rows(hazards)
+            move = next((move for move in sorted(range(1, AIM_SECTORS + 1), key=rank)
+                         if self._dash_clear(move - 1, landing) and not self._enters_shot(position, move, DASH)
+                         and self._touchdown_step_safe(position, move, DASH)
+                         and self._dash_clears_pits(obs, position, move)), 0)
+        return (move, DASH, aim) if move else None
+
     def _out_of_fans(self, obs, position, movement, button):
         """Leave a Snakestone's closing fan of beams, or dash through it (handoff 267).
 
@@ -10819,7 +10871,7 @@ class HeuristicPolicy:
                 return movement, button
 
         hazards = nearest_units(obs.get("hero") or {}, [*(obs.get("traps") or ()), *(obs.get("breakables") or ())])
-        fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
+        fuses = _fuse_rows(hazards)
         # Standing still takes the place of no dodge.
         steps = {} if dodging else {0: fans.burns(now, walk(position, 0, 0.0), until, wall)}
         for move in range(1, AIM_SECTORS + 1):
@@ -11001,7 +11053,7 @@ class HeuristicPolicy:
         best, best_cost = (0, holding_cost) if roots and guard_clear(0) else (move, walking_cost)
         if best_cost > 0:
             hazards = nearest_units(obs.get("hero") or {}, [*obs.get("traps", []), *obs.get("breakables", [])])
-            fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
+            fuses = _fuse_rows(hazards)
             primary = move or self._previous_move
             headings = sorted(range(AIM_SECTORS + 1), key=lambda heading: (
                 min((heading - primary) % AIM_SECTORS, (primary - heading) % AIM_SECTORS)
@@ -11285,7 +11337,8 @@ class HeuristicPolicy:
                                        if hazard_class(enemy) is None])
         goals = _stadium_goals(self._frame_room[0], _hydra_goals(targets))
         adjacent = self._adjacent_target(obs, position, goals)
-        fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
+        fuses = _fuse_rows(hazards)
+        self._see_mines(_room_visit(obs), hazards)  # before any reflex returns
 
         if self._beam_fire_cues:
             active_cues = {}
@@ -11710,6 +11763,10 @@ class HeuristicPolicy:
                 dodge = evade([*ranged, *shield_spins], True, replan=True) or dodge
             if dodge is not None:
                 return dodge
+        dodge = self._out_of_mines(obs, position, hazards)
+        if dodge is not None:
+            self.reflex_movement = self._emergency_move = True
+            return dodge
         if (self._hydra_heads or self._hydra_drawn) and position is not None and not unmapped_lava:  # a puddle comes first
             def check_dodge(action):
                 """Also not into what only a later step looks at, or none does (reviews of 200).

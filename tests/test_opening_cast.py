@@ -6,9 +6,9 @@ import pytest
 
 from agent.env.actions import ATTACK, CAST, DASH, IDLE
 from agent.env.camera_view import on_screen as _in_view
-from agent.env.observations import hazard_class, nearest_units
+from agent.env.observations import nearest_units
 from agent.policy import HeuristicPolicy, UnstickPolicy
-from agent.policy.heuristic import _CAST_ROOT_SECONDS, _SHOT_LOOKAHEAD, _shot_zone
+from agent.policy.heuristic import _CAST_ROOT_SECONDS, _SHOT_LOOKAHEAD, _fuse_rows, _shot_zone
 
 BOMBER, BRIMSTONE, WITCH = "BloodlessGrenadierElite", "HeavyRanged", "LightRanged"
 MINIBOSS = "HeavyRangedSplitterMiniboss"
@@ -97,7 +97,7 @@ def cast_aim(obs, policy=None, move=1):
     hero, position = obs["hero"], (100, 200)
     targets = nearest_units(hero, obs["enemies"])
     shown = [row for row in targets if _in_view(hero, obs["room"]["name"], row[3], margin=0, view=obs.get("view"))]
-    fuses = [row for row in nearest_units(hero, obs.get("breakables", [])) if hazard_class(row[3]) == "fuse"]
+    fuses = _fuse_rows(nearest_units(hero, obs.get("breakables", [])))
     if policy._rooting_exposed(obs, hero, position, shown, fuses):
         return None
     return policy._opening_cast_aim(obs, hero, position, 0.0, shown, targets, fuses, move)
@@ -201,10 +201,17 @@ def test_a_fuse_on_the_line_holds_it_back():
     assert act(obs)[1] != CAST
     # Out of reach of him and of the enemy, but a stone that flies on would light it.
     obs = scene(281)
-    obs["breakables"] = [{"name": "BloodMine", "x": 100 + 586, "y": 200}]
-    assert cast_aim(obs) is None
-    obs["breakables"][0]["x"] += 10
+    obs["breakables"] = [{"name": "ImpulseMine", "x": 100 + 200, "y": 200 + 5000}]
     assert cast_aim(obs) == 0
+    obs["breakables"][0]["y"] = 200
+    assert cast_aim(obs) is None
+
+
+def test_a_small_mine_on_the_line_does_not():
+    """It goes off where it lies, for 5 HP at most (handoff 273)."""
+    obs = scene()
+    obs["breakables"] = [{"name": "BloodMine", "x": 100 + 200, "y": 200}]
+    assert act(obs)[1] == CAST
 
 
 def test_a_threat_zone_anywhere_near_holds_it_back(monkeypatch):

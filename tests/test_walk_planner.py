@@ -227,7 +227,7 @@ def test_lava_and_active_blasts_get_graph_clearance():
                     {"name": "ImpulseMine", "x": 750, "y": 0},
                     {"name": "ImpulseMine", "x": 850, "y": 0, "disabled": True}],
     })
-    assert set(zones) == {(250, 0, 150), (800, 100, 450), (650, 0, 450), (750, 0, 450)}
+    assert set(zones) == {(250, 0, 150), (800, 100, 450), (750, 0, 450)}  # the small mine is none (273)
     grid = room(rectangle(-1000, -1000, -900, -900))
     start = (-300, 0)
     legs = grid.plan(start, (1350, 0), 35, zones, approach=True)

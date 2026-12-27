@@ -133,7 +133,7 @@ def test_a_hazard_anywhere_restarts_the_wider_search(bank):
         assert approach.escalation_holding
     assert step() is pending
     # Far to the right of both ends, beside the way round.
-    obs["enemies"].append({"id": 7, "name": "BloodMineToss", "x": 4900, "y": 7100})
+    obs["enemies"].append({"id": 7, "name": "ImpulseMine", "x": 4900, "y": 7100})
     assert planner.combat_zones(obs)[0]
     assert step() is not pending
 
