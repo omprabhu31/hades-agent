@@ -4,6 +4,7 @@ import math
 
 import pytest
 
+from agent.env import navigation
 from agent.env.actions import CAST, DASH, IDLE
 from agent.env.combat import bank_pulse_reach
 from agent.env.navigation import ISLAND_STALL_DECISIONS, LavaView, Navigator
@@ -11,6 +12,7 @@ from agent.env.observations import nearest_units
 from agent.macro import planner
 from agent.policy import heuristic, lava_ways
 from agent.policy.heuristic import HeuristicPolicy
+from agent.policy.unstick import UnstickPolicy
 from test_bc05_combat_approach import island_observation, spread_shot
 
 
@@ -448,7 +450,7 @@ def test_the_sooner_start_stays_with_the_hovering_target(ways):
     # The other enemy is two banks on, so this crossing was not for it.
     assert policy._cross_lava_bank(obs, (12.5, 0), targets[1], targets) is None
     # On the next bank the old goal is done with.
-    assert not policy._crossing_due((400, 0), nearest_units(obs["hero"], [spread_shot(3, 400, 0)])[0])
+    assert not policy._crossing_due((400, 0), nearest_units(obs["hero"], [spread_shot(3, 400, 0)])[0], ())
     assert policy._lava_bank_kept is None
 
 
@@ -575,6 +577,11 @@ def test_a_landing_may_be_a_little_short_of_the_bank_but_not_far(ways):
     assert not view.wade_clear((-150, 0), 1, distance)  # 110 units short
     assert not view.wade_clear(SHORT, 3, distance)  # into the wall
     assert not view.wade_clear(SHORT, 1, distance, ((250, 0, 60, 1.0),))
+    # A pool that grows beside the landing: as much room as at a dry dash.
+    edge = navigation.MAGMA_RADIUS * navigation.MAGMA_Y_SCALE
+    for y, clear in (edge + planner.HERO_RADIUS - 5, False), (edge + planner.HERO_RADIUS + 5, True):
+        pool = LavaView({}, ways.grid, magma=((250, y),))
+        assert pool.wade_clear(SHORT, 1, distance) == clear
 
 
 def test_only_a_wet_crossing_leaves_from_further_back(ways):
@@ -590,6 +597,43 @@ def test_only_a_wet_crossing_leaves_from_further_back(ways):
     # Too far back he walks up first.
     move, dash, _ = ways.step(view, (-320, 0), (400, 0), (), None, wet=True)
     assert move in (8, 1, 2) and not dash
+
+
+def test_the_field_leads_to_the_nearest_wet_launch(ways):
+    here, closer = ways.bank(SHORT), {ways.bank((400, 0))}
+    field = ways._soft_field(here, closer)
+    launches = [cell for cell, left in field.items() if not left]
+    assert launches and all(any(ways._soft_landing(planner.centre(cell), move, here, closer) is not None
+                                for move in range(1, 9)) for cell in launches)
+    assert ways._walk_left(field, (-320, 0)) > 150 > 100 > ways._walk_left(field, (-140, 0)) > 0
+    # The first dry launch is some 60 units further on.
+    assert min(planner.centre(cell)[0] for cell in launches) < -60 and ways.step(
+        LavaView({}, ways.grid), (-60, 0), (400, 0), (), None)[1] is False
+
+
+def test_no_wet_landing_from_which_the_nearest_shore_is_his_own(ways, monkeypatch):
+    here, closer = ways.bank(SHORT), {ways.bank((400, 0))}
+    assert ways._soft_landing(SHORT, 1, here, closer)
+    label, landing = ways._label, planner.cell_at(SHORT[0] + 225, 20)
+    monkeypatch.setattr(ways, "_label", lambda cell: here if cell == landing else label(cell))
+    assert ways._soft_landing(SHORT, 1, here, closer) is None
+
+
+def test_no_wet_landing_before_a_strip_that_ends_at_once(ways, monkeypatch):
+    here, closer = ways.bank(SHORT), {ways.bank((400, 0))}
+    label = ways._label
+    monkeypatch.setattr(ways, "_label", lambda cell: None if 9 <= cell[0] < 12 else label(cell))
+    assert ways._soft_landing(SHORT, 1, here, closer) is None
+
+
+def test_two_pools_with_a_chink_between_them_are_one_on_the_way_out():
+    def grid(second):
+        return planner.RoomGrid({"room": "B_Test", "blocking_polygons": [], "gap_polygons": [], "lava_polygons": [
+            rectangle(-400, -300, 20, 300, 1), rectangle(second, -300, second + 30, 300, 2)]})
+
+    assert (55, 1) in [(round(d), m) for d, m in LavaView({}, grid(25)).escapes((0, 0), 105)]
+    # With room to stand between them he would step from one into the other.
+    assert 1 not in [m for _, m in LavaView({}, grid(60)).escapes((0, 0), 105)]
 
 
 def apart(ways, seconds, health=100, position=SHORT):
@@ -610,10 +654,48 @@ def test_after_seconds_apart_he_takes_a_wet_crossing_if_he_can_afford_it(ways, s
     assert (step == (1, DASH)) == crosses and policy.wading == (1 if crosses else 0)
 
 
+def test_he_does_not_leave_somebody_on_his_own_bank(ways):
+    policy, obs, _ = apart(ways, 60)
+    near = [spread_shot(1, 400, 0), spread_shot(2, -360, 0)]
+    targets = nearest_units(obs["hero"], near)
+    assert policy._cross_lava_bank(obs, SHORT, targets[0], targets) is None
+    near[1]["lastSeen"] = 5
+    targets = nearest_units(obs["hero"], near)
+    target = next(row for row in targets if row[3]["id"] == 1)
+    assert policy._cross_lava_bank(obs, SHORT, target, targets) == (1, DASH)
+
+
+def test_a_dry_dash_is_not_marked_as_wading(ways):
+    policy, obs, targets = apart(ways, 60, position=(12.5, 0))
+    assert policy._cross_lava_bank(obs, (12.5, 0), targets[0], targets) == (1, DASH)
+    assert policy.wading == 0
+
+
+def test_a_wet_launch_he_cannot_get_to_is_given_up_for_a_while(ways, monkeypatch):
+    policy, obs, targets = apart(ways, 60, position=(-320, 0))
+    decisions = 0
+    while policy._lava_apart(ways.bank(SHORT), targets):
+        policy._cross_lava_bank(obs, (-320, 0), targets[0], targets)  # something holds him back
+        decisions += 1
+        assert decisions <= lava_ways._SOFT_STALL + 1
+    assert decisions == lava_ways._SOFT_STALL + 1
+    policy._game_now += heuristic._WADE_REST
+    assert policy._lava_apart(ways.bank(SHORT), targets)
+
+
+def test_the_meant_wet_dash_reaches_the_unstick_wrapper_and_ends_with_the_decision(monkeypatch):
+    base = HeuristicPolicy()
+    policy = UnstickPolicy(base)
+    base.wading = 1
+    assert policy.wading == 1
+    policy.act({"hero": {}, "enemies": []})
+    assert policy.wading == base.wading == 0
+
+
 def test_the_seconds_apart_begin_anew_on_the_next_bank_and_with_a_hit(ways):
     policy, obs, targets = apart(ways, 60)
-    assert policy._crossing_due(SHORT, targets[0])
-    assert not policy._crossing_due((250, 0), targets[0])
+    assert policy._crossing_due(SHORT, targets[0], targets)
+    assert not policy._crossing_due((250, 0), targets[0], targets)
     policy, obs, targets = apart(ways, 60)
     obs["room"] = {"name": "B_Test", "depth": 1, "combat": True}
     policy._island_progress_visit = "B_Test", 1

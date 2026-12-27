@@ -241,7 +241,8 @@ class LavaView:
         """Whether every landing of this dash is dry or at most `WADE` short of dry ground
         straight on (handoff 277)."""
         near, far = self.landing_span(start, move, distance)
-        for landing in (near, ((near[0] + far[0]) / 2, (near[1] + far[1]) / 2), far):
+        for part in range(7):
+            landing = tuple(a + (b - a) * part / 6 for a, b in zip(near, far))
             wet = sorted(self.intervals(landing, self.end(landing, move, WADE)))
             reached = 0.0
             for enter, leave in wet:
@@ -251,7 +252,8 @@ class LavaView:
             if reached >= 1 - 1e-6:
                 return False
         end = self.end(start, move, distance * planner.LAVA_DASH_FRACTIONS[-1])
-        return (self.terrain_clear(start, end) and not self.intervals(near, far, live_only=True)
+        return (self.terrain_clear(start, end)
+                and not self.intervals(near, far, live_only=True, live_margin=planner.HERO_RADIUS)
                 and planner.RoomGrid.zones_clear(start, end, zones, escape=True, tight=True))
 
     def hop_obstacle(self, start, move, distance, *, zones=()):
@@ -348,8 +350,12 @@ class LavaView:
             intervals = self.intervals(start, end)
             if not intervals or intervals[0][0] != 0 or intervals[0][1] == 1:
                 continue
-            distance = intervals[0][1] * search
-            if len(intervals) > 1 and intervals[1][0] * search <= max(distance + 5, reach):
+            # Two pools with a chink between them that he can't stand in are one to him (handoff 277).
+            distance, later = intervals[0][1] * search, 1
+            while later < len(intervals) and intervals[later][0] * search - distance <= planner.HERO_RADIUS:
+                distance = max(distance, intervals[later][1] * search)
+                later += 1
+            if distance >= search or later < len(intervals) and intervals[later][0] * search <= max(distance + 5, reach):
                 continue
             exit_point = self.end(start, move, distance + 5)
             pulse = self.end(start, move, reach)

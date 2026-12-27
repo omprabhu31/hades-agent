@@ -1261,7 +1261,9 @@ def test_camera_filter_only_changes_policy_enemies(harness, enabled):
     seen = []
     navigator = env._navigator
     adjust = navigator.adjust
-    navigator.adjust = lambda action, visible, **kw: (seen.append(deepcopy(visible)), adjust(action, visible, **kw))[1]
+    navigator.adjust = lambda action, visible, **kw: (
+        seen.append(deepcopy(visible)), wading.append(kw["wading"]), adjust(action, visible, **kw))[2]
+    env.wading, wading = 3, []
 
     vector, info = env.reset()
     assert info["raw_obs"] == expected
@@ -1274,7 +1276,7 @@ def test_camera_filter_only_changes_policy_enemies(harness, enabled):
     np.testing.assert_array_equal(vector[:BASE_SIZE], encode_observation(expected))
     reference.record_action(np.array([0, 0, 0]))
     np.testing.assert_array_equal(vector, reference.encode(expected, 12))
-    assert seen == [expected]
+    assert seen == [expected] and wading == [3]  # the heading of a meant wet dash comes along (handoff 277)
     assert env.metrics_message.data["info"] == ledger
     assert [unit["id"] for unit in bridge.policy_obs()["enemies"]] == [1, 2, 3]
 

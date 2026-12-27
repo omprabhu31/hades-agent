@@ -33,7 +33,8 @@ _FIELDS = 32
 # 1, 1, 2, 2, 3 HP and so on, and he walks out at half speed (handoff 277).
 _WET = WADE
 _WET_STEP = 20.0
-_LANDINGS = (_NEAR, (_NEAR + _FAR) / 2, _FAR)
+_LANDINGS = tuple(_NEAR + (_FAR - _NEAR) * part / 6 for part in range(7))
+_SOFT_STALL = 40  # calls without getting nearer to a wet launch before he gives them up for now
 _OFF_FIELD = 1000.0
 _NEIGHBOURS = tuple((dx, dy, math.hypot(dx, dy)) for dx in (-1, 0, 1) for dy in (-1, 0, 1) if dx or dy)
 _AROUND = ((0, 0), *((dx, dy) for dx, dy, _ in _NEIGHBOURS))
@@ -89,10 +90,23 @@ class LavaWays:
                 wade += _WET_STEP
             else:
                 return None
+            if wade and not self._way_out(_advance(point, move, reach), move, wade, here, closer):
+                return None
             worst = max(worst, wade)
         if not self.grid.terrain_step_clear(point, _advance(point, move, _FAR + worst), include_lava=False):
             return None
         return worst
+
+    def _way_out(self, landing, move, wade, here, closer):
+        """Whether the walk out of the lava leads on: `LavaView.escapes` takes the
+        nearest shore and leaves out a strip that ends within its next step."""
+        beyond = wade
+        while beyond < COMBAT_GUARD_STEP:
+            beyond += _WET_STEP
+            if self._label(planner.cell_at(*_advance(landing, move, beyond))) not in closer:
+                return False
+        return not any(self._label(planner.cell_at(*_advance(landing, side, step * _WET_STEP))) == here
+                       for side in range(1, 9) for step in range(1, round(wade / _WET_STEP) + 2))
 
     def _soft_field(self, here, closer):
         """Steps from each cell of a bank to the nearest place for such a dash (once for each bank)."""
@@ -361,9 +375,14 @@ class LavaWays:
             began = perf_counter()
             soft = self._soft_field(here, closer)
             until += perf_counter() - began
-            if self._walk_left(soft, start) < math.inf:
+            distance = self._walk_left(soft, start)
+            if distance < math.inf:
                 if plan is not None:
                     plan.stop_taps()
+                    if distance < plan.soft_left - _SAMPLE:
+                        plan.soft_left, plan.soft_stall = distance, 0
+                    else:
+                        plan.soft_stall += 1
                 return search(lambda point: self._walk_left(soft, point))
 
         def available(link):
@@ -481,6 +500,7 @@ class BankPlan:
         self.skipped = {}  # launch: decisions it is still left out
         self.skips = defaultdict(int)
         self.tap_failures = defaultdict(int)
+        self.soft_left, self.soft_stall = math.inf, 0
         self.stop_taps()
 
     def stop_taps(self):

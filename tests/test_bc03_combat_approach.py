@@ -91,6 +91,7 @@ def test_live068_approach_crosses_from_the_stuck_pose(live068_bank, stride):
     policy.configure_bank_pulses(guard)
     navigator = navigation.Navigator({}, {})
     hero = obs["hero"]
+    hero["hp"] = 100  # a wet landing (277) needs to know that he can afford it
     crossing = None
     swings = {}
     for step in range(1, 221):
