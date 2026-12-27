@@ -21,3 +21,11 @@ Fewer hits by the saw blades (`SawTrapWeapon`): 20 HP a hit, 18 hits (360 HP) in
 HP lost to blades in a visit to a room with saws: 360 HP in 8 visits, 45 a visit. After five such visits pass at 22 or less; revert if he loses more HP a minute there than before.
 ## Later
 Keep off the stretch in front of a launcher whose line he has seen, as a player would; the blades come every 3 s.
+## Reviews
+**Grok (`ce79a5b9`): merge after fixes.** Poses on open floor, with other blades, gas and a Snakestone's fan: no hit.
+- *The arrival was reckoned with 844 or 556 units a second instead of 700* (its lane is not as long as it is wide): fixed. It changes nothing in the closed loop: 27 hits in 162 starts (windows of 6 and 8 s, two seeds) before and after, 566 and 565 swings.
+- *Hits with a row up.* Seen: he dashes across a blade that is just passing him to get out of the way of the second one, and is touched in the first 0.05 s of the dash. Rare, left. The other hits left over have no row: the blade starts beside him, or the window begins with it on the way.
+- *One window of live117 is worse with rows* (0 and 2 hits). Over all windows the rows gain clearly; see also Codex's count below.
+- *He dashes where a walk might do*, at 175 to 350 units: with 0.1 s between decisions the walk is just too slow or nearly so; left.
+- *Room 73 of live116 shows the blade in few crops*: its HP changes fit two clip offsets about as well (0.85 and 0.84), so those crops prove nothing either way.
+**Codex** ran out of usage before its report; its last note: over three seed pairs 68 hits without rows, 15 with them, swings 469 and 471.

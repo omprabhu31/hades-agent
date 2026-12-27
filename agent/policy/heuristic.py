@@ -2045,6 +2045,18 @@ class _FlyingBolt(_RangedZone):
                 return 0.0
         return self.clearance(end, end)
 
+    def arrives(self, along):
+        """Seconds until it reaches a hero so far ahead of its middle."""
+        return (along - self.margin) / (self.forward_reach / _SHOT_LOOKAHEAD)
+
+
+@dataclass(frozen=True)
+class _SawBlade(_FlyingBolt):
+    """Longer than wide, or wider than long: its lane does not begin and end `margin` from its middle."""
+
+    def arrives(self, along):
+        return (along - (self.margin - self.near)) / _SAW_SPEED
+
 
 @dataclass(frozen=True)
 class _BallistaBolt(_FlyingBolt):
@@ -2118,8 +2130,8 @@ def _shot_zone(shot, seconds) -> _FlyingBolt | None:
     normal = math.sin(angle), math.cos(angle)
     if shot["kind"] == _SAW_ROW:
         margin, length = _saw_reach(normal), _saw_reach((normal[1], normal[0]))
-        return _FlyingBolt((x, y), margin, (normal,), spread=_SHOT_TURN,
-                           forward_reach=_SAW_SPEED * seconds + length - margin, near=margin - length)
+        return _SawBlade((x, y), margin, (normal,), spread=_SHOT_TURN,
+                         forward_reach=_SAW_SPEED * seconds + length - margin, near=margin - length)
     kind, half, speed, passed = _FlyingBolt, _SHOT_MARGIN, _SHOT_SPEED, _SHOT_PASSED
     if shot["kind"] == _BALLISTA_ROW:
         kind, half, speed, passed = _BallistaBolt, _BALLISTA_MARGIN, _BALLISTA_SPEED, _BALLISTA_PASSED
@@ -7011,8 +7023,7 @@ class HeuristicPolicy:
                 dx, dy = position[0] - x, position[1] - y
                 along, across = dx * normal[1] - dy * normal[0], abs(dx * normal[0] + dy * normal[1])
                 out = margin + max(0.0, along) * _SHOT_TURN - across
-                speed = zone.forward_reach / _SHOT_LOOKAHEAD
-                late |= (along - margin) / speed <= (out + walk) / _HERO_SPEED
+                late |= zone.arrives(along) <= (out + walk) / _HERO_SPEED
                 # A dash straight away from the bolt stays in front of it.
                 zone = replace(zone, forward_reach=zone.forward_reach + reach)
             elif all(zone.clearance(position, LavaView.end(position, move, reach)) >= 1

@@ -105,6 +105,12 @@ def test_he_dashes_when_a_walk_is_too_late():
     assert policy._shot_threats({"shots": [row(-450, 0, 0)]}, (0, 0))[1:] == (True, False)
 
 
+@pytest.mark.parametrize("direction, length", [(0, 160.5), (90, 88.5)])
+def test_its_arrival_is_that_of_its_front_at_its_own_speed(direction, length):
+    # The middle to the front, 4 units and the rounding, and his own half length on that axis.
+    assert _shot_zone(row(0, 0, direction), _SHOT_LOOKAHEAD).arrives(length + 350) == pytest.approx(0.5, abs=0.001)
+
+
 def test_he_does_not_walk_into_its_way():
     base = act(warm(enemy=(0, -700)), enemy=(0, -700))
     assert base[:2] == (3, IDLE)
