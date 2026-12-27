@@ -1,5 +1,5 @@
 # 276: over the lava to a target that hovers
-Status: IN REVIEW
+Status: DONE
 Owner: lead (Claude)
 
 ## Goal
@@ -10,21 +10,32 @@ In Asphodel he crosses to the enemies' bank soon, also when his target hovers ov
 - The crossing by the map (262) was asked 133 times before the stall it waits for (48 decisions without progress), which a few steps along his own bank reset. When it was allowed, 30 of 42 times the target hovered over the lava, on no bank, so there was nowhere to cross to (`runtime/analysis/275/cross.py`).
 
 ## Change
-- `heuristic._lava_bank_goal`: a target on a bank is the goal, as before. For a hovering one the goal is the nearest enemy on a bank he can get to, else the dry place nearest to the target within 230 units (`LavaWays.beside`).
-- For a hovering target the crossing begins after 12 decisions without progress, not 48. For others nothing changes: with 12 for all, the takeoffs a few units wide (206) went wrong more often.
-- The ordinary route search finds a route for a hovering target every few decisions and loses it again, and each time it turned him round on the way to the launch. While the crossing is due (`_lava_bank_stalled`) it goes on; once a launch has failed the route search has its turn again.
-- `LavaWays._field`: the way to a launch, and the choice of the launch, go by the distance along the bank, not the straight line, which led him to and fro in a corner. 5 ms once for each launch, then kept (32).
+- `heuristic._lava_bank_goal`: a target on a bank is the goal, as before. For one over the lava it is the dry place nearest to it within 230 units on a bank he can get to, else the enemy nearest to it on such a bank. If he can strike it from his own bank, or somebody else stands there, he does not cross.
+- `heuristic._crossing_due`: for a target over the lava the crossing begins after 12 decisions without progress, not 48. The goal is kept until he is over or has hurt somebody. For targets on a bank the wait is as before.
+- The ordinary route search finds a route for a hovering target every few decisions and loses it again, and each time it turned him round on the way to the launch. While the crossing is due it goes on; once a launch has failed the route search has its turn again.
+- `LavaWays._field`: the choice of the launch, the walk to it and the check that he gains ground go by the distance along the bank, not the straight line, which led him to and fro in a corner. This holds for every target. A field takes about 5 ms (up to 9 on the largest map); one is made for each launch and one for his own place every 100 units, outside the time limit of the search.
 
 ## Evidence (models, not live play)
 `runtime/analysis/276/sim.py`: the whole policy in the recorded visit, enemies on their recorded tracks, no stones to cast, at most 120 s, 12 seeds:
 
 | | won | mean s | HP lost |
 |---|---:|---:|---:|
-| before | 3 of 12 | 102.6 | 61.7 |
-| 276 | 12 of 12 | 41.7 | 18.5 |
+| before | 4 of 12 | 100.5 | 59.5 |
+| 276 | 12 of 12 | 41.9 | 17.8 |
 
-No step or landing in lava. The four visits of 262's model, whose Wave-Makers stand on banks, 12 seeds (`runtime/analysis/276/m262.sh`, `m262.py`), won and mean s, before and now: live107 B_Combat07 12 of 12 in 80.4, 11 of 12 in 85.9; live108 B_Combat05 9 of 12 in 89.3, 7 of 12 in 83.2; live108 B_Combat07 9 of 11 in 62.7, 10 of 11 in 68.0; live116 B_Combat05 11 of 11 in 18.3, 11 of 11 in 16.6. That is no gain and no clear loss; the runs depend on the time each search gets, so the same seed differs from run to run.
-The narrow takeoff of 206 over 20 seeds (`runtime/analysis/276/t206.py`): 18 the same number of decisions, two later (160 to 181, 184 to 188).
+No step or landing in lava. The four visits of 262's model, whose Wave-Makers stand on banks (`runtime/analysis/276/m262.sh`, `m262.py`), won and mean s, before and now: live107 B_Combat07 12 of 12 in 80.4, 12 of 12 in 72.1; live108 B_Combat05 9 of 12 in 89.3, 10 of 12 in 77.7; live108 B_Combat07 9 of 11 in 62.7, 10 of 11 in 71.7; live116 B_Combat05 11 of 11 in 18.3, 11 of 11 in 16.2. No clear difference: 41 of 46 before, 43 now. The runs depend on the time each search gets, so the same seed differs from run to run.
+The narrow takeoff of 206, 20 seeds (`runtime/analysis/276/t206.py`): as before but for two seeds, 160 to 198 decisions and 184 to 188 (once over the test's 200, with five processes running).
+
+## Reviews
+Grok and Claude: merge after fixes. All fixed by the lead, tested, not re-reviewed:
+- the short wait stayed in force when the target changed to one on a bank (both, high/medium);
+- the goal could lie on his own bank, or change with every decision (both, high);
+- he dashed past an enemy he could strike (Claude, high);
+- a launch was given up while he gained ground along the bank (Claude, medium);
+- launches at the very shore were outside their own field (both, medium);
+- a field was made anew for every cell he entered (both, medium): now every 100 units;
+- the tests did not notice 11 of 13 changes to the code (Claude, medium). Nine changes tried on the new tests: all noticed.
+Not changed: the two fields can add about 10 ms to a decision of about 100 ms, a few times in a room.
 
 ## Scope
 `agent/policy/heuristic.py`, `agent/policy/lava_ways.py`, `tests/test_lava_ways.py`.
