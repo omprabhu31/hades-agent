@@ -1829,14 +1829,14 @@ _UNSEEN_ROOM = 350.0  # open floor ahead while Hades is unseen: a dash and a lit
 _POOL_NEAR = 900.0
 # With the poison still fresh he goes farther: a dose just taken costs some 60 HP.
 _POOL_FAR, _POOL_GAIN = 1500.0, 1.5  # as long as so many seconds of it are saved
-_POOL_CLOSE = 400.0  # of a pool: a dose hurts from 0.85 s on, and the pool takes it before that
+_POOL_CLOSE = 700.0  # of a pool: a dose hurts from 0.85 s on, and the pool takes it soon after
 _PUDDLE_SIDE = 1.0  # seconds without a step round a puddle, after which either side will do
 _PUDDLE_WALK = 90.0  # units to the edge of a puddle, from which on he dashes
 # Its prompt shows from 170. From some sides the map lets him no nearer than 147 (D_Mini03).
 _POOL_REACH = 120.0, 150.0
 _POOL_REPLAN = 1.0
 _POOL_PATIENCE = 1.5  # without getting nearer, or at the prompt without a cure
-_POOL_REST = 5.0  # then he leaves that pool alone for so long
+_POOL_REST = 1.0  # then he leaves that pool alone for so long
 _POOL_BODY = 90.0
 _BULL_GAP = 0.3  # out of view for longer, he may have leapt (a leap's wind-up is drawn for 0.41 s)
 _BULL_COMBO = 6.0  # no combo lasts longer
@@ -7497,10 +7497,10 @@ class HeuristicPolicy:
         self._puddles.observe(_room_visit(obs), self._game_now, position, bool(hero.get("poisoned")),
                               visible_hud(obs).get("hp"), obs.get("enemies"), self._cue_view.lost_sight)
         pools = self._pools_near(obs, hero, position)
-        if any(math.dist(position, unit_position(pool)) <= _POOL_CLOSE for pool in pools):
-            return [], False
         shaken = not pools  # else the way to a pool comes first
-        zones = [_PuddleZone(place, clear, y_scale=scale) for place, clear, scale in self._puddles.zones(shaken)]
+        # The way to a pool leads through those beside it, see `_way_to_pool`.
+        zones = [_PuddleZone(place, clear, y_scale=scale) for place, clear, scale in self._puddles.zones(shaken)
+                 if all(math.dist(place, unit_position(pool)) > _POOL_CLOSE for pool in pools)]
         # A walk that takes longer than the time between two doses costs one more.
         return zones, any((1 - zone.clearance(position, position)) * zone.margin * zone.y_scale > _PUDDLE_WALK
                           for zone in zones)

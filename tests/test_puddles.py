@@ -101,8 +101,10 @@ def test_while_poisoned_the_shaken_ground_counts_too():
     look(puddles, 1.0, [SHAKES])
     assert puddles.zones(shaken=True) == []
     look(puddles, 2.0, [brute()], poisoned=True)
+    assert len(puddles.zones(shaken=True)) == 1  # first out of the one he stands in
+    look(puddles, 2.3, [brute()], at=(-170.0, 0.0), poisoned=True)
     assert ((150.0, 0.0), _SHAKEN, Y_SCALE) in puddles.zones(shaken=True)
-    look(puddles, 3.0, [brute()])  # cured
+    look(puddles, 3.0, [brute()], at=(-170.0, 0.0))  # cured
     assert len(puddles.zones(shaken=True)) == 1
 
 
@@ -208,18 +210,19 @@ def test_he_gets_past_a_puddle_with_and_without_a_dash(monkeypatch, dash):
 
 
 def test_the_shaken_ground_counts_only_without_a_pool_to_go_to(monkeypatch):
-    shake = (120.0, 0.0)
+    shake = (80.0, 0.0)
     known(monkeypatch, [], [shake])
-    last = [fight(lambda t: [], poisoned_at=0, seconds=1.0, pool=pool)[-1][1] for pool in (None, (700.0, 0.0))]
+    last = [fight(lambda t: [], poisoned_at=0, seconds=1.0, pool=pool)[-1][1] for pool in (None, (790.0, 0.0))]
     assert depth(last[0], shake, _SHAKEN) <= 1
     assert last[1][0] > 250  # through it, to the pool
 
 
-def test_a_puddle_beside_the_pool_does_not_keep_him_from_the_cure(monkeypatch):
-    pool = (600.0, 0.0)
-    known(monkeypatch, [(450.0, 0.0)])
+@pytest.mark.parametrize("far, puddle", [(600.0, 450.0), (900.0, 600.0)])
+def test_a_puddle_beside_the_pool_does_not_keep_him_from_the_cure(monkeypatch, far, puddle):
+    pool = (far, 0.0)
+    known(monkeypatch, [(puddle, 0.0)])
     acts = fight(lambda t: [], poisoned_at=0, seconds=2.0, pool=pool)
-    assert any(math.dist(place, pool) < 170 for t, place, *_ in acts if t < 1.5)
+    assert any(math.dist(place, pool) < 170 for t, place, *_ in acts if t < 1.8)
 
 
 @pytest.fixture
@@ -230,17 +233,17 @@ def geometry():
 
 
 def test_the_way_to_a_pool_leads_round_a_puddle_but_not_round_one_beside_the_pool(geometry, monkeypatch):
-    at, place = (7200.0, 8800.0), (6602.0, 8496.0)
+    at, place = (7500.0, 8700.0), (6602.0, 8496.0)
     ways = []
-    for marks in ([], [(7050.0, 8700.0)], [(6750.0, 8500.0)]):
+    for marks in ([], [(7432.0, 8711.0)], [(6950.0, 8620.0)]):
         known(monkeypatch, marks)
         policy = HeuristicPolicy()
         obs = {"room": {"name": "D_Mini03", "depth": 40, "combat": True}, "hud": {}, "enemies": [], "traps": [],
                "hero": {"x": at[0], "y": at[1], "angle": 0, "hp": 100, "maxHp": 200, "poisoned": True},
                "interactables": [{"id": 9, "kind": "curePool", "ready": True, "x": place[0], "y": place[1]}],
                "doors": [{"id": 549023, "x": 6857.4, "y": 8275.9}], "elapsed_frames": 2,
-               "view": {"x": at[0], "y": at[1], "halfWidth": 1066, "halfHeight": 600}}
+               "view": {"x": at[0], "y": at[1], "halfWidth": 1366, "halfHeight": 900}}
         policy.act(obs)
         assert policy._combat_approach.terrain_view(obs)[2][0]
-        ways.append(policy._pool_route and policy._pool_route[1])
+        ways.append(policy._way_to_pool(obs, at, obs["interactables"][0]))
     assert ways[0] and ways[1] != ways[0] and ways[2] == ways[0]

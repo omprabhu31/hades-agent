@@ -73,7 +73,7 @@ class Puddles:
         elif self._stronger is None:
             self._stronger = level, now
         else:
-            # The next tick is as strong again: a dose, no blow.
+            # The next tick is stronger than before, too: a dose, no blow.
             confirmed, since = self._stronger
             if self._level:  # the first tick is the dose that `poisoned` told of
                 taken = since - _TAKES_HOLD - _TICK / 2
@@ -103,9 +103,11 @@ class Puddles:
     def zones(self, shaken=False) -> list[tuple]:
         """(place, half width, height as a share of the width) of every puddle he knows of.
 
-        `shaken`: while poisoned, also the ground where others are likely to lie."""
+        `shaken`: while poisoned, also the ground where others are likely to lie,
+        unless he stands in one he knows of: between the two he would find no way out."""
         known = [(place, CLEAR, Y_SCALE) for place, _ in self._marks]
-        if shaken and self._dosed > -math.inf:
+        if (shaken and self._dosed > -math.inf
+                and not any(self._inside(mark, self._trail[-1][1]) for mark in self._marks)):
             known += [(place, _SHAKEN, Y_SCALE) for _, place in self._shaken]
         return known
 
