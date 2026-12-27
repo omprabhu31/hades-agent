@@ -67,3 +67,10 @@ Grok: merge after fixes. The same override, the same test, and the time for a de
 - The dash does not know a Satyr's dart lanes; that is so for every use of `_safe_dash`.
 - The model has only Snakestones. The check in the game has to show what the longer fights cost.
 
+
+## 287: counting every beam (tried on 27 December, dropped)
+live120's second attempt died in D_Combat03 (depth 43) with 224 HP and two Death Defiances at the door: 204 HP to beams, 143 to the brutes' puddles, 70 to a gas trap (before 280), 60 to saws.
+- `burns` counts one burn a tick for a fan, but each beam burns by itself: with two beams on him 50 of 101 ticks had two burns, with three or four up to four (`runtime/analysis/287/pertick.py`, live114 to live120).
+- Counting them, and with it a swing worth no burn, a dash worth one and a way played 1.7 s ahead, looked 15 to 25% better in the rooms it was chosen on. On fresh seeds it was not: 131.0 HP a fight on main, 130.1 with it
+  (128 fights each, four rooms, `runtime/analysis/287/sim.py`, seeds 100 to 115), and the fights took 15% longer. Dropped, no code changed.
+- Launches out of the picture: 9 of 498 in live114 to live120; 60 of 1,067 HP came from them (`287/unseen.py`), 52 of these in this one visit, where two crystals above the picture closed on him. No reason to touch the gates.

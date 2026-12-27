@@ -33,6 +33,7 @@ from agent.policy import snakestones
 from agent.policy import pits
 from agent.policy import styx
 from agent.policy.elysium_splitter import SplitterThreat
+from agent.policy.fetch_stones import PICKUP_REACH, StoneFetch, detour_budget
 from agent.policy.pest_bombs import THROWERS, PestBombs
 from agent.policy.puddles import GasClouds, Puddles
 from agent.policy.wrath import Wrath
@@ -2837,6 +2838,8 @@ class HeuristicPolicy:
         # Game time from the bridge frame, and the recent decision lengths
         # in this room (see _observe_frame).
         self._game_now = 0.0
+        self._stones = StoneFetch()
+        self._stone_target = self._stone_context = None
         self._decision_index = 0
         self._frame_room: tuple | None = None
         self._chariot_samples: dict[int, tuple[tuple[float, float], float, float]] = {}
@@ -3869,6 +3872,8 @@ class HeuristicPolicy:
         self.known_enemies = raw_obs.get("enemies")
         self._follow_search()
         self._observe_frame(raw_obs)
+        self._stones.observe(self._frame_room, self._game_now, hud.get("castAmmo"),
+                             raw_obs.get("pickups"), self._cue_view.drawn)
         if self.config.use_call:
             self._observe_call(raw_obs, hud, bars)
         if room == "B_Boss01" and self._protective_dash_ready:
@@ -3988,7 +3993,7 @@ class HeuristicPolicy:
             self._on_bank(position)
         self._narrow_stuck_bank(raw_obs, position)
         self._sword_opening = None
-        movement, button, aim = self._choose(raw_obs, hero, hud, position)
+        movement, button, aim = chosen_action = self._choose(raw_obs, hero, hud, position)
         planned_pulse = (movement, button) if self._following_approach and self.approach_pulse else None
         search_hold = self._following_approach and self._combat_approach.escalation_holding
         if not self._adjacent_turn_move:
@@ -4117,6 +4122,16 @@ class HeuristicPolicy:
         # Unstick and the navigator must not turn a step off the spears back.
         self.reflex_movement |= off_spears
         self._call_danger |= off_spears
+        # A Bloodstone can replace only the ordinary action that made it
+        # through the escape and terrain guards. Its own short step is checked too.
+        if (self._stone_context is not None and (movement, button, aim) == chosen_action
+                and not (self._orbited or off_spears or self._spawn_walks is not None)):
+            fetch = self._fetch_stone(raw_obs, hero, hud, position, chosen_action, *self._stone_context)
+            if fetch is not None:
+                movement, button, aim = fetch
+                self._combat_approach.pause()
+                self._opening_cast = None
+                check_walk = self._ranged_walk_check
         walk = button
         if not off_spears:  # a cast would root him on the line he is crossing
             movement, button, aim = self._cast_on_approach(movement, button, aim)
@@ -11704,6 +11719,7 @@ class HeuristicPolicy:
     def _choose(
         self, obs: dict, hero: dict, hud: dict, position: tuple[float, float] | None,
     ) -> tuple[int, int, int]:
+        self._stone_target = self._stone_context = None
         facing = math.radians(hero.get("angle") or 0.0)
         hazards = nearest_units(hero, [*obs.get("traps", []), *obs.get("breakables", [])])
         targets = nearest_units(hero, [enemy for enemy in obs.get("enemies", [])
@@ -12238,6 +12254,8 @@ class HeuristicPolicy:
         # The volley step (145) first, then the beam pass (146), which is final.
         action = self._witch_volley_step(action, obs, position, targets, fuses)
         action = self._off_brimstone(obs, position, action, fuses)
+        if action == preferred and self._stone_target is not None:
+            self._stone_context = targets, fuses, shield_spins
         if action == preferred and action[0] and action[1] == IDLE and not (ranged or shield_spins or self._strafed):
             shown = [row for row in targets
                      if _in_view(hero, _room_visit(obs)[0] or "", row[3], margin=0, view=obs.get("view"))]
@@ -12246,6 +12264,108 @@ class HeuristicPolicy:
                 obs, hud, position, facing, shown, targets, fuses, action[0])
             self._opening_cast = action, aim, exposed, (_room_visit(obs), shown[0][3].get("id")) if shown else None
         return action
+
+    def _fetch_stone(self, obs, hero, hud, position, action, targets, fuses, shield_spins):
+        room = obs.get("room") or {}
+        visit = _room_visit(obs)
+        ammo = hud.get("castAmmo")
+        target = self._stone_target
+        if (room.get("combat") is not True or position is None or ammo is None
+                or room.get("name") == "C_MiniBoss02" or hero.get("poisoned")
+                or target[3].get("lastSeen") or self._cue_view.off_screen(target[3].get("id"))
+                # Hades faded, and the wind-ups that a boss's own rule answers only later on
+                or self._in_styx() and self._styx.unseen
+                or any(row[3].get("boss") and row[3].get("windup") and row[3].get("name") != "Hades"
+                       and not (row[3].get("name") or "").startswith("Hydra") and not row[3].get("lastSeen")
+                       for row in targets)
+                or (room.get("name") == "D_Boss01" and not any(
+                    row[3].get("name") == "Hades" and not row[3].get("lastSeen")
+                    and not self._cue_view.off_screen(row[3].get("id")) for row in targets))
+                or action[1] not in (IDLE, ATTACK, SPECIAL) or self._petrify_press or self._crossing or self._strafed
+                or self.reflex_movement and not self._following_approach
+                or self._combat_approach.escalation_holding and self._following_approach
+                or self._stall_origin is not None or self._sword_chain or self._weave_lock_left
+                or self._beam_left or self._brimstones.beams or self._wave_commitment is not None
+                or self._fans.fans or self._wrath.live(self._game_now) or self._pest_bombs.live(self._game_now)
+                or self._petrify_shots.shots or self._touchdowns or self._ranged_terrain_unknown
+                or ((visit[0] or "").startswith("C_") and (
+                    self._arrow_lines or self._bow_steps[1] is not None or self._spears
+                    or self._theseus_lines(obs, position, 0.0) or self._spear_aimed is not None  # in this order
+                    or self._splitter_orbs[1]
+                    or any(self._visible_flame_wheel(row[3]) for row in targets)))
+                or self._previous_button in (DASH, CAST) or self._dash_rests()):
+            return None
+
+        stones = self._stones.visible
+        if not stones:
+            self._stones.active = None
+            return None
+
+        # Use the same terrain and hazard footprints as an approach. A pickup
+        # is optional, so require dry ground and a clear line to the stone too.
+        _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
+        if (visit[0] or "").startswith("B_") and not aligned:
+            return None  # the other bank is not distinguishable without its map
+        zones, _ = planner.combat_zones(obs)
+        zones.extend((*unit_position(row[3]), _CHARIOT_CONTACT if
+                      enemy_threat_class(row[3]) == "chariot" else 95.0)
+                     for row in targets if not row[3].get("lastSeen")
+                     and not self._cue_view.off_screen(row[3].get("id")))
+        windups = []
+        for row in targets:
+            pose = (row[3].get("windup") or {}).get("name")
+            if pose and not row[3].get("lastSeen"):
+                windups.append(_RangedZone(unit_position(row[3]), _HYDRA_SLAM_CLEARANCE, y_scale=_HYDRA_SLAM_Y_SCALE)
+                               if pose == _HYDRA_LUNGE_POSE else
+                               _RangedZone(unit_position(row[3]), max(350, _LUNGE_REACH.get(pose, 0))))
+        threats = (*self._lava_ranged, *shield_spins, *self._wave_lanes, *windups)
+
+        def clear(end):
+            if aligned:
+                start, finish = planner.transform(position, mirror), planner.transform(end, mirror)
+                if not grid.terrain_step_clear(start, finish) or not gap_step_clear(grid, start, finish):
+                    return False
+            return (not (self._lava_view and self._lava_view.intervals(position, end))
+                    and planner.RoomGrid.zones_clear(position, end, zones, escape=True, tight=True)
+                    and _beam_step_clear(position, end, [], fuses)
+                    and all(zone.clearance(position, end) >= 1 for zone in threats))
+
+        stride = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._held_decision_seconds)
+        prior = self._ranged_walk_check
+
+        def step_clear(move):
+            return (move not in self._failed_moves and (prior is None or prior(move))
+                    and (self._gap_veto is None or self._gap_veto(move))
+                    and self._wave_walk_clear(position, move) and clear(LavaView.end(position, move, stride)))
+
+        def step(point):
+            gap = math.dist(position, point)
+            # He need not stand on it: many lie at the feet of the enemy they fell from, or against a wall.
+            touch = 1 - PICKUP_REACH / max(gap, PICKUP_REACH)
+            if not clear(tuple(a + (b - a) * touch for a, b in zip(position, point))):
+                return 0
+            heading = aim_sector(math.atan2(position[1] - point[1], point[0] - position[0]))
+            for turn in (0, 1, -1):
+                move = (heading + turn) % AIM_SECTORS + 1
+                end = LavaView.end(position, move, stride)
+                if ((_point_segment_distance(point, position, end) <= PICKUP_REACH
+                     or math.dist(point, end) < gap - 1)
+                        and step_clear(move)):
+                    return move
+            return 0
+
+        in_reach = target[0] <= self.config.attack_range and self._adjacent_attack_clear(obs, position, target)
+        budget = detour_budget(hud.get("traits"), ammo, _HERO_SPEED, all_on_floor=self._stones.all_on_floor)
+        if in_reach and not budget:
+            return None
+        move = self._stones.choose(self._game_now, position, stones, unit_position(target[3]),
+                                   in_reach, budget, step)
+        if not move:
+            return None
+        self._following_approach = self.approach_pulse = self.reflex_movement = False
+        self._sword_opening = None
+        self._ranged_walk_check = step_clear
+        return move, IDLE, action[2]
 
     def _opening_cast_aim(self, obs, hud, position, facing, shown, targets, fuses, move):
         """The aim of a cast at the nearest enemy on screen, if that is a
@@ -12957,6 +13077,8 @@ class HeuristicPolicy:
                                          and self._adjacent_attack_clear(obs, position, row)), None)
         if adjacent is not None:
             target = adjacent
+        if (source is None and spawner is None and local_spawner is None and not lava):
+            self._stone_target = target
 
         distance = target[0]
         angle = _bearing(target, facing)
