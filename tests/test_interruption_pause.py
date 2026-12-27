@@ -1202,7 +1202,7 @@ def test_a_starved_process_does_not_take_its_own_release_for_a_persons(rig, rest
     assert stall_rig(rig).wait(run_agent.ObservationStalled(7, 2.0)) < 3.0
 
 
-@pytest.mark.parametrize("late", [0.0, 0.3, 0.8])
+@pytest.mark.parametrize("late", [0.0, 0.3, 0.8, 1.6])
 @pytest.mark.parametrize("released", [False, True], ids=["held", "released before the pause"])
 def test_the_agents_own_release_may_count_as_input_late(rig, restore_bridge, monkeypatch, late, released):
     rig.controller.apply(Action("left"))
@@ -1210,8 +1210,8 @@ def test_the_agents_own_release_may_count_as_input_late(rig, restore_bridge, mon
         rig.controller.release_all()
     monkeypatch.setattr(run_agent, "hid_idle_seconds",
                         lambda: rig.clock.now - late if rig.clock.now >= late else rig.clock.now + 30.0)
-    pause = stall_rig(rig)
-    assert pause.wait(run_agent.ObservationStalled(7, 2.0)) < 3.0
+    pause = stall_rig(rig, back_at=3.0)  # still down when the release counts
+    assert pause.wait(run_agent.ObservationStalled(7, 2.0)) < 4.5
     assert pause.bridge.speeds == [0.1, 1.0]
 
 

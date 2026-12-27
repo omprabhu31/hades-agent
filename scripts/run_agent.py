@@ -430,7 +430,7 @@ FOCUS_SETTLE_S = 0.5  # between bringing Hades to the front and sending keys
 # tenth of its speed meanwhile, and the hero may be standing in lava: the usual
 # 20 s cost him 31 health in live114 (handoff 254).
 STALL_QUIET_S = 1.0
-OWN_INPUT_S = 1.0  # so long after it was sent the agent's own input may count as new: the Mac is overloaded then
+OWN_INPUT_S = 2.0  # so long after it was sent the agent's own input may count as new: the Mac is overloaded then
 
 
 class PauseStopped(InputStopped):
