@@ -51,6 +51,7 @@ def rig(monkeypatch, tmp_path):
     events = []
     cleanup = {}
     monkeypatch.setattr(run_agent, "time", clock)
+    monkeypatch.setattr("agent.input.controller.time", clock)
     monkeypatch.setattr(run_agent, "hid_idle_seconds", clock.monotonic)
     monkeypatch.setattr(run_agent, "running_game_pids", lambda: [1])
     monkeypatch.setattr(run_agent, "FOCUS_SETTLE_S", 0.0)  # has its own test
@@ -515,7 +516,7 @@ def test_focus_unavailable_can_be_retried(rig):
         raise FocusUnavailable("another app still has focus")
 
     pause.refocus = temporarily_unavailable
-    assert pause.wait(InputOverride("foreground")) == pytest.approx(0.4)
+    assert pause.wait(InputOverride("foreground")) == pytest.approx(0.5)  # with the resync's hold
     assert rig.events == ["interrupted", "refocus", "input_resync",
                           "watchdog reset", "resumed"]
 
@@ -1202,11 +1203,53 @@ def test_a_starved_process_does_not_take_its_own_release_for_a_persons(rig, rest
 
 
 @pytest.mark.parametrize("late", [0.0, 0.3, 0.8])
-def test_the_agents_own_release_may_count_as_input_late(rig, restore_bridge, monkeypatch, late):
+@pytest.mark.parametrize("released", [False, True], ids=["held", "released before the pause"])
+def test_the_agents_own_release_may_count_as_input_late(rig, restore_bridge, monkeypatch, late, released):
     rig.controller.apply(Action("left"))
+    if released:
+        rig.controller.release_all()
     monkeypatch.setattr(run_agent, "hid_idle_seconds",
                         lambda: rig.clock.now - late if rig.clock.now >= late else rig.clock.now + 30.0)
-    assert stall_rig(rig).wait(run_agent.ObservationStalled(7, 2.0)) < 3.0
+    pause = stall_rig(rig)
+    assert pause.wait(run_agent.ObservationStalled(7, 2.0)) < 3.0
+    assert pause.bridge.speeds == [0.1, 1.0]
+
+
+def test_the_game_is_slowed_down_at_once(rig, restore_bridge, monkeypatch):
+    rig.controller.apply(Action("left"))
+    monkeypatch.setattr(run_agent, "hid_idle_seconds", lambda: rig.clock.now + 30.0)
+    pause = stall_rig(rig)
+    slowed = []
+    command = pause.bridge.command
+    pause.bridge.command = lambda *a, **k: (slowed.append(rig.clock.now), command(*a, **k))
+    pause.wait(run_agent.ObservationStalled(7, 2.0))
+    assert slowed[0] == 0.0
+
+
+def test_a_resync_cut_short_is_the_agents_own_input_too(rig, restore_bridge, monkeypatch):
+    """Hades loses the focus for a moment while the movement keys go down."""
+    sent, resync, cut = [0.0], rig.controller.resync, []
+    key = rig.backend.key
+    monkeypatch.setattr(rig.backend, "key", lambda *a: (sent.append(rig.clock.now), key(*a)))
+    monkeypatch.setattr(run_agent, "hid_idle_seconds", lambda: rig.clock.now - sent[-1])
+
+    def cut_short(**options):
+        resync(**options)
+        if not cut:
+            cut.append(rig.clock.now)
+            raise InputOverride("Hades is no longer the foreground application.")
+
+    monkeypatch.setattr(rig.controller, "resync", cut_short)
+    assert stall_rig(rig).wait(run_agent.ObservationStalled(7, 2.0)) < 5.0
+    assert cut
+
+
+def test_a_key_pressed_during_the_stall_before_the_pause(rig, restore_bridge, monkeypatch):
+    rig.controller.apply(Action("left"))
+    rig.controller.release_all()
+    rig.clock.now = 5.0  # the stall is seen 5 s later, 2 s after someone typed
+    monkeypatch.setattr(run_agent, "hid_idle_seconds", lambda: rig.clock.now - 3.0)
+    assert stall_rig(rig).wait(run_agent.ObservationStalled(7, 2.0)) >= 17.0
 
 
 @pytest.mark.parametrize("tap, why", [(0.0, None), (0.6, "input")])

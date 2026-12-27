@@ -8,11 +8,13 @@ After a stall of the observation stream that nobody caused, the agent goes on af
 - Of the four since 254, three are longer than 20 s, so the agent must have believed that someone was at the Mac. The log did not say why, so which sign it was is not known.
 - A fault that gives this sign: `own_input`, the time of the agent's own last input, was the clock minus the idle time, read in that order. If the process is held up for more than 0.02 s between the two readings, the agent's own key release later looks newer than that, and so a person's. The same if the release counts as input only after the 0.05 s allowed for it.
 ## Changes
-- `scripts/run_agent.py`: the idle time is read before the clock for `own_input` (and after it for the check, as before), so a delay errs the other way. If a key was down, the agent waits up to 1 s (`RELEASE_SEEN_S`) until its release counts as input. The `resumed` event in `inputs.jsonl` says why the full quiet was asked for (`disturbed`: null, "override", "input", "focus" or the controller's message).
-- `agent/input/controller.py`: `Controller.holding`.
-- `tests/test_interruption_pause.py`: six tests; five fail without the change.
+- `agent/input/controller.py`: `Controller.last_input_at`, stamped after every key, button and cursor move that it sends.
+- `scripts/run_agent.py`: after a stall, input is a person's when it is newer than that stamp plus 1 s (`OWN_INPUT_S`), wherever the stamp comes from: the release at the start of the pause, one made before it, or a resync cut short. The clock is read before the idle time, so a delay between the two only makes input look older. Nothing waits before the game is slowed down any more (0.05 s before). `inputs.jsonl` says why the full quiet was asked for (`disturbed` in `resumed` and `pause_stopped`: null, "override", "input", "focus" or the controller's message).
+- `tests/test_interruption_pause.py`: twelve cases more.
 ## What it cannot do
 - It does not stop the stalls. Those come from load: while a game runs, offline work is now kept to one light process.
-- A person's tap in the first second after a stall can be taken for the agent's own release if that has not counted yet. One who goes on using the Mac is still seen.
+- A person's tap within 1 s of the agent's last input is taken for the agent's own. One who goes on using the Mac, moves the mouse away or covers the game is still seen. New: a tap during the stall itself, before the pause begins, now counts as a person's.
 ## Live check
 Any stall with nobody at the Mac: `disturbed` null and a pause of a few seconds. If a sign is logged, it names the next fault.
+## Reviews
+**Antigravity (`ebc42942`, the first version, which waited for the release to count): merge after fixes.** The wait was skipped when a caller had already released the keys, it held up the slowdown and a STOP by up to 1 s, and a resync cut short looked like a person: all three gone with the stamp. Also taken: `is None` instead of truth, `disturbed` in `pause_stopped`, tests for these cases.

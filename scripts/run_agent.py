@@ -430,7 +430,7 @@ FOCUS_SETTLE_S = 0.5  # between bringing Hades to the front and sending keys
 # tenth of its speed meanwhile, and the hero may be standing in lava: the usual
 # 20 s cost him 31 health in live114 (handoff 254).
 STALL_QUIET_S = 1.0
-RELEASE_SEEN_S = 1.0  # the longest wait for the agent's own releases to count as input
+OWN_INPUT_S = 1.0  # so long after it was sent the agent's own input may count as new: the Mac is overloaded then
 
 
 class PauseStopped(InputStopped):
@@ -500,7 +500,6 @@ class InterruptionPause:
         stalled = isinstance(reason, ObservationStalled)
         # Why the full quiet is asked for: someone else has used the Mac, or covered the game.
         disturbed = None if stalled else "override"
-        own_input = math.inf  # when the last event of the agent's own reached the system
 
         def remaining():
             nonlocal next_game_check
@@ -528,17 +527,17 @@ class InterruptionPause:
             """How long the Mac must be left alone before the game goes on."""
             nonlocal disturbed
             if disturbed is None:
-                # The agent sends nothing while it waits, so any input newer
-                # than its own releases is a person's. The clock is read first
-                # here and last for `own_input`: a delay between the two
-                # readings then never makes the agent's own input look newer.
-                if time.monotonic() - hid_idle_seconds() > own_input + 0.02:
+                # Input well after the last that the agent sent is a person's.
+                # The clock is read first: a delay between the two readings then
+                # never makes the agent's own input look newer than it is.
+                sent = self.controller.last_input_at
+                if time.monotonic() - hid_idle_seconds() > (started + 0.02 if sent is None else sent + OWN_INPUT_S):
                     disturbed = "input"
                 try:
                     self.controller.ensure_safe()
                 except InputOverride as error:
                     disturbed = str(error)
-            return self.idle_s if disturbed else min(self.idle_s, STALL_QUIET_S)
+            return min(self.idle_s, STALL_QUIET_S) if disturbed is None else self.idle_s
 
         def check_activation():
             remaining()
@@ -548,16 +547,7 @@ class InterruptionPause:
                 raise ObservationStalled(reason.frame, None)
 
         try:
-            released = time.monotonic()
-            held = self.controller.holding
             self.controller.release_all()
-            if stalled:
-                time.sleep(0.05)  # until the releases count as input
-                # On an overloaded Mac, which is what stalls the stream, that can take longer.
-                while held and (waited := time.monotonic() - released) < RELEASE_SEEN_S and hid_idle_seconds() > waited:
-                    time.sleep(0.05)
-                idle = hid_idle_seconds()
-                own_input = time.monotonic() - idle
             timeout = min(5.0, remaining())
             # Even if the acknowledgement is lost, the game may have slowed.
             self.cleanup["pause_speed_pending"] = True
@@ -603,7 +593,8 @@ class InterruptionPause:
             self.cleanup["pause_speed_pending"] = False
             remaining()
         except BaseException as error:
-            self.log("pause_stopped", reason=str(error), paused_seconds=time.monotonic() - started, **context)
+            self.log("pause_stopped", reason=str(error), paused_seconds=time.monotonic() - started,
+                     disturbed=disturbed, **context)
             raise
         finally:
             self.active = False
