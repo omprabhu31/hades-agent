@@ -49,6 +49,7 @@ class Bomb:
     thrown: float | None = None  # None: not known
     origin: tuple | None = None  # of a throw he saw
     ring: tuple | None = None  # (place, its age taken from the clock), to know the row again
+    stands: tuple | None = None  # (thrower, thrown) of the throw that an older ring stands for
 
 
 class PestBombs:
@@ -87,8 +88,12 @@ class PestBombs:
             if known is None:
                 # Or it came into the picture before the thrower did. The ring stands for the bomb then, and its
                 # time stays open: of a pair's two rings he cannot say which one is this throw's.
-                if any(bomb.thrown is None and thrown <= bomb.latest - LATEST + STEADY
-                       and math.dist(bomb.place, place) < NEAR for bomb in self._bombs):
+                older = min((bomb for bomb in self._bombs if bomb.thrown is None and (
+                    bomb.stands[0] == ident and abs(bomb.stands[1] - thrown) < SAME if bomb.stands else
+                    thrown <= bomb.latest - LATEST + STEADY and math.dist(bomb.place, place) < NEAR)),
+                    key=lambda bomb: (bomb.stands is None, math.dist(bomb.place, place)), default=None)
+                if older is not None:
+                    older.stands = older.stands or (ident, thrown)
                     continue
                 self._bombs.append(Bomb(place, lands, lands, ident, thrown, origin))
             else:
@@ -128,18 +133,22 @@ class PestBombs:
                 for ring in rings}
         unmarked = [bomb for bomb in self._bombs if bomb.ring is None and bomb.origin is not None]
 
-        def belongs(bomb, place, thrown):
+        def near(bomb, place, may):
             away = math.dist(place, bomb.place)
-            due = abs(thrown - bomb.thrown) < MARKED if ages[place, thrown] else bomb.thrown + RING <= now + STEADY
-            return away if due and away < NEAR else None
+            return away if may and away < NEAR else None
 
         before = list(rings)
-        for bomb, n in pairs(unmarked, belongs):
-            others = sum(not ages[ring] and math.dist(ring[0], bomb.place) < NEAR for ring in before)
-            bomb.place, bomb.ring = before[n][0], before[n]
+        for bomb, n in pairs(unmarked, lambda bomb, place, thrown: near(
+                bomb, place, ages[place, thrown] and abs(thrown - bomb.thrown) < MARKED)):
+            bomb.place, bomb.ring = rings[n][0], rings[n]
             self._time(bomb)
-            if not ages[bomb.ring] and others > 1:  # he cannot say which of them is this throw's
-                bomb.soonest, bomb.latest = now, now - RING + LATEST
+        # An older ring stands for a throw that is left and whose own should be drawn by now. It could be another
+        # throw's too, so its time stays open.
+        for bomb, n in pairs([bomb for bomb in unmarked if bomb.ring is None], lambda bomb, place, thrown: near(
+                bomb, place, not ages[place, thrown] and bomb.thrown + RING <= now + STEADY)):
+            self._bombs.remove(bomb)
+            self._bombs.append(Bomb(rings[n][0], now, now - RING + LATEST, ring=rings[n],
+                                    stands=(bomb.thrower, bomb.thrown)))
         for ring in rings:
             place, thrown = ring
             if ages[ring]:

@@ -300,7 +300,7 @@ local GroundWarningFuse = 0.75
 -- (EnemyWeapons.sjson, GrenadierWeapon). All 69 recorded bombs ended within 14
 -- units of that. The row goes with the bomb's end; should that event be missed,
 -- the time of the lob ends it (60 degrees from 101 up, gravity 1000).
-local BotherBarrel, BotherEndSlack, BotherTimeSlack, BotherNotice = 55, 40, 0.04, 0.1
+local BotherBarrel, BotherEndSlack, BotherTimeSlack, BotherNotice = 55, 40, 0.04, 0.06
 local GroundWarningQueueLimit = 8
 -- Kept on AB so handlers always use the current room's queues.
 local function resetGroundWarnings(room)
@@ -2541,6 +2541,12 @@ local function warningSource(owner, weapon)
   return owner .. ":" .. weapon
 end
 
+local function throwerPose(id)
+  local x, y = loc(id)
+  local ok, degrees = pcall(GetAngle, { Id = id })
+  if type(x) == "number" and type(y) == "number" and ok and type(degrees) == "number" then return x, y, degrees end
+end
+
 local function stageGroundWarning(args, kind)
   if not args.Id then return end
   local state = groundWarningState()
@@ -2573,23 +2579,28 @@ local function stageGroundWarning(args, kind)
                     weapon = args.Weapon, before = before, expected = expected, x = x, y = y,
                     firstEquip = firstEquip,
                     readable = before ~= nil or args.AutoEquip == true, staged = now() }
+  if kind == "GrenadierWeapon" then
+    local fromX, fromY, degrees = throwerPose(args.Id)
+    request.pose = degrees and { x = fromX, y = fromY, degrees = degrees }
+  end
   queue[#queue + 1] = request
   countGroundWarning(state, source, "queued")
   return request
 end
 
--- Where the Bother's marker is drawn and how long, from the thrower at the launch.
--- A notice that comes late says neither when it was thrown nor from where, and
--- the bomb may be over: no row then.
 local function placeBotherRing(request)
-  if now() - request.staged > BotherNotice then return false end
-  local x, y = loc(request.owner)
-  local ok, degrees = pcall(GetAngle, { Id = request.owner })
-  if type(x) ~= "number" or type(y) ~= "number" or not ok or type(degrees) ~= "number" then return false end
+  -- Where the Bother's marker is drawn and until when. The thrower stands still
+  -- and does not turn from 0.05 s before a launch to 0.05 s after it (54
+  -- recorded ones). A notice that comes later, or finds it otherwise, says
+  -- neither when the bomb was thrown nor whereto: no row then.
+  local pose, x, y, degrees = request.pose, throwerPose(request.owner)
+  if not pose or not degrees or now() - request.staged > BotherNotice or math.abs(x - pose.x) > 1
+    or math.abs(y - pose.y) > 1 or math.abs((degrees - pose.degrees + 180) % 360 - 180) > 1 then return false end
   local reach = math.sqrt((request.x - x) ^ 2 + (request.y - y) ^ 2)
   request.ringX = x + math.cos(math.rad(degrees)) * (reach + BotherBarrel)
   request.ringY = y - math.sin(math.rad(degrees)) * (reach + BotherBarrel)
-  request.lasts = math.sqrt(2 * (reach * math.sqrt(3) + 101) / 1000) + BotherTimeSlack
+  -- Counted from the request: the notice may be some frames behind the launch.
+  request.lasts = request.staged - now() + math.sqrt(2 * (reach * math.sqrt(3) + 101) / 1000) + BotherTimeSlack
   return true
 end
 

@@ -23,7 +23,7 @@ def everywhere(place):
 def thrown(ago=0.1, distance=625.0):
     """A bomb thrown from the right at 0.9 s, seen at 1.0; it comes down at (-55, 0)."""
     bombs = PestBombs()
-    bombs.observe(VISIT, 1.0, still, [(5, (distance, 0.0), ago)])
+    bombs.observe(VISIT, 1.0, still, [(5, (distance, 0.0), ago)], (), everywhere)
     return bombs
 
 
@@ -170,11 +170,53 @@ def test_an_older_ring_is_not_taken_for_a_throw_whose_own_is_not_drawn_yet():
     assert new.origin is not None and new.latest == pytest.approx(0.95 + flight(620))
 
 
-def test_of_two_older_rings_he_cannot_say_which_is_the_throw_he_saw():
+@pytest.mark.parametrize("rings", [1, 2])
+def test_older_rings_near_a_throw_he_saw_keep_an_open_time(rings):
+    """He cannot say whether one of them is that throw's, and it may come down at once."""
     bombs = thrown(ago=0.3)  # at 0.7 s, its ring not in the picture
     seen(bombs, 1.05, shows=lambda place: False)
-    seen(bombs, 1.1, ((-55.0, 0.0), 0.5), ((-20.0, 0.0), 0.7))
-    assert len(bombs._bombs) == 2 and all(bomb.soonest == 1.1 for bomb in bombs._bombs)
+    seen(bombs, 1.1, *[((-55.0, 0.0), 0.5), ((-20.0, 0.0), 0.7)][:rings])
+    assert len(bombs._bombs) == rings and all(bomb.soonest == 1.1 for bomb in bombs._bombs)
+    seen(bombs, 1.14, *[((-55.0, 0.0), 0.5), ((-20.0, 0.0), 0.7)][:rings], throwers=[(5, (625.0, 0.0), 0.44)])
+    assert len(bombs._bombs) == rings and bombs.strikes(1.14, still, 0.1) == rings
+
+
+def test_an_older_ring_that_stands_for_a_throw_does_not_hide_the_next_one():
+    bombs, there = thrown(ago=0.3), ((-55.0, 0.0), 0.5)
+    seen(bombs, 1.05, shows=lambda place: False)
+    seen(bombs, 1.1, there)
+    seen(bombs, 1.12, there, throwers=[(6, (640.0, 0.0), 0.42)])
+    assert len(bombs._bombs) == 2
+
+
+def test_an_older_ring_does_not_take_the_place_of_one_whose_time_fits():
+    bombs = PestBombs()
+    seen(bombs, 1.0, shows=lambda place: place[0] < 0)  # the floor at the right is not in the picture yet
+    throw = [(5, (625.0, 0.0), 0.25)]  # should come down at (-55, 0)
+    seen(bombs, 1.1, ((-80.0, 0.0), 0.85), ((-55.0 + 60.0, 0.0), -0.4), throwers=throw)
+    own, = [bomb for bomb in bombs._bombs if bomb.origin is not None]
+    assert own.place == (-80.0, 0.0) and len(bombs._bombs) == 2
+    # Nearer to the expected place than its own ring, and about to land.
+    bombs = PestBombs()
+    seen(bombs, 1.0, shows=lambda place: place[0] < -60)
+    seen(bombs, 1.1, ((-80.0, 0.0), 0.85), ((-50.0, 0.0), -0.4), throwers=throw)
+    assert len(bombs._bombs) == 2 and bombs.strikes(1.1, still, 0.2) == 1
+    # One of another time drawn just now is another bomb.
+    bombs = PestBombs()
+    seen(bombs, 0.9)
+    seen(bombs, 1.1, ((-55.0, 0.0), 0.8), throwers=[(5, (625.0, 0.0), 0.4)])
+    assert len(bombs._bombs) == 2
+
+
+def test_an_older_ring_stands_for_one_throw_only():
+    bombs, there = PestBombs(), ((-55.0, 0.0), 0.7)
+    seen(bombs, 1.0)
+    seen(bombs, 1.05, there)
+    throwers = [(5, (625.0, 0.0), 0.4), (6, (640.0, 0.0), 0.38)]
+    seen(bombs, 1.1, there, throwers=throwers)
+    assert len(bombs._bombs) == 2
+    seen(bombs, 1.14, there, throwers=[(ident, at, ago + 0.04) for ident, at, ago in throwers])
+    assert len(bombs._bombs) == 2
 
 
 def test_one_ring_belongs_to_one_throw():

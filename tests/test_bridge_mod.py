@@ -2769,11 +2769,11 @@ def test_bother_marker_whose_end_is_missed_goes_when_the_lob_is_over(lua):
       _worldTime = 10.05
       FireEvent(owner, "GrenadierWeapon", 1, "GrenadierWeapon")
     """)
-    lasts = flight(600) + 0.04
-    lua.globals()._worldTime = 10.05 + lasts - 0.01
+    lasts = flight(600) + 0.04  # from the request, not from the notice
+    lua.globals()._worldTime = 10 + lasts - 0.01
     row, = lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings").values()
     assert (row.kind, row.x, row.y) == ("GrenadierWeapon", 0, -655)
-    lua.globals()._worldTime = 10.05 + lasts + 0.01
+    lua.globals()._worldTime = 10 + lasts + 0.01
     assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0
 
 
@@ -2794,6 +2794,22 @@ def test_two_bother_markers_of_one_thrower_go_one_by_one_the_older_first(lua):
     """)
     row, = lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings").values()
     assert row.age == pytest.approx(1.3)
+
+
+@pytest.mark.parametrize("change", ["GetAngle = function() return 0 end", "locs[7] = { X = 5, Y = 0 }"])
+def test_no_bother_marker_if_its_thrower_is_no_longer_as_it_was(lua, change):
+    lua.globals().fireDelivery = "deferred"
+    lua.execute("""
+      _worldTime = 10
+      ActiveEnemies[7].ObjectId = 7
+      locs[7], locs[51] = { X = 0, Y = 0 }, { X = 0, Y = -600 }
+      FireWeaponFromUnit({ Weapon = "GrenadierWeapon", Id = 7, DestinationId = 51, Projectile = "GrenadierWeapon" })
+      _worldTime = 10.02
+      %s
+      FireEvent(ActiveEnemies[7], "GrenadierWeapon", 1, "GrenadierWeapon")
+    """ % change)
+    assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0
+    assert lua.eval('AgentBridge.GroundWarnings.diagnostics["7:GrenadierWeapon"].noRing') == 1
 
 
 def test_a_late_launch_notice_gives_no_bother_marker(lua):
