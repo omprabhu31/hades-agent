@@ -174,7 +174,7 @@ Hades' skulls and his cast hold are in the closed-loop model: keeping 200 or 300
 
 Claude (`a81cac4a`, "merge after fixes"):
 - **A dodge used up the stone's patience**, and the stone was then left alone for 2 s (99 of 131 rests in its model runs). The clock now stands still while he does something else.
-- **The tests guarded few of the conditions.** Now 45 tests; 28 of 29 conditions taken out one at a time are noticed. The one that is not is the stall gate, which another gate covers in the test's scene.
+- **The tests guarded few of the conditions.** Now 45 tests; 34 of 35 conditions taken out one at a time are noticed. The one that is not is the stall gate, which another gate covers in the test's scene.
 - **The gains above are upper bounds.** The model's stones land nearer (60 to 180 from the impact, live 100 to 923 from the nearest enemy) and sooner (4.9 s, live 6.3 s), and its casts weigh more against his swings (0.61 of the damage, live119 0.35).
   In a setting like the live numbers (`runtime/analysis/285-review-claude/vary.py hades dio START 24 air=5.9 land=100,600 swing=250`), the final code on 48 seeds nobody had used (1100 up):
 
