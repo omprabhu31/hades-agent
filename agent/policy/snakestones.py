@@ -41,6 +41,7 @@ class Fan:
     turned: float  # when the bearings are right
     place: tuple[float, float]
     beams: list[float]  # bearings in degrees
+    felt: bool = False  # not seen fired: what is known of it is a guess
 
 
 class Fans:
@@ -48,7 +49,8 @@ class Fans:
         self._visit = None
         self.fans: dict = {}  # crystal id: Fan
         self._trail: deque = deque()  # (game time, the hero's place)
-        self._away: dict = {}  # crystal id: when its cues last could not be read
+        self._places: dict = {}  # crystal id: where he last saw it
+        self._away: dict = {}  # its id: when its cues last could not be read
 
     def observe(self, visit, now, hero, enemies, lost, fell) -> None:
         """`lost(id)`: out of view. `fell(place)`: cannot have left the view from there."""
@@ -56,20 +58,29 @@ class Fans:
             self._visit = visit
             self.fans.clear()
             self._trail.clear()
+            self._places.clear()
             self._away.clear()
         if not self._trail or now > self._trail[-1][0]:
             self._trail.append((now, hero))
         while now - self._trail[0][0] > FUSE + 0.5:
             self._trail.popleft()
-        self._away.update((enemy.get("id"), now) for enemy in enemies or ()
-                          if enemy.get("name") in SIDES and lost(enemy.get("id")))
         shown = {enemy.get("id"): enemy for enemy in enemies or ()
                  if enemy.get("name") in SIDES and enemy.get("x") is not None and not lost(enemy.get("id"))}
+        # From here on only what he has seen himself: whether a crystal he does
+        # not see still has a row must not matter.
+        for ident, place in list(self._places.items()):
+            if ident not in shown:
+                self._away[ident] = now
+                if fell(place):
+                    del self._places[ident]
         for ident, enemy in shown.items():
+            if ident not in self._places:
+                self._away[ident] = now  # until now he did not know of it
+            self._places[ident] = float(enemy["x"]), float(enemy["y"])
             place, age, fan = (float(enemy["x"]), float(enemy["y"])), enemy.get("firedAgo"), self.fans.get(ident)
             if fan is not None:
                 fan.place = place
-            if age is None or age > FUSE or fan is not None and abs(now - age - fan.launch) < _SAME:
+            if age is None or age > FUSE or fan is not None and not fan.felt and abs(now - age - fan.launch) < _SAME:
                 continue
             launch, target = now - age, self._hero_at(now - age)
             aim = _bearing(place, target)
@@ -85,27 +96,22 @@ class Fans:
                 _turn(fan.beams, fan.place, self._hero_at(when), when - fan.turned)
                 fan.turned = when
 
-    def on_him(self, now, hero) -> bool:
-        """Whether a burning beam of a fan he knows lies on him."""
-        for fan in self.fans.values():
-            away, toward = math.dist(fan.place, hero), _bearing(fan.place, hero)
-            if now - fan.launch >= WARM - TICK and any(
-                    away <= HALF or abs(aside) < math.pi / 2 and away * abs(math.sin(aside)) <= HALF
-                    for aside in (math.radians(math.remainder(beam - toward, 360)) for beam in fan.beams)):
-                return True
-        return False
+    def on_him(self, now, hero, wall) -> bool:
+        """Whether a burning beam of a fan he knows lies on him. `wall` as in `burns`."""
+        return any(now - fan.launch >= WARM - TICK and any(
+            _touches(fan.place, beam, hero, wall) for beam in fan.beams) for fan in self.fans.values())
 
-    def burnt(self, now, hero, enemies) -> None:
+    def burnt(self, now, hero, wall) -> None:
         """He loses health from one decision to the next, as in a beam, off every
         beam he knows. A crystal out of view within the time of a fan can have
-        fired it. The nearest of these is taken: its beams have closed on him by
-        now, and have only just begun to burn."""
-        near = [(math.dist(place, hero), enemy["id"], place) for enemy in enemies or ()
-                if enemy.get("name") in SIDES and enemy.get("id") not in self.fans and enemy.get("x") is not None
-                and now - self._away.get(enemy.get("id"), -math.inf) <= FUSE for place in [(float(enemy["x"]), float(enemy["y"]))]]
-        if near and min(near)[0] <= REACH:
-            _, ident, place = min(near)
-            self.fans[ident] = Fan(now - WARM - TICK, now, place, [_bearing(place, hero)])
+        fired it. The nearest of these whose beam gets to him is taken: its beams
+        have closed on him by now, and have only just begun to burn."""
+        for ident, place in sorted(self._places.items(), key=lambda known: math.dist(known[1], hero)):
+            toward = _bearing(place, hero)
+            if (ident not in self.fans and now - self._away.get(ident, -math.inf) <= FUSE
+                    and _touches(place, toward, hero, wall)):
+                self.fans[ident] = Fan(now - WARM - TICK, now, place, [toward], felt=True)
+                return
 
     def burns(self, now, way, until, wall, shielded=(math.inf, math.inf)) -> int:
         """How often the beams burn him on `way` (seconds from now: his place)
@@ -119,16 +125,7 @@ class Fans:
                 _turn(beams, fan.place, point, TICK)
                 if age + at < WARM or shielded[0] <= at <= shielded[1]:
                     continue
-                away = math.dist(fan.place, point)
-                if away > REACH + HALF:
-                    continue
-                toward = _bearing(fan.place, point)
-                for beam in beams:
-                    aside = math.radians(math.remainder(beam - toward, 360))
-                    if (away <= HALF or abs(aside) < math.pi / 2 and away * abs(math.sin(aside)) <= HALF
-                            and wall(fan.place, beam, REACH) >= away * math.cos(aside) - HALF):
-                        count += 1
-                        break
+                count += any(_touches(fan.place, beam, point, wall) for beam in beams)
         return count
 
     def _hero_at(self, when):
@@ -140,6 +137,15 @@ class Fans:
                 return tuple(a + (b - a) * part for a, b in zip(before[1], after[1]))
             after = before
         return after[1]
+
+
+def _touches(origin, beam, hero, wall) -> bool:
+    """Whether a beam from there with this bearing lies on him, walls and its reach counted."""
+    away, aside = math.dist(origin, hero), math.radians(math.remainder(beam - _bearing(origin, hero), 360))
+    if away > REACH + HALF:
+        return False
+    return away <= HALF or (abs(aside) < math.pi / 2 and away * abs(math.sin(aside)) <= HALF
+                            and wall(origin, beam, REACH) >= away * math.cos(aside) - HALF)
 
 
 def _turn(beams, origin, place, seconds) -> None:

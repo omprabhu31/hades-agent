@@ -2807,7 +2807,7 @@ OnWeaponFired{ function(triggerArgs)
     local cues = enemy and AB.UnitCues[enemy]
     -- A crystal that is hit has not attacked (299).
     local struck = enemy and triggerArgs.ProjectileName == nil and HitFiringCrystals[enemy.Name]
-    local background = isBackgroundFire(weapon) or struck
+    local background = isBackgroundFire(weapon)
     if cues and not background then
       if not isWindupAuxiliaryFire(cues.pose, weapon) then cues.pose = nil end
       cues.fx, cues.warning = nil, nil
@@ -2825,7 +2825,7 @@ OnWeaponFired{ function(triggerArgs)
       local x, y = loc(owner.ObjectId)
       seenLaunch = activeEnemy(owner.ObjectId) ~= nil and cueOnScreen(x, y)
     end
-    if seenLaunch and not background then
+    if seenLaunch and not background and not struck then
       AB.Fired[owner.ObjectId] = now()
     end
     -- A Brimstone launch counts only while that crystal is drawn and inside

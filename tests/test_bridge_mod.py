@@ -2165,11 +2165,9 @@ def test_a_crystal_that_is_hit_has_not_attacked(lua, name, struck):
     run_one_tick(lua)
     fire(lua, 7, "Beam")
     lua.execute("_worldTime = 10.4")
-    lua.execute('SetAnimation({ DestinationId = 7, Name = "ChargePose" })')
     fire(lua, 7)
     row = lua.eval("AgentBridge.Snapshot().enemies[1]")
     assert row.firedAgo == (0.4 if struck else 0)
-    assert (row.windup is not None) == struck
     fire(lua, 7, "Beam")
     row = lua.eval("AgentBridge.Snapshot().enemies[1]")
     assert row.firedAgo == 0 and row.windup is None
