@@ -3,12 +3,11 @@ import math
 
 import pytest
 
-from agent.env.actions import ATTACK, DASH, IDLE
+from agent.env.actions import ATTACK, DASH
 from agent.env.navigation import combat_direction
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
 from agent.policy import heuristic
-from agent.policy.heuristic import _RangedZone
 
 STEP, BODY = 0.1, 20.0
 CHARIOT_CUE, LUNGE_CUE = "ChariotAttackCharge", "EnemySkellyAttackCharge"
@@ -162,14 +161,12 @@ def test_the_chariots_ram_misses_him():
     assert not hit and DASH in hero.buttons
 
 
-def waves(name, cue, charge, start, ways, flat, speed, gain, reach, fuse, box, half, tracks):
+def waves(name, cue, charge, start, ways, flat, speed, gain, reach, fuse, box, half):
     """Waves from 115 ahead of it along `ways` off its facing: how many of them met him."""
     policy, hero, out, hits = HeuristicPolicy(infer_stalls=False), Hero(), [], set()
     angle = facing(start, hero.at)
     for k in range(round((charge + fuse) / STEP) + 1):
         age = k * STEP
-        if tracks and age < charge:
-            angle = facing(start, hero.at)
         hero.act(policy, posed(name, start, angle, cue, charge, age))
         for _ in range(10):
             hero.tick()
@@ -191,73 +188,12 @@ def waves(name, cue, charge, start, ways, flat, speed, gain, reach, fuse, box, h
 @pytest.mark.parametrize("start", [(400.0, 0.0), (300.0, 250.0), (-350.0, 150.0)])
 def test_the_shield_shades_slam_misses_him(start):
     assert not waves("ShadeShieldUnitSuperElite", "ShadeShield_PreSlam", 0.37, start, (-17, 0, 17), 0.5, 300, 1450,
-                     1100, 1.0, 60, 80, False)
-
-
-@pytest.mark.parametrize("start", [(450.0, 0.0), (400.0, 250.0), (-500.0, 150.0)])
-def test_the_sword_shades_four_waves_miss_him(start):
-    assert not waves("ShadeSwordUnitSuperElite", "ShadeSword_AttackSwordOverHeadPreAttack", 0.5, start,
-                     (0, 90, 180, 270), 1.0, 250, 650, 900, 2.0, 30, 40, True)
-
-
-def test_he_keeps_out_of_the_witchs_orb():
-    policy, hero, hit = HeuristicPolicy(infer_stalls=False), Hero(), False
-    start = 450.0, 0.0
-    policy.act(obs())
-    for k in range(13):
-        age = k * STEP
-        hero.act(policy, posed("LightRangedSuperElite", start, 180, "EnemyWretchCasterAttackCharge", 0.25, age))
-        for _ in range(10):
-            hero.tick()
-            way = 55 + 570 * (hero.now - 0.25)
-            hit |= hero.now >= 0.25 and hero.in_box(start, 180, way - 25, way + 25, 18)
-    assert not hit
-
-
-def salvo(hero_steps, name="ShadeBowUnitSuperElite", room="D_Boss01"):
-    """Decisions while a bow Shade in his picture lets go and shoots, 0.45 s between two arrows."""
-    policy, moves, hero = HeuristicPolicy(infer_stalls=False), [], Hero()
-    for k in range(5):
-        policy.act(obs(unit(name, (700.0, 0.0), 180, "ShadeBowStart", 0.8 + k * STEP), room=room, targeted=True))
-    for k in range(hero_steps):
-        since = k * STEP - 0.35
-        fired = since % 0.45 if since >= 0 else None
-        x, y = hero.at  # the Shade stays as far off, so that his approach does not end
-        hero.act(policy, unit(name, (x + 700.0, y), 180, fired=fired), room=room)
-        for _ in range(10):
-            hero.tick()
-        moves.append(hero.move)
-    return policy, moves
-
-
-def test_he_walks_across_the_nine_arrows():
-    _, moves = salvo(30)
-    late = [move for move in moves[14:] if move]  # the elite would have shot its three by then
-    assert len(late) >= 12
-    assert all(abs(combat_direction(move - 1)[1]) > 0.6 for move in late)
-
-
-def test_a_bow_out_of_view_in_elysium_is_still_no_nine_arrows():
-    policy = HeuristicPolicy(infer_stalls=False)
-    for targeted in (True, False):
-        policy.act(obs(room="C_Combat05", targeted=targeted))
-    assert policy._bows[heuristic._BOW_UNSEEN].left == 3
-
-
-def test_he_leaves_the_line_of_a_pitchers_ball():
-    policy, hero = HeuristicPolicy(infer_stalls=False), Hero()
-    start = 600.0, 0.0
-    for k in range(9):
-        age = k * STEP
-        hero.act(policy, posed("BloodlessPitcherSuperElite", start, 180,
-                               "Enemy_BloodlessPitcherAttack_Charge", 0.51, age))
-        for _ in range(10):
-            hero.tick()
-    assert DASH in hero.buttons or abs(hero.at[1]) > 60
+                     1100, 1.0, 60, 80)
 
 
 def spin(ago):
-    return {**unit("Hades", (-150.0, 0.0), 0, "HadesBattleAttackSpin_Start", ago, ident=1), "boss": True}
+    """Its pose lasts 0.6 s, and 0.14 s later it strikes."""
+    return {**posed("Hades", (-150.0, 0.0), 0, "HadesBattleAttackSpin_Start", 0.6, ago, 1), "boss": True}
 
 
 def test_the_dash_waits_for_hades_blow_rather_than_the_ram():
@@ -290,21 +226,6 @@ def test_when_hades_next_blow_comes_first(dash_for, room, first):
     assert policy._hades_first() is first
 
 
-def test_a_dodge_of_a_helper_keeps_out_of_hades_zones():
-    policy = HeuristicPolicy(infer_stalls=False)
-    policy.act(obs())
-    ring = _RangedZone((400.0, 0.0), 150.0)
-    policy._styx_zones = policy._lava_ranged = [ring]
-    east, west = 1, 5
-    assert combat_direction(east - 1)[0] > 0.9
-    assert not policy._helpers_zones_clear((0.0, 0.0), east, DASH)
-    assert policy._helpers_zones_clear((0.0, 0.0), west, DASH)
-    # From within: one of his is still kept to, another's he may cross on his way out.
-    assert not policy._helpers_zones_clear((400.0, 0.0), east, IDLE)
-    policy._styx_zones = []
-    assert policy._helpers_zones_clear((400.0, 0.0), east, IDLE)
-
-
 @pytest.mark.parametrize("room, here", [("C_Combat05", True), ("D_Boss01", True), ("D_Combat01", False),
                                         ("A_Combat13", False), ("B_Combat05", False)])
 def test_where_elysiums_fighters_can_be(room, here):
@@ -313,9 +234,46 @@ def test_where_elysiums_fighters_can_be(room, here):
     assert policy._exalted_here() is here
 
 
-def test_outside_that_fight_the_numbskulls_lane_stays_tartarus_own():
-    policy = HeuristicPolicy(infer_stalls=False)
-    policy.act(obs(room="B_Combat05"))
-    assert policy._lunge_of({"name": "SwarmerElite"}) is None
+@pytest.mark.parametrize("name", ["PunchingBagUnitSuperElite", "SwarmerSuperElite", "BloodlessNakedSuperElite",
+                                  "ShadeShieldUnitSuperElite"])
+def test_their_lanes_are_for_his_room_only(name):
+    known = []
+    for room in ("D_Boss01", "A_Combat13", "B_Combat05", "C_Combat05", "D_Combat01"):
+        policy = HeuristicPolicy(infer_stalls=False)
+        policy.act(obs(room=room))
+        known.append(policy._lunge_of({"name": name}) is not None)
+    assert known == [True, False, False, False, False]
+
+
+@pytest.mark.parametrize("charged, drawn", [(0.3, 0.0), (0.4, 0.1), (0.2, 0.2), (0.4, 0.3)])
+def test_a_bloodless_does_not_get_the_dash_that_hades_spin_needs(charged, drawn):
+    """His spin strikes 0.74 s after its pose began, with a Bloodless in its own pose 400 away (Codex' scene)."""
+    policy, hero = HeuristicPolicy(infer_stalls=False), Hero()
     policy.act(obs())
-    assert policy._lunge_of({"name": "SwarmerSuperElite"}) is not None
+    for k in range(9):
+        hero.act(policy, posed("BloodlessNakedSuperElite", (400.0, 0.0), 180, LUNGE_CUE, 0.52, charged + k * STEP),
+                 spin(drawn + k * STEP))
+        for _ in range(10):
+            hero.tick()
+    before = 0.74 - drawn - STEP * hero.buttons.index(DASH)
+    assert 0.03 < before <= 0.29  # it protects him when the spin comes, and not only before
+
+
+def test_without_hades_blow_the_dash_is_free_for_a_helper():
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs())
+    _, button, _ = policy.act(obs(unit("BloodlessNakedSuperElite", (170.0, 0.0), 180, LUNGE_CUE, 0.4)))
+    assert button == DASH and not policy._dash_kept
+
+
+def test_those_without_a_rule_are_met_as_before():
+    """Dodging the Witch's, the Pitcher's, the sword's and the bow Shade's attacks cost more time and HP than it
+    saved over a whole fight (handoff 286): they have no lane, and no clock of their own."""
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs(targeted=True))
+    for name, cue in (("ShadeSwordUnitSuperElite", "ShadeSword_AttackSwordOverHeadPreAttack"),
+                      ("BloodlessPitcherSuperElite", "Enemy_BloodlessPitcherAttack_Charge"),
+                      ("LightRangedSuperElite", "EnemyWretchCasterAttackCharge"),
+                      ("ShadeBowUnitSuperElite", "ShadeBowStart")):
+        policy.act(obs(unit(name, (600.0, 0.0), 180, cue, 0.2)))
+        assert not (policy._lout_lunges or policy._pitcher_shots or policy._witch_volleys or policy._arrow_lines)
