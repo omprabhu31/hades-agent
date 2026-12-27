@@ -30,6 +30,34 @@ _TAKES_HOLD = 0.85  # from a dose to its first tick
 _LASTS_FOR = 8.0  # from the first dose on, however many follow
 _STACKS = 10  # doses that count at once
 
+GAS_TRAP = "PoisonTrap"
+_GAS_SPEED, _GAS_REACH, _GAS_Y_SCALE = 75.0, 425.0, 0.58  # BlastSpeed, DamageRadius, DamageRadiusScaleY
+_GAS_LEAD = 0.5  # seconds of its growth to keep ahead of
+_GAS_LASTS = _GAS_REACH / _GAS_SPEED + 0.1
+
+
+class GasClouds:
+    """The clouds of the Temple's gas traps (handoff 280): each grows for some six
+    seconds from where he saw its trap go off, and doses who stands in it every 0.8 s."""
+
+    def __init__(self) -> None:
+        self._visit, self._fired = None, {}  # id of a trap: where, and when it went off
+
+    def observe(self, visit, now, traps) -> None:
+        """`traps`: rows without the cues of those out of the picture."""
+        if visit != self._visit:
+            self._visit, self._fired = visit, {}
+        self._fired = {ident: row for ident, row in self._fired.items() if 0 <= now - row[1] < _GAS_LASTS}
+        for trap in traps or ():
+            ago, place = trap.get("firedAgo"), (trap.get("x"), trap.get("y"))
+            if trap.get("name") == GAS_TRAP and None not in place and ago is not None and 0 <= ago < _GAS_LASTS:
+                self._fired[trap.get("id")] = place, now - ago
+
+    def zones(self, now, step=0.0) -> list[tuple]:
+        """As `Puddles.zones`, as large as they will be shortly. `step`: rounded up to this, for a route."""
+        sizes = [(place, min(_GAS_REACH, _GAS_SPEED * (now - fired + _GAS_LEAD))) for place, fired in self._fired.values()]
+        return [(place, (math.ceil(size / step) * step if step else size) + _BODY, _GAS_Y_SCALE) for place, size in sizes]
+
 
 class Puddles:
     def __init__(self) -> None:
