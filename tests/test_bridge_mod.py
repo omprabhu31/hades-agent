@@ -2796,6 +2796,31 @@ def test_two_bother_markers_of_one_thrower_go_one_by_one_the_older_first(lua):
     assert row.age == pytest.approx(1.3)
 
 
+def test_the_bother_marker_whose_time_is_up_goes_first(lua):
+    """Two throws to one place, the second from nearer: it lands first."""
+    lua.globals().fireDelivery = "inline"
+    lua.execute("""
+      local owner = ActiveEnemies[7]
+      owner.ObjectId = 7
+      locs[51] = { X = 0, Y = -1000 }
+      _worldTime = 10
+      locs[7] = { X = 0, Y = 0 }
+      FireWeaponFromUnit({ Weapon = "GrenadierWeapon", Id = 7, DestinationId = 51, Projectile = "GrenadierWeapon" })
+      _worldTime = 10.2
+      locs[7] = { X = 0, Y = -700 }
+      FireWeaponFromUnit({ Weapon = "GrenadierWeapon", Id = 7, DestinationId = 51, Projectile = "GrenadierWeapon" })
+    """)
+    assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 2
+    lua.globals()._worldTime = 10.2 + flight(300)
+    lua.execute("""
+      for _, hook in ipairs(projectileDeathHooks) do
+        hook({ name = "GrenadierWeapon", AttackerTable = ActiveEnemies[7], ProjectileVolley = -1, LocationX = 0, LocationY = -1055 })
+      end
+    """)
+    row, = lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings").values()
+    assert row.age == pytest.approx(0.2 + flight(300), abs=0.01)
+
+
 def test_no_bother_marker_without_the_line_of_the_launch(lua):
     lua.globals().fireDelivery = "inline"
     lua.execute("""

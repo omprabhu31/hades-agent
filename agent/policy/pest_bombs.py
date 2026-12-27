@@ -61,7 +61,8 @@ class PestBombs:
         """`place_at(time)`: where he was; `throwers`: (id, place, seconds since its shot) of each Pest in view;
         `rings`: (place, age) of each marker drawn; `shows(place)`: whether a ring there would be seen."""
         if visit != self._visit:
-            self._visit, self._bombs, self._looked = visit, [], -math.inf
+            # What is there at the first look was there for a time he does not know.
+            self._visit, self._bombs, self._looked = visit, [], now
         self._bombs = [bomb for bomb in self._bombs if now < bomb.soonest + KEPT]
         self._throws(now, place_at, throwers)
         self._rings(now, [(tuple(place), now - age) for place, age in rings], shows)
@@ -84,6 +85,11 @@ class PestBombs:
                          and abs(bomb.thrown - thrown) < MARKED and math.dist(bomb.place, place) < NEAR),
                         key=lambda bomb: math.dist(bomb.place, place), default=None)
             if known is None:
+                # Or it came into the picture before the thrower did. The ring stands for the bomb then, and its
+                # time stays open: of a pair's two rings he cannot say which one is this throw's.
+                if any(bomb.thrown is None and thrown <= bomb.latest - LATEST + STEADY
+                       and math.dist(bomb.place, place) < NEAR for bomb in self._bombs):
+                    continue
                 self._bombs.append(Bomb(place, lands, lands, ident, thrown, origin))
             else:
                 known.thrower, known.thrown, known.origin = ident, thrown, origin

@@ -107,6 +107,53 @@ def test_a_ring_without_a_throw_may_come_down_at_any_time_of_the_window():
     assert bombs.live(1.0 + LATEST - 0.21) and not bombs.live(1.0 + LATEST - 0.19)
 
 
+def test_the_window_holds_every_recorded_bomb_of_a_throw_he_did_not_see():
+    """26 recorded ones came down 1.52 to 2.08 s after the throw; the nearest edge of the picture gives 1.2."""
+    assert (SOONEST, LATEST) == (1.2, 2.1)
+
+
+def test_a_bomb_whose_ring_he_can_no_longer_see_stays_until_its_latest_time():
+    bombs = PestBombs()
+    seen(bombs, 0.9)
+    seen(bombs, 1.0, ((0.0, 0.0), 0.8))
+    for k in range(1, 19):
+        seen(bombs, 1.0 + 0.1 * k, shows=lambda place: False)
+        assert bombs.live(1.0 + 0.1 * k)
+    assert bombs.strikes(2.8, still, 1) == 1 and not bombs.live(2.91)
+
+
+def test_a_ring_of_another_throw_is_another_bomb():
+    """The ring came 0.15 s before that of the throw he saw could: another Pest's, near the same place."""
+    bombs = PestBombs()
+    seen(bombs, 0.9)
+    seen(bombs, 1.0, ((-55.0, 0.0), 0.75), throwers=[(5, (625.0, 0.0), 0.1)])
+    assert bombs.strikes(1.0, still, 3) == 2
+
+
+def test_a_ring_that_came_into_view_before_its_thrower_is_one_bomb():
+    bombs, there = PestBombs(), ((-55.0, 0.0), 0.7)
+    seen(bombs, 0.9)
+    seen(bombs, 1.0)
+    seen(bombs, 1.05, there)
+    seen(bombs, 1.1, there, throwers=[(5, (625.0, 0.0), 0.4)])
+    bomb, = bombs._bombs
+    assert bomb.thrown is None and bomb.latest > 0.7 + flight(625)  # its time stays open
+    # A throw after that ring was drawn is another bomb, and so is one at another place.
+    for place, ago in (((625.0, 0.0), 0.1), ((625.0, 900.0), 0.4)):
+        bombs = PestBombs()
+        seen(bombs, 1.0)
+        seen(bombs, 1.05, there if ago == 0.1 else ((400.0, 0.0), 0.7))
+        seen(bombs, 1.1, there if ago == 0.1 else ((400.0, 0.0), 0.7), throwers=[(5, place, ago)])
+        assert len(bombs._bombs) == 2
+
+
+def test_a_ring_at_the_first_look_has_no_known_time():
+    bombs = PestBombs()
+    seen(bombs, 1.0, ((0.0, 0.0), -0.5))
+    bomb, = bombs._bombs
+    assert bomb.thrown is None and (bomb.soonest, bomb.latest) == (1.0, pytest.approx(1.0 - 0.2 + LATEST))
+
+
 def test_the_bomb_has_come_down_when_its_ring_is_gone_and_not_before():
     there = (0.0, 0.0), 0.8
     for shows, over in ((everywhere, True), (lambda place: False, False)):

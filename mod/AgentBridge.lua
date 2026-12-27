@@ -2944,15 +2944,19 @@ if OnProjectileDeath ~= nil and not AB.GroundWarningDeathHook then
       local drawn = state.drawn
       local volley = args.ProjectileVolley
       if args.name == "GrenadierWeapon" then
-        -- This event has no volley number (-1). The oldest marker of that
-        -- thrower that lies where the bomb ended is the one that goes.
+        -- This event has no volley number (-1). Of that thrower's markers that
+        -- lie where the bomb ended, the one whose time is up goes: a later
+        -- throw from nearer can land first.
+        local ended, off
         for i, warning in ipairs(drawn) do
           if warning.owner == owner and warning.ringX and math.abs(warning.ringX - args.LocationX) < BotherEndSlack
             and math.abs(warning.ringY - args.LocationY) < BotherEndSlack then
-            table.remove(drawn, i)
-            countGroundWarning(state, warning.source, "projectileDeath")
-            return
+            local late = math.abs(now() - warning.drawn - (warning.lasts - BotherTimeSlack))
+            if not off or late < off then ended, off = i, late end
           end
+        end
+        if ended then
+          countGroundWarning(state, table.remove(drawn, ended).source, "projectileDeath")
         end
         return
       end

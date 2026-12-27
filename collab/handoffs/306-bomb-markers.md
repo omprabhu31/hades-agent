@@ -28,8 +28,19 @@ Before: 387 of 1,370 bombs hit (28%), in the sessions 20 of 69 (29%). Other enem
 
 The first version (`aadac8d5`) used the target's place and the row's 2.0 s; its model had both faults as well.
 ## Checks
-Full suite 5,647 passed, 10 skipped, 1 xfailed; pyflakes clean. `tests/test_fury_lightning.py` held the old exclusion of this kind; it now asks for the mini-boss's kind and for the two ends of the time in which a marker passes.
+Full suite 5,653 passed, 10 skipped, 1 xfailed; pyflakes clean. `tests/test_fury_lightning.py` held the old exclusion of this kind; it now asks for the mini-boss's kind and for the two ends of the time in which a marker passes.
 ## Live check
 `runtime/analysis/306/known.py LIVE`: bombs that hit him, base 20 of 69. Pass at 3 of 20 or fewer; revert if a row is seen without its ring or stays after the blast (`deaths.py`: rows end within 0.1 s of the bomb).
 ## Reviews
 Codex, of `aadac8d5`: merge after fixes. The row outlived the ring and a ring that came into view gave away when it was thrown; two bombs at one place 0.04 s apart became one, and a ring seen before its throw became two; the time did not follow the corrected place; `live` and `strikes` disagreed at the last moment. All answered above. Kept: three bombs about to hit weigh more than a walk that leads into another attack (75 HP; since 275); he looks at every 0.1 s of a ring's time, a shorter crossing of its edge can be missed (the area is 16 by 14 units larger than the damage).
+
+Antigravity, of `aadac8d5`: do not merge, the place was wrong. Found from the clips without the formula; for the eight bombs it named the new place lies within 13 units of the recorded end (`named.py`), also for the one it could not explain (live116 at 4194.14: ring seen about 235 right and 117 up of the target, formula 204 and 130, end 207 and 127).
+
+Antigravity, of `9b06eedb`: merge after fixes. The rings of 12 bombs in the clips lie where the formula puts them; own runs of the model at other seeds: 98 to 47, 73 to 54 and 153 to 99 HP. Answered by the lead (tested, not reviewed again):
+
+- a ring that came into view before its thrower was counted twice: the ring now stands for that throw, with its time left open;
+- a ring at the first look in a room was taken as just drawn: its age is no longer used;
+- of two rings of one thrower at one place the oldest went at a bomb's end, now the one whose time is up;
+- tests for `SOONEST`, `LATEST`, `MARKED` and `KEPT`; eight deliberate faults are each caught. `track.py` as before: 69 bombs, none too many or too few, 20 of 20 hits foreseen.
+
+Left: a launch notice that comes after the bomb's end would leave a row without a ring. The notices come within 0.01 s of the throw, the shortest flight is 0.45 s, and marking waiting requests instead could drop a good row.
