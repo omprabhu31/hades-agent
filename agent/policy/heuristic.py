@@ -12187,6 +12187,11 @@ class HeuristicPolicy:
         if (room.get("combat") is not True or position is None or ammo is None
                 or room.get("name") == "C_MiniBoss02" or hero.get("poisoned")
                 or target[3].get("lastSeen") or self._cue_view.off_screen(target[3].get("id"))
+                # Hades faded, and the wind-ups that a boss's own rule answers only later on
+                or self._in_styx() and self._styx.unseen
+                or any(row[3].get("boss") and row[3].get("windup") and row[3].get("name") != "Hades"
+                       and not (row[3].get("name") or "").startswith("Hydra") and not row[3].get("lastSeen")
+                       for row in targets)
                 or (room.get("name") == "D_Boss01" and not any(
                     row[3].get("name") == "Hades" and not row[3].get("lastSeen")
                     and not self._cue_view.off_screen(row[3].get("id")) for row in targets))
@@ -12199,7 +12204,8 @@ class HeuristicPolicy:
                 or self._petrify_shots.shots or self._touchdowns or self._ranged_terrain_unknown
                 or ((visit[0] or "").startswith("C_") and (
                     self._arrow_lines or self._bow_steps[1] is not None or self._spears
-                    or self._theseus_lines(obs, position, 0.0) or self._splitter_orbs[1]
+                    or self._theseus_lines(obs, position, 0.0) or self._spear_aimed is not None  # in this order
+                    or self._splitter_orbs[1]
                     or any(self._visible_flame_wheel(row[3]) for row in targets)))
                 or self._previous_button in (DASH, CAST) or self._dash_rests()):
             return None
@@ -12219,8 +12225,13 @@ class HeuristicPolicy:
                       enemy_threat_class(row[3]) == "chariot" else 95.0)
                      for row in targets if not row[3].get("lastSeen")
                      and not self._cue_view.off_screen(row[3].get("id")))
-        windups = [_RangedZone(unit_position(row[3]), 350) for row in targets
-                   if row[3].get("windup") and not row[3].get("lastSeen")]
+        windups = []
+        for row in targets:
+            pose = (row[3].get("windup") or {}).get("name")
+            if pose and not row[3].get("lastSeen"):
+                windups.append(_RangedZone(unit_position(row[3]), _HYDRA_SLAM_CLEARANCE, y_scale=_HYDRA_SLAM_Y_SCALE)
+                               if pose == _HYDRA_LUNGE_POSE else
+                               _RangedZone(unit_position(row[3]), max(350, _LUNGE_REACH.get(pose, 0))))
         threats = (*self._lava_ranged, *shield_spins, *self._wave_lanes, *windups)
 
         def clear(end):

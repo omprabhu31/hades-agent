@@ -9,6 +9,7 @@ from agent.env.observations import unit_position
 _CAST_WORTH = {
     "DionysusRangedTrait": (1.3, 0.18, 1.9),
     "ZeusRangedTrait": (0.15, 0.08, 0.4),
+    "AresRangedTrait": (0.15, 0.08, 0.4),
     "AphroditeRangedTrait": (0.0, 0.04, 0.2),
 }
 PICKUP_REACH = 85.0  # the usual pickup is within about 100 units

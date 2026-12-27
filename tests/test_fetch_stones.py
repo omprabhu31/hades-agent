@@ -15,6 +15,12 @@ def test_worth_by_boon_poms_and_stones_in_hand():
     assert worth([DIO], 2) < worth([DIO], 1) < worth([DIO])
 
 
+def test_ares_cast_does_not_lodge_either():
+    ares = {"name": "AresRangedTrait"}
+    assert 0 < detour_budget([ares], 0, 540) < detour_budget([DIO], 0, 540)
+    assert detour_budget([ares], 0, 540, all_on_floor=True) == detour_budget([ares], 0, 540)
+
+
 def test_first_lodged_stone_is_worth_more_with_zeus_or_no_boon():
     for traits in ([], [ZEUS]):
         assert detour_budget(traits, 0, 540, all_on_floor=True) == detour_budget([DIO], 0, 540)
@@ -164,3 +170,65 @@ def test_a_stone_at_the_enemys_feet_or_a_wall_is_in_reach():
     policy = HeuristicPolicy()
     policy.act(obs)
     assert policy._stones.active is not None
+
+
+def _fetches(monkeypatch, obs, prepare=lambda policy: None):
+    """Whether an ordinary decision gives way to the stone, whatever else the fight's rules would do."""
+    planned = _planned(IDLE, obs["enemies"][0])
+
+    def choose(self, *args):
+        prepare(self)
+        return planned(self, *args)
+
+    monkeypatch.setattr(HeuristicPolicy, "_choose", choose)
+    policy = HeuristicPolicy()
+    policy.act(obs)
+    return policy._stones.active is not None
+
+
+def test_not_while_hades_is_faded(monkeypatch):
+    obs = observation(name="D_Boss01")
+    assert _fetches(monkeypatch, obs)
+    assert not _fetches(monkeypatch, obs, lambda policy: setattr(policy._styx, "unseen", True))
+
+
+def test_not_while_theseus_aims_his_spear(monkeypatch):
+    obs = observation(name="C_Boss01")
+    assert _fetches(monkeypatch, obs)
+    obs["hero"]["targeted"] = True  # his first look, long before the throw
+    assert not _fetches(monkeypatch, obs)
+
+
+def test_not_during_a_bosss_windup_except_hades(monkeypatch):
+    def scene(room, name, pose):
+        enemy = {"id": 42, "name": name, "boss": True, "x": 700, "y": 0, "hpFrac": 1, "los": True, "angle": 180}
+        return observation(name=room, enemy={**enemy, **({"windup": {"kind": "pose", "name": pose, "ago": 0.1}}
+                                                         if pose else {})})
+
+    assert _fetches(monkeypatch, scene("A_Boss01", "Harpy", None))
+    assert not _fetches(monkeypatch, scene("A_Boss01", "Harpy", "HarpyBeamPreAttack"))
+    assert _fetches(monkeypatch, scene("D_Boss01", "Hades", "HadesPreAttack"))
+
+
+def test_not_into_the_ground_a_hydras_slam_covers(monkeypatch):
+    def scene(pose):
+        enemy = {"id": 42, "name": "HydraHeadImmortal", "boss": True, "x": 470, "y": -100, "hpFrac": 1,
+                 "los": True, "angle": 180, "windup": {"kind": "pose", "name": pose, "ago": 0.1}}
+        return observation(enemy=enemy)  # no map here, so the rest of the Hydra's room rules stay out of it
+
+    assert _fetches(monkeypatch, scene("EnemyHydraRoarPreAttack"))
+    assert not _fetches(monkeypatch, scene("EnemyHydraLungePreAttack"))
+
+
+def test_not_through_a_long_lunge(monkeypatch):
+    from agent.policy.heuristic import _LUNGE_REACH
+    pose, reach = max(_LUNGE_REACH.items(), key=lambda item: item[1])
+    assert reach > 400
+
+    def scene(name):
+        enemy = {"id": 42, "name": "Thug", "x": 390, "y": 0, "hpFrac": 1, "los": True, "angle": 180,
+                 "windup": {"kind": "pose", "name": name, "ago": 0.1}}
+        return observation(enemy=enemy)
+
+    assert _fetches(monkeypatch, scene("Harmless"))
+    assert not _fetches(monkeypatch, scene(pose))
