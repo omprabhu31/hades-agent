@@ -33,6 +33,8 @@ from agent.policy import snakestones
 from agent.policy import pits
 from agent.policy import styx
 from agent.policy.elysium_splitter import SplitterThreat
+from agent.policy.pest_bombs import THROWERS, PestBombs
+from agent.policy.wrath import Wrath
 from agent.policy.pellet_timing import WALKS, expected_hits, walk_path
 
 # The Calls (handoff 230), from TraitData.lua AddShout, ShoutScripts.lua and
@@ -304,6 +306,10 @@ _LEAP_BLAST = 390.0, 250.0  # half axes of the blast (350 and 210) with his body
 # A dash protects him from 0.05 to 0.29 s after its decision.
 _SPEAR_DASH = (0.07, 0.24)
 _SPEAR_DASHED = 0.26  # from the decision to the landing
+# Theseus' Wrath (handoff 274): seconds of a way played forward, the first leg, and a swing's hold
+_WRATH_AHEAD, _WRATH_LEG, _WRATH_HOLD = 1.3, 0.4, 0.42
+_WRATH_DASH = 2  # strikes that a dash must save
+_WRATH_OVER = 3  # strikes on the walk out of another attack before he gives that up: 10 HP each, a charge does 18 to 24
 # The small mines of Wretched Pests (handoff 273): seconds from the lighting
 _MINE_DODGE = 0.65  # to the dash, safe from 0.05 to 0.29 s after its decision
 _MINE_KEPT = 2.0  # until the mine is surely gone
@@ -2741,6 +2747,7 @@ class HeuristicPolicy:
         self._brim_side: dict = {}  # brimstone id -> +1 or -1 while leaving its beam
         self._brimstones = brimstones.Brimstones()
         self._fans = snakestones.Fans()
+        self._wrath, self._pest_bombs = Wrath(), PestBombs()
         self._mines_visit, self._mines_lit = None, {}  # id of a small mine: when it was seen to light
         self._fan_kept = None, 0.0  # (visit, seconds) for which a fan kept him standing since his last swing
         self._fan_bold = -math.inf  # until when a way may cost _FAN_BOLD burns
@@ -4037,6 +4044,27 @@ class HeuristicPolicy:
                 raw_obs, position, (movement, button, aim), beam_fuses)
         if position is not None and not self._call_protected and self._in_styx() and self._fans.fans:
             movement, button = self._out_of_fans(raw_obs, position, movement, button)
+        if position is not None and room == _STADIUM:
+            self._wrath.observe(_room_visit(raw_obs), self._game_now, position, hud.get("hp"), next(
+                (enemy for enemy in raw_obs.get("enemies") or () if enemy.get("name") == "Theseus"
+                 and not enemy.get("lastSeen") and not self._cue_view.lost_sight(enemy.get("id"))), None))
+            if not self._call_protected and self._wrath.live(self._game_now):
+                meant = movement, button
+                movement, button = self._out_of_marks(
+                    raw_obs, position, movement, button, self._wrath, _WRATH_DASH, _WRATH_OVER, check_walk)
+                dodging |= (movement, button) != meant  # no Call now
+        if position is not None and self._in_styx():
+            bombs = self._pest_bombs
+            bombs.observe(_room_visit(raw_obs), self._game_now,
+                          lambda at: self._hero_position_at(at, position),
+                          [(enemy.get("id"), unit_position(enemy), enemy.get("firedAgo"))
+                           for enemy in raw_obs.get("enemies") or ()
+                           if enemy.get("name") in THROWERS and unit_position(enemy) is not None
+                           and not enemy.get("lastSeen")])
+            if not self._call_protected and bombs.live(self._game_now):
+                meant = movement, button
+                movement, button = self._out_of_marks(raw_obs, position, movement, button, bombs, 1, 2, check_walk)
+                dodging |= (movement, button) != meant
         if self.nova_weave:
             if button in (ATTACK, CAST, DASH) and button != self._previous_button and self._weave_lock_left:
                 button = IDLE  # the special still locks him: this press would be lost
@@ -10901,6 +10929,103 @@ class HeuristicPolicy:
         self._skirt_trail.clear()
         self._combat_approach.interrupt()
         return best, DASH if dash else IDLE
+
+    def _out_of_marks(self, obs, position, movement, button, marks, worth, over, check_walk=None):
+        """Out from under strikes whose place and time he knows: Theseus' Wrath
+        (handoff 274) and the armoured Pest's bombs (275).
+
+        `marks.strikes` counts those that hit him on a given way; a dash must
+        save `worth` of them, and a walk out of another attack goes on unless
+        it costs `over`. As many strikes weighs a way that `check_walk` refuses:
+        it leads into another attack.
+
+        What he meant to do stays if it costs no strike more than the best way:
+        a swing fits in when he can still leave its marks in time."""
+        frame = obs.get("room") or {}
+        if (button == DASH or frame.get("combat") is not True or obs.get("screen") not in (None, "InGameUI")
+                or self._emergency_move):
+            return movement, button
+        now, rooms = self._game_now, {}
+
+        def room(start, move):
+            key = round(start[0]), round(start[1]), move
+            if key not in rooms:
+                rooms[key] = next((reach for reach in _FAN_ROOM if self._walk_clears_walls(obs, start, move, reach)
+                                   and self._dash_clears_pits(obs, start, move, reach=reach)), 0.0)
+            return rooms[key]
+
+        def leg(start, move, since):
+            """The way from `start` at `since` seconds, as far as the room allows."""
+            dx, dy = combat_direction(move - 1) if move else (0.0, 0.0)
+            free = room(start, move) if move else 0.0
+
+            def way(at):
+                gone = min(free, _HERO_SPEED * max(0.0, at - since))
+                return start[0] + dx * gone, start[1] + dy * gone
+            return way
+
+        def cost(first, turn_at, shielded=None):
+            """The strikes on `first` until `turn_at`, then on the best way from there."""
+            place = first(turn_at)
+
+            def then(move):
+                after = leg(place, move, turn_at)
+                return lambda at: first(at) if at <= turn_at else after(at)
+            least = math.inf
+            for move in range(1, AIM_SECTORS + 1):
+                least = min(least, marks.strikes(now, then(move), _WRATH_AHEAD, shielded))
+                if not least:
+                    break
+            return least
+
+        roots = button in (ATTACK, SPECIAL, CAST)
+        meant = (cost(leg(position, 0, 0.0), _WRATH_HOLD) if roots or not movement
+                 else cost(leg(position, movement, 0.05), _WRATH_LEG))
+        if not meant or self.reflex_movement and movement and not self._plain_approach(movement) and meant < over:
+            return movement, button
+        hazards = nearest_units(obs.get("hero") or {}, [*(obs.get("traps") or ()), *(obs.get("breakables") or ())])
+        fuses = [row for row in hazards if hazard_class(row[3]) == "fuse"]
+        stride = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds)
+        wish = movement or self._previous_move
+
+        def turn(move):
+            return min((move - wish) % AIM_SECTORS, (wish - move) % AIM_SECTORS) if wish else 0
+
+        def other(move):
+            return over if check_walk is not None and not check_walk(move) else 0
+
+        steps = {move: cost(leg(position, move, 0.05), _WRATH_LEG) + other(move) for move in range(1, AIM_SECTORS + 1)
+                 if (move not in self._failed_moves and not self._enters_shot(position, move)
+                     and self._touchdown_step_safe(position, move, IDLE)
+                     and self._heading_clear(obs, position, move, stride, fuses, (), ()))}
+        best = min(steps, key=lambda move: (steps[move], turn(move)), default=0)
+        least = min(meant, steps[best]) if best else meant
+        dash = 0
+        if least >= worth and self._protective_dash_ready and self._previous_button != DASH:
+            costs = {}
+
+            def rank(move):
+                dx, dy = combat_direction(move - 1)
+                length = self.config.dash_distance
+
+                def way(at):
+                    gone = length * min(1.0, max(0.0, at - 0.05) / 0.21)
+                    return position[0] + dx * gone, position[1] + dy * gone
+                costs[move] = cost(way, _SPEAR_DASHED, (0.05, 0.29)) + other(move)
+                return costs[move], turn(move)
+
+            dash = self._safe_dash(obs, position, rank)
+            if dash and costs[dash] > least - worth:
+                dash = 0
+        if not dash and (not best or steps[best] >= meant):
+            return movement, button
+        if (dash or best) != movement:
+            self.escape_reason = None  # of the walk it replaces
+        self.reflex_movement = True
+        self.approach_pulse = self._following_approach = False
+        self._skirt_trail.clear()
+        self._combat_approach.interrupt()
+        return (dash, DASH) if dash else (best, IDLE)
 
     def _splitshot_step(self, obs, position, move, button, check_walk):
         room = obs.get("room") or {}
