@@ -1,4 +1,4 @@
-"""Enemy shots drawn on screen, as rows for the policy (handoffs 163, 168, 174, 196, 199 and 200).
+"""Enemy shots drawn on screen, as rows for the policy (handoffs 163, 168, 174, 196, 199, 200 and 290).
 
 No script call returns a live shot's position, so it is calculated from the
 launch in the logging-only `info.probe163`. The launch itself is hidden
@@ -118,10 +118,13 @@ BURROWERS = {name: Weapon(85, 550, 1600, 2.9, (0,), BONE_DART, projectile="Range
 # Elysium's ballista bolt (handoff 199). It has no range or fuse to speak of and
 # ends at the first thing it meets; the longest logged flight took 7.75 s.
 BALLISTA = "ballista"
-TRAPS = {"ArcherTrapWeapon": Weapon(180, 500, 9999, 8, (0,), BALLISTA)}
+# The Temple's saw blade (handoff 290): the same, with a picture of its own.
+SAW = "saw"
+TRAPS = {"ArcherTrapWeapon": Weapon(180, 500, 9999, 8, (0,), BALLISTA),
+         "SawTrapWeapon": Weapon(180, 700, 9999, 8, (0,), SAW)}
 # The allow-list: only these give rows. All passed the live check: the bolts in
 # live096, the waves on 82 held-out launches of live097 and live098 (handoff 173),
-# the darts and the ballista as in their handoffs (196, 199, 200).
+# the darts and the ballista as in their handoffs (196, 199, 200), the saw blades as in 290.
 WEAPONS = {**BOLTS, **WAVES, **DARTS, **BURROWERS, **TRAPS}
 # Boons that change a shot's speed, or its shooter's clock, as Frenzy does, by an
 # amount that was not checked live. The first two slow the shots themselves

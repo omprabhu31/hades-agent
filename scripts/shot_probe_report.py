@@ -118,6 +118,12 @@ WEAPONS["ArcherTrapWeapon"] = {
     "speed": 500.0, "accel": 0.0, "max_speed": 500.0,
     "range": 9999.0, "fuse": 8.0, "homing": False, "spread": 0.0, "offset_z": 70.0,
 }
+# The Temple's saw blade (EnemyWeapons.sjson, EnemyProjectiles.sjson, SawTrapWeapon), handoff 290.
+WEAPONS["SawTrapWeapon"] = {
+    "kind": "straight", "barrel": 180, "pellets": 1, "fan": 0.0,
+    "speed": 700.0, "accel": 0.0, "max_speed": 700.0,
+    "range": 9999.0, "fuse": 8.0, "homing": False, "spread": 0.0, "offset_z": 40.0,
+}
 
 PART_C = (
     ("Witch", "LightRangedWeapon"),
@@ -132,6 +138,7 @@ PART_C = (
     ("Circle cone", "SpreadShotMinibossCone"),
     ("Circle radial", "SpreadShotMinibossRadial"),
     ("Ballista", "ArcherTrapWeapon"),
+    ("Saw blade", "SawTrapWeapon"),
 )
 MIN_DEATHS = 50
 MIN_NOT_ON_HERO = 20

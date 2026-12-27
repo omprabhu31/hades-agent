@@ -11,8 +11,8 @@ live session can show that.
 
 --waves adds the Wave-Makers' waves (handoff 174), --circle the Cone and Radial
 of the Witches' Circle (handoff 191), --darts the Hydra's aimed dart (handoff
-196), --traps Elysium's ballista bolts (handoff 199), --burrowers the Dracons' darts
-(handoff 200). All are for logs with `info.probe163`.
+196), --traps Elysium's ballista bolts and the Temple's saw blades (handoffs 199
+and 290), --burrowers the Dracons' darts (handoff 200). All are for logs with `info.probe163`.
 
 Logs with `info.probe163` (live096 on) are replayed as they are. Older logs
 have no volleys, deaths or Frenzy flags, so launches are rebuilt from
@@ -242,7 +242,7 @@ def main() -> None:
     parser.add_argument("--waves", action="store_true", help="add the Wave-Makers' waves")
     parser.add_argument("--circle", action="store_true", help="add the Witches' Circle's Cone and Radial")
     parser.add_argument("--darts", action="store_true", help="add the Hydra's aimed dart")
-    parser.add_argument("--traps", action="store_true", help="add Elysium's ballista bolts")
+    parser.add_argument("--traps", action="store_true", help="add Elysium's ballista bolts and the Temple's saw blades")
     parser.add_argument("--burrowers", action="store_true", help="add the Dracons' darts")
     parser.add_argument("--jobs", type=int, default=4)
     args = parser.parse_args()

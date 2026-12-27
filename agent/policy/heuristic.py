@@ -541,6 +541,11 @@ _BALLISTA_SPEED = 500.0
 _BALLISTA_MARGIN = 32.0 + 4.0 + _SHOT_ROUNDING
 _BALLISTA_PASSED = 192.0 + 48.0
 _BALLISTA_SAME = 80.0  # a row this near a followed bolt is that bolt; other lines are 260 and more apart
+# The Temple's saw blade (handoff 290). Its outline (EnemyProjectiles.sjson, SawTrapWeapon)
+# lies on the floor and does not turn with its way, so it is widest when it flies up or down.
+_SAW_ROW = "saw"
+_SAW_SPEED = 700.0
+_SAW_CORNERS = ((32.0, 48.0), (96.0, 16.0))
 _SHOT_TURN = math.tan(math.radians(5.0))  # direction to the nearest 10 degrees
 # A bolt whose centre is this far past the hero's has gone by: the rounding on
 # both axes (18) and the median error along the path in live096 (up to 10).
@@ -2094,9 +2099,15 @@ class _RoarZone(_RangedZone):
                    for i in range(steps + 1))
 
 
+def _saw_reach(normal) -> float:
+    """From the middle of a saw blade to his own middle along a unit vector, when they just touch."""
+    return (max(x * abs(normal[0]) + y * abs(normal[1]) for x, y in _SAW_CORNERS)
+            + 4.0 + _SHOT_ROUNDING + _hero_half_width(normal))
+
+
 def _shot_zone(shot, seconds) -> _FlyingBolt | None:
     """The lane a row of `obs.shots` covers over the next `seconds`."""
-    if not isinstance(shot, dict) or shot.get("kind") not in (_SHOT_KIND, _BALLISTA_ROW):
+    if not isinstance(shot, dict) or shot.get("kind") not in (_SHOT_KIND, _BALLISTA_ROW, _SAW_ROW):
         return None
     values = [shot.get(key) for key in ("x", "y", "direction")]
     if not all(isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
@@ -2105,6 +2116,10 @@ def _shot_zone(shot, seconds) -> _FlyingBolt | None:
     x, y, direction = values
     angle = math.radians(direction)
     normal = math.sin(angle), math.cos(angle)
+    if shot["kind"] == _SAW_ROW:
+        margin, length = _saw_reach(normal), _saw_reach((normal[1], normal[0]))
+        return _FlyingBolt((x, y), margin, (normal,), spread=_SHOT_TURN,
+                           forward_reach=_SAW_SPEED * seconds + length - margin, near=margin - length)
     kind, half, speed, passed = _FlyingBolt, _SHOT_MARGIN, _SHOT_SPEED, _SHOT_PASSED
     if shot["kind"] == _BALLISTA_ROW:
         kind, half, speed, passed = _BallistaBolt, _BALLISTA_MARGIN, _BALLISTA_SPEED, _BALLISTA_PASSED
