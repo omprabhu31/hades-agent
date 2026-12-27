@@ -743,7 +743,8 @@ _SHIELD_REST = 1.5  # after a spin's launch a pose is left over; the soonest new
 _SHIELD_STRIKES = (0.10, 0.20)
 # Chill and the like slow all of it alike (live120: wind-up 0.81, spin 0.39 later, blows 0.14 and
 # 0.29 after that). The punch's drawn wind-up tells by how much; up to this much longer is chance.
-_SHIELD_SLOWED, _SHIELD_SLOWEST = 1.15, 1.7
+# Full Chill makes it 1.5, and a launch 0.44 s or more after the punch began another lunge.
+_SHIELD_SLOWED, _SHIELD_SLOWEST = 1.15, 1.6
 _SHIELD_LUNGE = 270.0
 _SHIELD_LUNGE_TIME = 0.25
 # Leave room for a slightly different lunge and the spacing of observations.
@@ -2857,6 +2858,7 @@ class HeuristicPolicy:
         self._meg_volley: _MegVolley | None = None
         self._lout_lunges: dict[tuple, _LoutLane] = {}
         self._shield_spins: dict[int, _ShieldSpin] = {}
+        self._chills = False  # he holds a boon of Demeter's
         self._shield_rests: dict[int, float] = {}  # until when a pose is left over from the last attack
         self._raker_chains: dict[tuple, _RakerChain] = {}
         self._lout_near = False  # one of them matters for this decision
@@ -3817,6 +3819,7 @@ class HeuristicPolicy:
         self._cast_reach = self.config.cast_max
         if "traits" in hud:
             self._piercing_wave = any(trait.get("name") == "SwordThrustWaveTrait" for trait in hud["traits"])
+            self._chills = any((trait.get("name") or "").startswith("Demeter") for trait in hud["traits"])
             # Visible boon tray. Absent traits leave the base stone's range.
             if any(trait.get("name") == "AphroditeRangedTrait" for trait in hud["traits"]):
                 self._cast_reach = min(self.config.cast_max, self.config.crush_cast_max)
@@ -5050,13 +5053,15 @@ class HeuristicPolicy:
                 if (not pose or winding) and fresh and launch >= earliest:
                     # A very slow decision can see the spin fire after missing
                     # the punch. Its short pose is otherwise identical. A pose
-                    # held for longer has its punch after he last saw it.
+                    # held for longer has its punch after he last saw it. With
+                    # a Chill of his the punch itself can come as late.
+                    lasted = (launch - chain.began) / _SHIELD_CHARGE
                     if (not chain.late and launch - chain.began > _SHIELD_CHARGE + 0.16
-                            and launch - _SHIELD_FOLLOW >= chain.seen - 0.02):
+                            and launch - _SHIELD_FOLLOW >= chain.seen - 0.02
+                            and not (self._chills and lasted <= _SHIELD_SLOWEST)):
                         chain.punch, chain.spin = launch - _SHIELD_FOLLOW, launch
                     else:
                         chain.punch = launch
-                        lasted = (launch - chain.began) / _SHIELD_CHARGE
                         if not chain.late and _SHIELD_SLOWED < lasted <= _SHIELD_SLOWEST:
                             chain.slow = lasted
                 elif not winding and (pose or fresh or now - chain.seen > _SHIELD_GAP
@@ -5066,7 +5071,7 @@ class HeuristicPolicy:
                 # Otherwise the pose has just ended and the launch is not
                 # shown yet: for one observation there is neither.
             if chain is not None and chain.punch is not None:
-                if 0.17 <= launch - chain.punch <= 0.34 * max(chain.slow, _SHIELD_SLOWED):
+                if 0.17 <= launch - chain.punch <= _SHIELD_FOLLOW * _SHIELD_SLOWEST:
                     chain.spin = launch
                     # A Shade slowed since its punch shows it by the later spin.
                     follow = (launch - chain.punch) / _SHIELD_FOLLOW
