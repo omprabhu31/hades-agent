@@ -9090,8 +9090,11 @@ class HeuristicPolicy:
                     and (check is None or check(choice)))
 
         place = unit_position(targets[0][3]) if targets else None
+        firing = button == ATTACK and rail.held(obs.get("hero") or {})  # breaking off costs him a round, not a swing
         if move and button == IDLE:
             goal = combat_direction(move - 1)
+        elif firing:
+            goal = 0.0, 0.0
         elif place is not None and math.dist(place, position) >= 1:
             gap = math.dist(place, position)
             goal = (place[0] - position[0]) / gap, (place[1] - position[1]) / gap
@@ -9100,7 +9103,7 @@ class HeuristicPolicy:
         ready = self._protective_dash_ready and self._previous_button != DASH
         found = self._witch_flight.step(
             bolts, position, {choice: combat_direction(choice - 1) for choice in range(1, AIM_SECTORS + 1)},
-            move, button == ATTACK, goal, clear, self.config.dash_distance if ready else None, dodging)
+            move, button == ATTACK and not firing, goal, clear, self.config.dash_distance if ready else None, dodging)
         if found is None:
             return action
         self.reflex_movement = self._ranged_walk = True
