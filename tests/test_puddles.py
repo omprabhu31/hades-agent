@@ -1,15 +1,15 @@
 """The poison puddles of the Styx's rat brutes (handoff 279)."""
 import math
+from pathlib import Path
 
 import pytest
 
 from agent.env.actions import ATTACK, DASH
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
-from agent.policy.puddles import _LASTS, _SHAKEN, LARGE_CLEAR, SMALL_CLEAR, Y_SCALE, Puddles
+from agent.policy.puddles import _LASTS, _SHAKEN, CLEAR, Y_SCALE, Puddles
 
 VISIT = ("D_Nowhere", 46)
-BOX = (-800.0, 800.0, -400.0, 400.0)
 
 
 def brute(x=150.0, y=0.0, pose=None, ident=5, **kwargs):
@@ -19,39 +19,36 @@ def brute(x=150.0, y=0.0, pose=None, ident=5, **kwargs):
 SHAKES = brute(pose="EnemyRatThugShake_Start")
 
 
-def look(puddles, now, units=(), *, at=(0.0, 0.0), poisoned=False, hp=100, visit=VISIT, lost=(), box=BOX):
-    puddles.observe(visit, now, at, poisoned, hp, units, lambda ident: ident in lost, box)
+def look(puddles, now, units=(), *, at=(0.0, 0.0), poisoned=False, hp=100, visit=VISIT, lost=()):
+    puddles.observe(visit, now, at, poisoned, hp, units, lambda ident: ident in lost)
     return puddles.zones()
 
 
-def test_a_large_puddle_lies_where_a_brute_died_before_his_eyes():
+def test_a_brute_that_dies_leaves_nothing_to_keep_off():
+    # The large puddle has no StyxPoison: he stood in two for 1.5 s without a dose (live118, live119).
     puddles = Puddles()
-    assert look(puddles, 1.0, [brute()]) == []
-    assert look(puddles, 1.1) == [((150.0, 0.0), LARGE_CLEAR, Y_SCALE)]
-    assert look(puddles, 1.1 + _LASTS - 0.01) and not look(puddles, 1.1 + _LASTS + 0.01)
+    look(puddles, 1.0, [SHAKES])
+    assert look(puddles, 1.1) == []
 
 
-@pytest.mark.parametrize("unit, box", [(brute(x=700.0), BOX), (brute(), None),
-                                       (brute(name="Crawler"), BOX), (brute(lastSeen=True), BOX)])
-def test_one_that_may_only_have_left_the_picture_leaves_none(unit, box):
+def test_a_known_puddle_lies_until_it_has_dried():
     puddles = Puddles()
-    look(puddles, 1.0, [unit], box=box)
-    assert look(puddles, 1.1, box=box) == []
+    look(puddles, 1.0, [SHAKES])
+    assert look(puddles, 2.0, poisoned=True)
+    assert look(puddles, 2.0 + _LASTS - 0.01) and not look(puddles, 2.0 + _LASTS + 0.01)
 
 
-def test_whether_an_unseen_brute_still_has_a_row_makes_no_difference():
-    told = []
-    for rows in ([], [brute()]):
-        puddles = Puddles()
-        look(puddles, 1.0, [brute()])
-        told.append(look(puddles, 1.1, rows, lost=(5,)))
-    assert told[0] == told[1]
+def test_an_unseen_brute_shakes_nothing_he_knows_of():
+    puddles = Puddles()
+    look(puddles, 1.0, [SHAKES], lost=(5,))
+    look(puddles, 1.1, [{**SHAKES, "lastSeen": True}])
+    assert look(puddles, 2.0, poisoned=True) == []
 
 
 def test_the_poison_tells_of_a_small_one_under_him_only_if_a_brute_has_shaken_near():
     puddles = Puddles()
     look(puddles, 1.0, [SHAKES])
-    assert look(puddles, 2.0, [brute()], poisoned=True) == [((0.0, 0.0), SMALL_CLEAR, Y_SCALE)]
+    assert look(puddles, 2.0, [brute()], poisoned=True) == [((0.0, 0.0), CLEAR, Y_SCALE)]
     puddles = Puddles()
     look(puddles, 1.0, [brute()])  # no shake: a Satyr's dart
     assert look(puddles, 2.0, [brute()], poisoned=True) == []
@@ -65,23 +62,38 @@ def test_a_stronger_tick_tells_where_he_stood_when_the_dose_was_taken():
     look(puddles, 1.0, [SHAKES])
     look(puddles, now, [brute()], poisoned=True, hp=hp)
     for step in range(1, 25):
-        # He walks 50 units a step for 4 steps, then stands in a second puddle for a while.
-        now, x = 2.0 + 0.1 * step, min(step, 8) * 50.0
-        hp -= 0 if step < 9 else 1 if step < 18 else 2
+        # He walks 50 units a step, and at 400 through a second puddle.
+        now, x = 2.0 + 0.1 * step, step * 50.0
+        hp -= 0 if step < 9 else 1 if step < 18 else 2 if step < 24 else 3
         zones = look(puddles, now, [brute()], at=(x, 0.0), poisoned=True, hp=hp)
-        assert len(zones) == (1 if step < 18 else 2)
-    assert zones[1][0] == (400.0, 0.0)
+        assert len(zones) == (1 if step < 19 else 2)  # the second strong tick tells
+    assert zones[1][0][0] == pytest.approx(400.0, abs=60)
 
 
-@pytest.mark.parametrize("loss, marks", [(1, 1), (7, 2), (25, 1)])
-def test_many_doses_at_once_count_and_a_blow_does_not(loss, marks):
+@pytest.mark.parametrize("losses, marks", [((1, 1), 1), ((7, 7), 2), ((7, 8), 2), ((25, 1), 1), ((25, 25), 1), ((3, 1), 1), ((10, 0, 1), 1)])
+def test_many_doses_at_once_count_and_a_blow_does_not(losses, marks):
     puddles = Puddles()
     look(puddles, 1.0, [SHAKES])
     look(puddles, 2.0, [brute()], poisoned=True)
     look(puddles, 2.1, [brute()], at=(400.0, 0.0), poisoned=True)
     look(puddles, 2.9, [brute()], at=(400.0, 0.0), poisoned=True, hp=99)
     look(puddles, 3.0, [brute()], at=(400.0, 0.0), poisoned=True, hp=98)
-    assert len(look(puddles, 3.1, [brute()], at=(400.0, 0.0), poisoned=True, hp=98 - loss)) == marks
+    hp = 98
+    for step, loss in enumerate(losses):
+        hp -= loss
+        zones = look(puddles, 3.1 + 0.1 * step, [brute()], at=(400.0, 0.0), poisoned=True, hp=hp)
+    assert len(zones) == marks
+    assert puddles._level == (1 if marks == 1 else 7)
+
+
+def test_poison_that_grows_with_every_tick_is_followed():
+    puddles, hp = Puddles(), 100
+    look(puddles, 1.0, [SHAKES])
+    look(puddles, 2.0, [brute()], poisoned=True)
+    for step, loss in enumerate((1, 1, 2, 3, 4)):
+        hp -= loss
+        look(puddles, 2.9 + 0.1 * step, [brute()], poisoned=True, hp=hp)
+    assert puddles._level == 3  # the last of them waits for the next tick
 
 
 def test_while_poisoned_the_shaken_ground_counts_too():
@@ -98,7 +110,10 @@ def test_the_poison_left_and_another_room():
     puddles = Puddles()
     look(puddles, 1.0, [SHAKES])
     look(puddles, 2.0, [SHAKES], poisoned=True)
-    assert puddles.poison_left(3.0) == pytest.approx(7.85)
+    assert puddles.poison_left(3.0) == pytest.approx(7.0)
+    look(puddles, 6.0, [SHAKES], poisoned=True, hp=90)  # further doses do not prolong it
+    look(puddles, 6.1, [SHAKES], poisoned=True, hp=80)
+    assert puddles.poison_left(7.0) == pytest.approx(3.0)
     assert look(puddles, 3.1, visit=("D_Elsewhere", 47)) == [] and puddles.poison_left(3.1) == 0
 
 
@@ -133,16 +148,15 @@ def test_he_leaves_the_puddle_he_stands_in_and_does_not_come_back():
     spot = next(place for t, place, *_ in acts if t >= 1.0)
     for t, (x, y), *_ in acts:
         if t >= 1.6:
-            assert math.hypot(x - spot[0], (y - spot[1]) / Y_SCALE) >= SMALL_CLEAR - 1
+            assert math.hypot(x - spot[0], (y - spot[1]) / Y_SCALE) >= CLEAR - 1
 
 
 def test_from_the_edge_he_swings_at_whom_he_reaches():
-    # A second brute died between them; the first stands behind its puddle, in reach.
-    acts = fight(lambda t: [brute(x=230.0)] + ([brute(x=190.0, ident=6)] if t < 0.35 else []),
-                 shake_until=0, poisoned_at=9, seconds=3.0)
-    late = [(place, button) for t, place, _, button in acts if t > 1.0]
+    acts = fight(lambda t: [brute(x=230.0)], seconds=4.0)
+    spot = next(place for t, place, *_ in acts if t >= 1.0)
+    late = [(place, button) for t, place, _, button in acts if t > 1.8]
     assert any(button == ATTACK for _, button in late)
-    assert all(math.hypot(x - 190, y / Y_SCALE) >= LARGE_CLEAR - 1 for (x, y), _ in late)
+    assert all(math.hypot(x - spot[0], (y - spot[1]) / Y_SCALE) >= CLEAR - 1 for (x, y), _ in late)
 
 
 def test_with_the_poison_fresh_he_walks_to_a_pool_farther_off():
@@ -157,3 +171,76 @@ def test_with_the_poison_fresh_he_walks_to_a_pool_farther_off():
     for dosed, near in ((9.5, 1), (4.0, 0)):
         policy._puddles._dosed = dosed
         assert len(policy._pools_near({"interactables": [row]}, hero, (0.0, 0.0))) == near
+
+
+def known(monkeypatch, marks, shaken=()):
+    """He knows of puddles at these places from the start, and learns of no others."""
+    monkeypatch.setattr(Puddles, "observe", lambda self, *args: None)
+    monkeypatch.setattr(Puddles, "zones", lambda self, near=False: [
+        *((place, CLEAR, Y_SCALE) for place in marks), *((place, _SHAKEN, Y_SCALE) for place in shaken if near)])
+
+
+def depth(place, mark, clear=CLEAR):
+    return clear - math.hypot(place[0] - mark[0], (place[1] - mark[1]) / Y_SCALE)
+
+
+def test_from_the_middle_of_a_puddle_he_dashes(monkeypatch):
+    known(monkeypatch, [(0.0, 0.0)])
+    acts = fight(lambda t: [brute(x=600.0)], shake_until=0, poisoned_at=0, seconds=0.5)
+    assert DASH in [button for *_, button in acts[:2]]
+
+
+def test_across_a_puddle_he_swings_at_whom_he_reaches(monkeypatch):
+    known(monkeypatch, [(250.0, 0.0)])
+    acts = fight(lambda t: [brute(x=290.0)], shake_until=0, poisoned_at=9, start=(80.0, 0.0))
+    assert ATTACK in [button for *_, button in acts]
+    assert all(depth(place, (250.0, 0.0)) <= 1 for _, place, *_ in acts)
+
+
+@pytest.mark.parametrize("dash", [True, False])
+def test_he_gets_past_a_puddle_with_and_without_a_dash(monkeypatch, dash):
+    known(monkeypatch, [(250.0, 0.0)])
+    if not dash:
+        monkeypatch.setattr(HeuristicPolicy, "_safe_dash", lambda *args, **kwargs: 0)
+    acts = fight(lambda t: [brute(x=800.0)], shake_until=0, poisoned_at=9, seconds=2.0, start=(85.0, 0.0))
+    assert any(place[0] > 450 for t, place, *_ in acts if t < (0.6 if dash else 1.6))
+    assert all(depth(place, (250.0, 0.0)) <= 1 for _, place, *_ in acts)
+
+
+def test_the_shaken_ground_counts_only_without_a_pool_to_go_to(monkeypatch):
+    shake = (120.0, 0.0)
+    known(monkeypatch, [], [shake])
+    last = [fight(lambda t: [], poisoned_at=0, seconds=1.0, pool=pool)[-1][1] for pool in (None, (700.0, 0.0))]
+    assert depth(last[0], shake, _SHAKEN) <= 1
+    assert last[1][0] > 250  # through it, to the pool
+
+
+def test_a_puddle_beside_the_pool_does_not_keep_him_from_the_cure(monkeypatch):
+    pool = (600.0, 0.0)
+    known(monkeypatch, [(450.0, 0.0)])
+    acts = fight(lambda t: [], poisoned_at=0, seconds=2.0, pool=pool)
+    assert any(math.dist(place, pool) < 170 for t, place, *_ in acts if t < 1.5)
+
+
+@pytest.fixture
+def geometry():
+    folder = Path(__file__).parents[1] / "runtime" / "geometry"
+    if not (folder / "D_Mini03.json").exists():
+        pytest.skip("the room maps are not in the repository")
+
+
+def test_the_way_to_a_pool_leads_round_a_puddle_but_not_round_one_beside_the_pool(geometry, monkeypatch):
+    at, place = (7200.0, 8800.0), (6602.0, 8496.0)
+    ways = []
+    for marks in ([], [(7050.0, 8700.0)], [(6750.0, 8500.0)]):
+        known(monkeypatch, marks)
+        policy = HeuristicPolicy()
+        obs = {"room": {"name": "D_Mini03", "depth": 40, "combat": True}, "hud": {}, "enemies": [], "traps": [],
+               "hero": {"x": at[0], "y": at[1], "angle": 0, "hp": 100, "maxHp": 200, "poisoned": True},
+               "interactables": [{"id": 9, "kind": "curePool", "ready": True, "x": place[0], "y": place[1]}],
+               "doors": [{"id": 549023, "x": 6857.4, "y": 8275.9}], "elapsed_frames": 2,
+               "view": {"x": at[0], "y": at[1], "halfWidth": 1066, "halfHeight": 600}}
+        policy.act(obs)
+        assert policy._combat_approach.terrain_view(obs)[2][0]
+        ways.append(policy._pool_route and policy._pool_route[1])
+    assert ways[0] and ways[1] != ways[0] and ways[2] == ways[0]

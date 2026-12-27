@@ -1829,6 +1829,7 @@ _UNSEEN_ROOM = 350.0  # open floor ahead while Hades is unseen: a dash and a lit
 _POOL_NEAR = 900.0
 # With the poison still fresh he goes farther: a dose just taken costs some 60 HP.
 _POOL_FAR, _POOL_GAIN = 1500.0, 1.5  # as long as so many seconds of it are saved
+_POOL_CLOSE = 400.0  # of a pool: a dose hurts from 0.85 s on, and the pool takes it before that
 _PUDDLE_SIDE = 1.0  # seconds without a step round a puddle, after which either side will do
 _PUDDLE_WALK = 90.0  # units to the edge of a puddle, from which on he dashes
 # Its prompt shows from 170. From some sides the map lets him no nearer than 147 (D_Mini03).
@@ -2677,7 +2678,7 @@ class HeuristicPolicy:
         self._styx_due = False  # the same for an attack in the Temple of Styx
         self._styx_walk = 0  # heading while Hades is unseen
         self._pools_seen: set = set()  # the ids of those he has had in the picture in this room
-        self._pool_route = None  # to a cure pool: its id, the way there, when it was planned and the traps then
+        self._pool_route = None  # to a cure pool: its id, the way there, when it was planned, the traps and puddles then
         self._pool_try = None  # its id, how much of the way was left at best and how long he has tried since
         self._pools_left = {}  # pools given up: until when
         self._shield_side = 0  # which way round Theseus he walks
@@ -7494,9 +7495,11 @@ class HeuristicPolicy:
         if not self._in_styx() or position is None:
             return [], False
         self._puddles.observe(_room_visit(obs), self._game_now, position, bool(hero.get("poisoned")),
-                              visible_hud(obs).get("hp"), obs.get("enemies"), self._cue_view.lost_sight,
-                              self._cue_view.box)
-        shaken = not self._pools_near(obs, hero, position)  # else the way to a pool comes first
+                              visible_hud(obs).get("hp"), obs.get("enemies"), self._cue_view.lost_sight)
+        pools = self._pools_near(obs, hero, position)
+        if any(math.dist(position, unit_position(pool)) <= _POOL_CLOSE for pool in pools):
+            return [], False
+        shaken = not pools  # else the way to a pool comes first
         zones = [_PuddleZone(place, clear, y_scale=scale) for place, clear, scale in self._puddles.zones(shaken)]
         # A walk that takes longer than the time between two doses costs one more.
         return zones, any((1 - zone.clearance(position, position)) * zone.margin * zone.y_scale > _PUDDLE_WALK
@@ -7600,8 +7603,8 @@ class HeuristicPolicy:
             self._pool_route = self._pool_try = None
             return None
         now = self._game_now
-        traps = self._pool_zones(obs)
-        if self._pool_route is not None and self._pool_route[3] != traps:
+        zones = walkgraph.trap_zones(obs), self._puddles.zones()
+        if self._pool_route is not None and self._pool_route[3] != zones:
             # Another way may be open now, or the planned one shut.
             self._pool_route, self._pools_left = None, {}
         pools = self._pools_near(obs, hero, position)
@@ -7624,10 +7627,6 @@ class HeuristicPolicy:
             self._pools_left[ident], self._pool_try = now + _POOL_REST, None
         return None
 
-    def _pool_zones(self, obs):
-        """What the way to a cure pool leads round: armed traps and the brutes' puddles."""
-        return [*walkgraph.trap_zones(obs), *((*place, clear, scale) for place, clear, scale in self._puddles.zones())]
-
     def _way_to_pool(self, obs, position, pool):
         """The points from here to that pool, or None without a way."""
         place = unit_position(pool)
@@ -7636,12 +7635,13 @@ class HeuristicPolicy:
             return [position, place]
         start, route = planner.transform(position, mirror), self._pool_route
         if route is None or route[0] != pool.get("id") or self._game_now - route[2] > _POOL_REPLAN:
-            traps = self._pool_zones(obs)
-            zones = planner.transform_zones(traps, mirror)
+            traps, puddles = walkgraph.trap_zones(obs), self._puddles.zones()
+            zones = planner.transform_zones([*traps, *((*spot, clear, scale) for spot, clear, scale in puddles
+                                                       if math.dist(spot, place) > _POOL_CLOSE)], mirror)
             legs = next(filter(None, (grid.plan(start, planner.transform(place, mirror), reach, zones,
                                                 allow_dash=False, approach=True) for reach in _POOL_REACH)), None)
             points = [leg.point for leg in legs] if legs else []
-            route = self._pool_route = pool.get("id"), points, self._game_now, traps
+            route = self._pool_route = pool.get("id"), points, self._game_now, (traps, puddles)
         points = route[1]
         while points and math.dist(start, points[0]) < 45:
             points.pop(0)
