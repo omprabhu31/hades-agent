@@ -33,7 +33,7 @@ One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 110 
 |---:|---:|---:|---|---|---:|
 | 84 | 81 | 3 | 4 of 4 (Alecto twice, Megaera, Tisiphone) | 3 of 3 | 43 (the Temple of Styx) |
 
-The second attempt beat Megaera, the Hydra and Theseus and Asterius and died in a crowded room of the Temple, to a Snakestone's beams, the poison of rat brutes and of a gas trap, and saw blades. The other two died in Elysium. Changes from the session, merged since: chilled shield Shades' slower spins (284), and Soul Catchers, whose butterflies cost the agent more than almost anything else in the last sessions, come before other enemies (288). A dodge for the saw blades is in review (290). A Well of Charon was used for the first time (278).
+The second attempt beat Megaera, the Hydra and Theseus and Asterius and died in a crowded room of the Temple, to a Snakestone's beams, the poison of rat brutes and of a gas trap, and saw blades. The other two died in Elysium. Changes from the session, merged since: chilled shield Shades' slower spins (284), and Soul Catchers, whose butterflies cost the agent more than almost anything else in the last sessions, come before other enemies (288). It also gets through the gap behind two spear statues of Elysium in front of which it used to pace (289), and the dodge for the Pests' bombs has their aim and flight right (291). A dodge for the saw blades is in review (290). A Well of Charon was used for the first time (278).
 
 ### 27 December 2026 (live119)
 
