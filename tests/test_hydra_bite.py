@@ -59,3 +59,15 @@ def test_the_main_head_is_left_to_its_own_rules():
     policy = HeuristicPolicy()
     attack(policy, 110, name="HydraHeadImmortal")
     assert policy._hydra_heads[9].snap == -math.inf
+
+
+def test_he_dashes_from_where_the_lunge_still_reaches():
+    actions = attack(HeuristicPolicy(), 110, start=(-255, 0))  # 365 before the pulled-back head
+    assert any(button == DASH for _, button, _ in actions)
+
+
+def test_no_dash_once_the_jaws_have_shut():
+    policy = HeuristicPolicy()
+    attack(policy, 110, ages=AGES[:5])
+    # The next look comes 0.33 s later, when a dash would protect him too late.
+    assert not any(button == DASH for _, button, _ in attack(policy, 110, ages=(0.82, 0.93)))

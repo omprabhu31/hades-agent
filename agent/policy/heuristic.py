@@ -1230,13 +1230,14 @@ _HYDRA_PULL_BACK = 15.0
 _HYDRA_LANDS_BY = 0.7  # the blast cues 0.55 s after the slam, the snap 0.8 s after the bite
 # Any side head's bite (handoff 297): it pulls back from him (85 of 87 bites by more
 # than 30 units, 5 of 64 other attacks), then neither moves nor turns until the snap.
-# The snap took heroes up to 280 ahead of the head. A dash protects him from 0.05 to
-# 0.29 s after its decision, the snap's shape lasts 0.1 s.
+# The head lunges with the snap: 51 of 53 hits took heroes up to 380 ahead of where it
+# stood (the others at 427 and 479), none more than 96 to the side. A dash protects him from
+# 0.05 to 0.29 s after its decision, so one after the snap comes too late.
 _HYDRA_BITE_PULL = 30.0
 _HYDRA_BITE_SNAP = 0.8
 _HYDRA_BITE_DASH = 0.23
 _HYDRA_BITE_HALF = 150.0
-_HYDRA_BITE_BEHIND, _HYDRA_BITE_AHEAD = 50.0, 300.0
+_HYDRA_BITE_BEHIND, _HYDRA_BITE_AHEAD = 50.0, 380.0
 # HydraDart leaves the mouth 150 units out (BarrelLength), so it starts beyond
 # a hero who stands against the head: 0 of 15 darts hit at 33 to 55 units,
 # while 4 or 5 of each volley of 5 hit a hero standing at 97 to 215.
@@ -7972,7 +7973,7 @@ class HeuristicPolicy:
                     self._hydra_dart_fire(head, enemy, row[0], axis, launch, firing)
                 if (not name.startswith("HydraHeadImmortal") and launch - head.onset > _HYDRA_CHAIN
                         and launch - head.posed > 0.3):
-                    start = head.seen[1] if head.seen and now - head.seen[0] <= 0.5 else origin
+                    start = head.seen[1] if head.seen and now - head.seen[0] <= 0.25 else origin
                     dx, dy = position[0] - start[0], position[1] - start[1]
                     length = math.hypot(dx, dy) or 1.0
                     head.cue = launch, start, (dx / length, dy / length)
@@ -7997,7 +7998,7 @@ class HeuristicPolicy:
                 if (origin[0] - x) * ux + (origin[1] - y) * uy <= -_HYDRA_BITE_PULL:
                     head.snap = launch + _HYDRA_BITE_SNAP
                 head.cue = None
-            if -0.1 <= head.snap - now <= _HYDRA_BITE_DASH and enemy.get("angle") is not None:
+            if 0 <= head.snap - now <= _HYDRA_BITE_DASH and enemy.get("angle") is not None:
                 axis = math.radians(enemy["angle"])
                 bite = _RangedZone(origin, _HYDRA_BITE_HALF, ((math.sin(axis), math.cos(axis)),),
                                    forward_reach=_HYDRA_BITE_AHEAD - _HYDRA_BITE_HALF,
