@@ -51,6 +51,9 @@ _GAP = 1.0  # a longer silence (pause, hitch) loses the saws
 _DETONATE = 0.2  # seconds between two hits of one saw
 _HIT = (5, 8), (12, 15)  # HP lost to one saw hit or two
 _BLAMELESS, _UNHURT = 0.15, 0.6
+# A saw that keeps up with him hits every 0.2 s: two losses this close
+# together, the last one this fresh (handoff 302).
+_CHAIN, _FRESH = 0.35, 0.15
 _DASH_SPEED = 650.0  # moving faster than any walk, so hits may pass him
 IMMUNE = 0.2  # no recorded saw hit within 0.2 s of a dash
 
@@ -92,6 +95,7 @@ class SawCloud:
         """Forget everything, on a new room visit or a new boss."""
         # Start of the newest drawn throw without a cloud; the caller guards it.
         self._uncovered = -math.inf
+        self._struck = -math.inf, -math.inf  # the last two losses of a saw's size
         self._visit = None
         self._clear()
 
@@ -111,6 +115,7 @@ class SawCloud:
         if self._pose is not None:
             starts.append(self._pose[0])
         self._uncovered = max([self._uncovered, *starts])
+        self._struck = -math.inf, -math.inf
         self._clear()
 
     def uncovered(self, now, window) -> bool:
@@ -128,6 +133,11 @@ class SawCloud:
     @property
     def alive(self) -> bool:
         return len(self._rows) > 0
+
+    def riding(self, now) -> bool:
+        """A saw is on him and stays there: it has hit twice running."""
+        before, last = self._struck
+        return last - before <= _CHAIN and 0 <= now - last <= _FRESH
 
     def observe(self, visit, now, obs, boss, grid, aligned, mirror, in_view) -> None:
         """Advance to `now` with the hero's visible path and note a new throw.
@@ -153,6 +163,10 @@ class SawCloud:
         point = np.array(planner.transform(position, mirror))
         hp = visible_hud(obs).get("hp")
         seconds = 0.0 if self._seen is None else now - self._seen
+        if hp is None:
+            self._struck = -math.inf, -math.inf
+        elif seconds > 0 and self._hp is not None and any(low <= self._hp - hp <= high for low, high in _HIT):
+            self._struck = self._struck[1], now  # once a reading: time may stand still
         if seconds > 0:
             if math.dist(point, self._hero) > _DASH_SPEED * seconds:
                 self._dashed = now
@@ -160,7 +174,7 @@ class SawCloud:
                 self._fly(seconds, point)
                 self._weigh(now, seconds, point, hp)
         self._hero, self._seen = point, now
-        if seconds > 0 or self._hp is None:
+        if seconds > 0 or self._hp is None or hp is None:
             self._hp = hp
         origin = unit_position(boss) if boss is not None else None
         # A pose already running when she came into view (`late`) has an unknown
