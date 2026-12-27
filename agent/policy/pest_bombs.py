@@ -1,9 +1,11 @@
 """The armoured Pest's thrown bombs in the Temple of Styx (handoff 275).
 
-A bomb comes down where the hero stood at the throw, on a marker drawn there
-while it flies: 25 damage in 349 by 164 units. It flies 0.06 s times the root
-of the distance, within 0.03 s of the four recorded hits (live117). A Pest
-throws twice, 0.2 s apart.
+A bomb comes down where the hero stood 0.2 s before the throw (24 recorded
+throws at a hero on the move, handoff 291), on a marker drawn there while it
+flies: 25 damage in 349 by 164 units. It is lobbed at 60 degrees from 101 above
+the ground, under a gravity of 1000 (EnemyProjectiles.sjson), and lands within
+0.03 s of what that gives in all nine recorded hits. A Pest throws twice, 0.2 s
+apart.
 
 The throw itself comes from the Pest as he sees it. One that began out of his
 sight stays unknown.
@@ -12,10 +14,15 @@ sight stays unknown.
 import math
 
 THROWERS = {"ThiefImpulseMineLayer", "ThiefImpulseMineLayerElite"}
-FLIGHT = 0.06
+AIMED = 0.2  # seconds before the throw
 SAME = 0.12  # closer than this it is the same throw
 SEEN = 0.45  # a throw first seen later than this may have begun out of sight
 HALF_X, HALF_Y = 365.0, 178.0  # DamageRadius 410 by 0.85 and 0.4, with a little for the body
+
+
+def flight(distance: float) -> float:
+    """Seconds from the throw to the ground."""
+    return math.sqrt(2.0 * (distance * math.tan(math.radians(60)) + 101.0) / 1000.0)
 
 
 class PestBombs:
@@ -34,8 +41,8 @@ class PestBombs:
             thrown = now - ago
             if any(who == ident and abs(thrown - when) < SAME for who, when, _, _ in self._bombs):
                 continue
-            place = place_at(thrown)
-            self._bombs.append((ident, thrown, place, thrown + FLIGHT * math.sqrt(math.dist(origin, place))))
+            place = place_at(thrown - AIMED)
+            self._bombs.append((ident, thrown, place, thrown + flight(math.dist(origin, place))))
 
     def live(self, now) -> bool:
         return any(now < lands for _, _, _, lands in self._bombs)

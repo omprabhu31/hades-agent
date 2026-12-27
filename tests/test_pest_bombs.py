@@ -6,7 +6,7 @@ import pytest
 from agent.env.actions import ATTACK, DASH, IDLE
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
-from agent.policy.pest_bombs import FLIGHT, HALF_X, HALF_Y, PestBombs
+from agent.policy.pest_bombs import AIMED, HALF_X, HALF_Y, PestBombs, flight
 
 VISIT = ("D_Nowhere", 46)
 
@@ -17,9 +17,9 @@ def thrown(ago=0.1, distance=625.0, **kwargs):
     return bombs
 
 
-def test_it_comes_down_where_he_stood_at_the_throw():
+def test_it_comes_down_where_he_stood():
     bombs = thrown()
-    lands = -0.1 + FLIGHT * math.sqrt(625)  # 1.4 s from now
+    lands = -0.1 + flight(625)  # 1.4 s from now
     assert bombs.strikes(1.0, lambda at: (0.0, 0.0), lands + 0.01) == 1
     assert bombs.strikes(1.0, lambda at: (0.0, 0.0), lands - 0.01) == 0
     assert bombs.strikes(1.0, lambda at: (HALF_X + 1, 0.0), 2) == bombs.strikes(1.0, lambda at: (0.0, HALF_Y + 1), 2) == 0
@@ -28,9 +28,18 @@ def test_it_comes_down_where_he_stood_at_the_throw():
 
 
 def test_the_flight_of_the_recorded_hits():
-    """Live117: distance, and seconds from the throw to the hit."""
-    for distance, flight in ((1066, 1.95), (496, 1.36), (679, 1.57), (679, 1.57)):
-        assert FLIGHT * math.sqrt(distance) == pytest.approx(flight, abs=0.03)
+    """Live117 to live119: distance, and seconds from the throw to the hit."""
+    for distance, seconds in ((1066, 1.95), (493, 1.358), (679, 1.573), (333, 1.162), (428, 1.31), (390, 1.259),
+                              (785, 1.689), (501, 1.376)):
+        assert flight(distance) == pytest.approx(seconds, abs=0.031)
+
+
+def test_it_is_aimed_at_where_he_was_a_little_before_the_throw():
+    bombs = PestBombs()
+    bombs.observe(VISIT, 1.0, lambda at: (540.0 * at, 0.0), [(5, (900.0, 600.0), 0.1)])
+    there = 540.0 * (0.9 - AIMED)
+    assert bombs.strikes(1.0, lambda at: (there + HALF_X - 1, 0.0), 2) == 1
+    assert bombs.strikes(1.0, lambda at: (there + HALF_X + 1, 0.0), 2) == 0
 
 
 def test_one_throw_is_one_bomb_and_a_pair_is_two():
@@ -62,10 +71,10 @@ def fight(name):
     policy, x, y, buttons, place = HeuristicPolicy(), 0.0, 0.0, [], None
     for k in range(18):
         t = 0.1 * k
-        if k == 2:
+        if k == 0:
             place = x, y
         shot = {"firedAgo": round(t - 0.2, 2)} if k >= 2 else {}
-        if t >= 0.2 + FLIGHT * math.sqrt(500):
+        if t >= 0.2 + flight(500):
             break
         move, button, _ = map(int, policy.act(frame(t, x, y, name, **shot)))
         policy.note_applied_movement(move)

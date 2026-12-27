@@ -33,3 +33,10 @@ Not modelled: other enemies in the room.
 
 ## Reviews
 With 274, see there (Grok and Claude: merge after fixes). On the bombs alone: the place is right (the game's own marker lay within 38 units of where he stood at all 18 recorded throws, by both reviewers' counts), but the time rests on four hits, all from more than 490 units. Two bombs that should have hit by it did not (live117 from 1,066 units, live116 from 329). Next: compare the times in the next sessions, above all from close by.
+
+## 291: aim and flight corrected (2026-12-27)
+A late review by Antigravity (of the version before the merge; its other findings had been dealt with by then) found the flight 0.06 to 0.08 s too short for throws from under 450 units, and bombs that came down beside the calculated place when he was running.
+- **Aim** (`runtime/analysis/291/lag.py`, live116 to live119, 24 throws at a hero who had moved over 60 units in the last half second): the throw points to where he was about 0.2 s before. Median miss of his place at the throw 46, 0, 11 and 32 units (all throws of each session), of his place 0.2 s before 1, 0, 11 and 20.
+- **Flight**: the lob of `EnemyProjectiles.sjson` (60 degrees, from 101 up, gravity 1000) fits all nine recorded hits within 0.03 s; the old formula was up to 0.07 s early.
+- **Model** (`291/sim.py`: 275's with the aim and flight above, 24 fights each), HP lost a fight, before > after: D_Combat03 one Pest 28 > 5, two 107 > 52; D_Mini10 one 37 > 17, two 107 > 42.
+- The marker is drawn where the bomb comes down, so this is still what a player sees.
