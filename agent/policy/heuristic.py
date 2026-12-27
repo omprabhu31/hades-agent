@@ -10,7 +10,7 @@ from time import perf_counter
 import numpy as np
 
 from agent.env import navigation
-from agent.env.actions import AIM_SECTORS, ATTACK, CALL, CAST, DASH, IDLE, SPECIAL, SECTOR_ANGLE, aim_sector
+from agent.env.actions import AIM_RADIUS_FRACTION, AIM_SECTORS, ATTACK, CALL, CAST, DASH, IDLE, SPECIAL, SECTOR_ANGLE, aim_sector
 from agent.env.last_seen import LastSeen, SEARCH_ID, SEARCH_NAME, boss_bars
 from agent.env.camera_view import CueView, cue_in_view, EDGE_MARGIN as _VIEW_EDGE_MARGIN, on_screen as _in_view
 from agent.env.lightning import cue_box, in_box, landing_box
@@ -37,6 +37,7 @@ from agent.policy.fetch_stones import PICKUP_REACH, StoneFetch, detour_budget
 from agent.policy.pest_bombs import THROWERS, PestBombs
 from agent.policy.puddles import GasClouds, Puddles
 from agent.policy.wrath import Wrath
+from agent.policy import rail
 from agent.policy.pellet_timing import WALKS, expected_hits, walk_path
 
 # The Calls (handoff 230), from TraitData.lua AddShout, ShoutScripts.lua and
@@ -127,6 +128,11 @@ _SWORD_COMBO_SECOND_TIME = 0.4  # hit 2 charge plus its attack lock
 _SWORD_COMBO_THRUST_RECOVERY = 0.85  # 0.3 s charge plus 33 frames of rotation lock
 _SWORD_COMBO_THRUST_PATH = 240  # conservative clearance along the thrust heading
 
+# The Rail (handoff 295). Who holds a shield before him, how far round it reaches
+# (PlayerProjectiles stop at it), and half the picture's height if not sent.
+_RAIL_SHIELDS = frozenset({"ShadeShieldUnit", "ShadeShieldUnitElite", "Theseus"})
+_RAIL_SHIELD_ARC = math.radians(75)
+_RAIL_HALF_HEIGHT = 600.0
 _NOVA_HOLD = 4  # 0.4 s on the default decision grid, including a charge margin
 # The special between swings (handoff 218), in game seconds from its press.
 # PlayerWeapons.sjson, SwordParry: it fires itself after 0.3 s of charge, locks
@@ -1106,6 +1112,7 @@ CRUSH_ESCALATION_WAIT_DECISIONS = 48 + 128 + 30
 
 @dataclass(frozen=True)
 class HeuristicConfig:
+    weapon: str = "SwordWeapon"  # what the runner picks up in the courtyard; he fights with what he holds
     # Initial values in world units. Calibrate against the actual weapon and room.
     preferred_min: float = 180.0
     preferred_max: float = 240.0
@@ -2817,6 +2824,7 @@ class HeuristicPolicy:
         self._attack_cooldown = 0
         self._sword_chain = None
         self._sword_opening = None
+        self._rail = rail.Rail()
         self._special_hold = 0
         self._special_aim = 0
         self._special_wait = 0
@@ -4212,8 +4220,14 @@ class HeuristicPolicy:
         before = self._swing_at, self._weave_at, self._special_wait, self._attack_cooldown
         if self.config.sword_combo:
             button, continuing_sword = self._sword_combo_button(movement, button, aim)
+        rail_held = rail.held(hero)
+        if rail_held and button == ATTACK:
+            # The trigger stays down while there are rounds; letting go of the empty rail reloads it.
+            continuing_sword = True
+            if not self._rail.loaded(self._game_now, hud.get("gunAmmo")):
+                button = IDLE
         if (button == self._previous_button and not continuing_sword
-                and (button != SPECIAL or self._petrify_press)):
+                and (button != SPECIAL or self._petrify_press or rail_held)):
             button = IDLE
         self._petrify_press = False
         # After every other hold, so a stall or a spawn wait cannot stand in
@@ -4263,6 +4277,8 @@ class HeuristicPolicy:
             self._weaving = button == SPECIAL
             if button == ATTACK:
                 self._swing_at = self._game_now
+        elif button == SPECIAL and rail_held:
+            self._special_hold = 0  # the bomb leaves when he lets go
         elif button == SPECIAL:
             if self._previous_button != SPECIAL:
                 self._special_hold = _NOVA_HOLD
@@ -4305,6 +4321,10 @@ class HeuristicPolicy:
                 # and the navigator may not dash instead.
                 self.reflex_movement = True
         self._previous_button = button
+        if rail_held:
+            self._rail.note(self._game_now, button == ATTACK)
+            if button == SPECIAL:
+                self._rail.bomb_at = self._game_now
         if button == CAST:
             self._cast_at = self._game_now
             if opening_cast:
@@ -13006,6 +13026,64 @@ class HeuristicPolicy:
             return move, ATTACK, aim
         return None
 
+    def _rail_press(self, obs, hud, position, facing, targets, threats, hazards, fuses, lava):
+        """Shoot from where he stands (handoff 295), or None: nobody to shoot from here.
+
+        Every dodge has had its turn already. The ways round a shield and to
+        an enemy out of reach or behind a wall are those of the sword."""
+        near = threats[0]
+        if position is None or lava or near[0] < self.config.dash_range and self._damage_steps:
+            return None
+        now = self._game_now
+
+        def open_to(row):
+            enemy = row[3]
+            if (row[0] > rail.REACH or enemy.get("lastSeen") or enemy.get("invulnerable") or enemy.get("los") is False
+                    or self._cue_view.off_screen(enemy.get("id")) or not self._adjacent_attack_clear(obs, position, row)):
+                return False
+            if enemy.get("name") in _RAIL_SHIELDS and enemy.get("angle") is not None:
+                # From the front the shield takes it all.
+                back = _bearing(row, facing) + math.pi
+                if abs(math.remainder(math.radians(enemy["angle"]) - back, math.tau)) < _RAIL_SHIELD_ARC:
+                    return False
+            return _safe_to_fire(fuses, targets, aim_sector(_bearing(row, facing)), line_range=row[0])
+
+        rows = [row for row in targets if open_to(row)]
+        if not rows:
+            return None
+        bosses = [row for row in rows if row[3].get("boss")]
+        close = [row for row in rows if row[0] <= _ADD_CLEAR_RANGE]
+        target = bosses[0] if bosses and bosses[0][0] <= min((row[0] for row in close), default=math.inf) else min(
+            [row for row in close if row not in bosses] or bosses or rows, key=_target_priority)
+        aim = aim_sector(_bearing(target, facing))
+        loaded = self._rail.loaded(now, hud.get("gunAmmo"))
+        if self._rail.bomb_ready(now) and self._previous_button != SPECIAL:
+            thrown = AIM_RADIUS_FRACTION * 2 * ((obs.get("view") or {}).get("halfHeight") or _RAIL_HALF_HEIGHT)
+            ways = sorted(range(AIM_SECTORS), key=lambda way: abs(math.remainder((way - aim) * SECTOR_ANGLE, math.tau)))
+            covered = {way: sum(rail.bomb_covers(row[1], row[2], way * SECTOR_ANGLE, thrown) for row in rows) for way in ways}
+            way = max(ways, key=covered.__getitem__)
+            if covered[way] and _safe_to_fire(fuses, targets, way, line_range=thrown + rail.BOMB_WIDE):
+                return 0, SPECIAL, way
+        if loaded:
+            return 0, ATTACK, aim
+        if (hud.get("castAmmo") or 0) > 0 and self.config.cast_min < target[0] <= self._cast_reach and (
+                _safe_to_fire(fuses, targets, aim, line_range=self._cast_reach)) and self._previous_button != CAST:
+            return 0, CAST, aim
+        if near[0] < rail.KEEP_OFF:
+            away = _away(aim_sector(_bearing(near, facing)))
+            zones, view = walkgraph.trap_zones(obs), self._lava_view
+            for turn in (0, 1, -1, 2, -2):
+                move = (away - 1 + turn) % AIM_SECTORS + 1
+                end = LavaView.end(position, move, COMBAT_GUARD_STEP)
+                if (move not in self._failed_moves and move not in self._stall_headings
+                        and self._walk_clears_walls(obs, position, move, COMBAT_GUARD_STEP)
+                        and self._dash_clears_pits(obs, position, move, reach=COMBAT_GUARD_STEP)
+                        and planner.RoomGrid.zones_clear(position, end, zones, escape=True, tight=True)
+                        and _beam_step_clear(position, end, [], fuses)
+                        and (view is None or not view.intervals(position, end))):
+                    return move, IDLE, aim
+        return 0, IDLE, aim
+
     def _choose_combat(self, obs, hero, hud, position, facing, targets, hazards, fuses, lava, *, combined, adjacent,
                        threats=None):
         """Pick a target among `targets`; `threats` are all enemies, for dodging."""
@@ -13015,6 +13093,11 @@ class HeuristicPolicy:
             self._close_retreat = None
             return self._await_spawns(obs, hero, facing)
         self._spawn_heading_until = 0.0
+        if rail.held(hero):
+            press = self._rail_press(obs, hud, position, facing, targets, threats or targets, hazards, fuses, lava)
+            if press is not None:
+                self._spawner_pursuit = self._close_retreat = None
+                return press
 
         # Boss rooms: hit the boss unless an add is close enough to hit back.
         # Live 2026-11-27 the first Meg fight dealt 1634 damage in 66 s but

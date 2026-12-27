@@ -934,6 +934,17 @@ def test_bridge_is_excluded_from_game_saves(lua):
     assert bad is None
 
 
+def test_the_rails_rounds_only_while_they_are_drawn(lua):
+    run_one_tick(lua)
+    assert "gunAmmo" not in [m for m in messages(lua) if m.kind == "obs"][-1].data["obs"]["hero"]
+    lua.execute("ScreenAnchors = ScreenAnchors or {}; ScreenAnchors.GunUI = 77")
+    run_one_tick(lua)
+    assert [m for m in messages(lua) if m.kind == "obs"][-1].data["obs"]["hero"]["gunAmmo"] == 2
+    lua.execute("ShowingCombatUI = nil")
+    run_one_tick(lua)
+    assert "gunAmmo" not in [m for m in messages(lua) if m.kind == "obs"][-1].data["obs"]["hero"]
+
+
 def test_hud_hidden_drops_hud_fields_and_hidden_traits(lua):
     lua.execute("""ShowingCombatUI = nil
       CurrentRun.Hero.Traits[2] = { Name = "Secret", Hidden = true }""")
