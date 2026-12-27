@@ -226,8 +226,14 @@ def test_spreader_and_wave_shots_need_the_launch_in_view(name, attribute):
     assert len(seen) == 1 and not unseen
 
 
-def test_witch_bolts_need_the_launch_in_view():
-    seen, unseen = both("LightRangedElite", (0, -440), (0, -460), "A_Combat10", {"firedAgo": 0.05}, "_witch_bolts")
+@pytest.mark.parametrize("room, attribute", [("A_Combat10", "_witch_flight"), ("A_Boss01", "_witch_bolts")])
+@pytest.mark.parametrize("cue", [{"firedAgo": 0.05}, {"windup": pose(0.1, "EnemyWretchCasterAttackCharge")}])
+def test_witch_bolts_need_the_launch_in_view(room, attribute, cue):
+    if attribute == "_witch_bolts" and "windup" in cue:
+        attribute = "_witch_volleys"
+    seen, unseen = both("LightRangedElite", (0, -440), (0, -460), room, cue, attribute, boss="Boss" in room)
+    if attribute == "_witch_flight":
+        seen, unseen = seen._volleys, unseen._volleys
     assert len(seen) == 1 and not unseen
 
 

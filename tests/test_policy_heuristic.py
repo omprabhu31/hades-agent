@@ -12,6 +12,12 @@ from agent.macro import planner
 from agent.policy import HeuristicConfig, HeuristicPolicy, UnstickConfig, UnstickPolicy
 
 
+@pytest.fixture(autouse=True)
+def witch_lanes(monkeypatch):
+    """Elite Witches stand here for any lane. They make one in the Furies' rooms only (handoff 294)."""
+    monkeypatch.setattr(HeuristicPolicy, "_fury_room", lambda self: True)
+
+
 def scene(*targets, facing=0, hp=40, ammo=0):
     return {
         "hero": {"x": 100, "y": 200, "angle": facing, "hp": hp, "castAmmo": ammo},

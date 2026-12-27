@@ -10,6 +10,12 @@ from agent.policy.heuristic import HeuristicPolicy
 SECONDS = 0.1  # one decision: two bridge frames
 
 
+@pytest.fixture(autouse=True)
+def witch_lanes(monkeypatch):
+    """The Witch stands in for any lane; outside the Furies' rooms hers are gone (handoff 294)."""
+    monkeypatch.setattr(HeuristicPolicy, "_fury_room", lambda self: True)
+
+
 def _scene(room):
     return {
         "room": {"name": room, "combat": True, "depth": 17},

@@ -38,6 +38,7 @@ from agent.policy.pest_bombs import THROWERS, PestBombs
 from agent.policy.puddles import GasClouds, Puddles
 from agent.policy.wrath import Wrath
 from agent.policy.pellet_timing import WALKS, expected_hits, walk_path
+from agent.policy.witch_bolts import WitchBolts
 
 # The Calls (handoff 230), from TraitData.lua AddShout, ShoutScripts.lua and
 # PlayerWeapons/PlayerProjectiles.sjson: pips of a full gauge, then for (one pip,
@@ -389,16 +390,6 @@ _WADE_REST = 6.0  # seconds without wet landings after `LavaWays.step` got no ne
 _HOVER_REACH = 230.0  # a swing from the bank still reaches what hovers this far out
 _WITCH_SPREAD = math.tan(math.radians(20))
 _WITCH_CHARGE_CLEARANCE = 105.0
-# Several elite Witches always have a charge drawn, so dodging each one leaves
-# no decision for closing in (live082, A_Combat10 and A_Combat20: 8 and 5
-# swings in 98 and 141 s, both lost to bolts of 4 or 5 HP). After this long
-# without a swing the hero takes the bolts, closes in and keeps the pressure
-# on for a moment after each swing.
-_WITCH_PRESS_AFTER = 1.5
-_WITCH_PRESS_HOLD = 1.0
-# A press that cannot reach anyone (a wall, a failed route) gives way to the
-# dodge for one quiet spell; 700 units take about 1.3 s to walk (review).
-_WITCH_PRESS_LIMIT = 4.0
 # Megagorgon shots in B_MiniBoss01 (handoff 152): expected shots landing before
 # a dodge is worth it, the least it must save, and how close the first contact
 # must be for a dash's 0.24 s of invulnerability to cover it.
@@ -2969,10 +2960,7 @@ class HeuristicPolicy:
         self._joint_beams: dict[tuple, _TimedRangedZone] = {}
         self._witch_ages: dict[tuple, float] = {}
         self._witch_bolts: list[tuple[_RangedZone, float]] = []
-        self._witch_quiet_since: float | None = None  # last swing, or when the Witches came into view
-        self._witch_press_start = 0.0
-        self._witch_press_swing: float | None = None  # first swing of the current press
-        self._witch_pressing = False
+        self._witch_flight = WitchBolts()  # outside the Furies' rooms
         self.witch_volley_steps = True  # handoff 145; off only for replay baselines
         # Per elite Witch: [charge start, latest release since, Witch position, aim point].
         self._witch_volleys: dict[tuple, list] = {}
@@ -3108,8 +3096,7 @@ class HeuristicPolicy:
             self._witch_charges.clear()
             self._witch_ages.clear()
             self._witch_bolts.clear()
-            self._witch_quiet_since = self._witch_press_swing = None
-            self._witch_pressing = False
+            self._witch_flight.reset()
             self._witch_volleys.clear()
             self._lob_zones.clear()
             self._dive_charges.clear()
@@ -3484,7 +3471,7 @@ class HeuristicPolicy:
             return True
         if self._pattern_active() or self._beam_left or self._beam_fire_cues or self._joint_beams:
             return True
-        if (self._witch_bolts or self._wave_lanes or self._wave_shots or self._asphodel_blasts
+        if (self._witch_bolts or self._witch_flight.flying(self._game_now) or self._wave_lanes or self._wave_shots or self._asphodel_blasts
                 or self._lout_near or self._lob_zones or self._splitter_cues or self._splitter_only_guard
                 or self._lightning_zones or fire and (self._asphodel_zones or self._shot_zones)):
             return True
@@ -8866,29 +8853,6 @@ class HeuristicPolicy:
                 return (p0[0] + frac * (p1[0] - p0[0]), p0[1] + frac * (p1[1] - p0[1]))
         return trail[0][1]
 
-    def _update_witch_press(self, targets) -> None:
-        """Decide whether elite Witch bolts are ignored on this decision."""
-        now = self._game_now
-        if (not any(row[3].get("name") == "LightRangedElite" for row in targets)
-                or not (self._frame_room[0] or "").startswith("A_")
-                or (self._frame_room[0] or "").startswith("A_Boss")):
-            self._witch_quiet_since = self._witch_press_swing = None
-            self._witch_pressing = False
-            return
-        swung = self._previous_button in (ATTACK, SPECIAL)
-        if self._witch_pressing:
-            if swung and self._witch_press_swing is None:
-                self._witch_press_swing = now
-            if (now - self._witch_press_start >= _WITCH_PRESS_LIMIT if self._witch_press_swing is None
-                    else now - self._witch_press_swing >= _WITCH_PRESS_HOLD):
-                self._witch_pressing, self._witch_press_swing = False, None
-                self._witch_quiet_since = now
-            return
-        if swung or self._witch_quiet_since is None:
-            self._witch_quiet_since = now
-        self._witch_pressing = now - self._witch_quiet_since >= _WITCH_PRESS_AFTER
-        self._witch_press_start = now
-
     def _note_witch_volley(self, key, origin, position, pose_age, fired_age) -> None:
         """Time and place the elite Witch volley from its drawn charge and the releases that follow.
 
@@ -9063,6 +9027,52 @@ class HeuristicPolicy:
         self._following_approach = self.approach_pulse = False
         return choice, IDLE, aim
 
+    def _fury_room(self) -> bool:
+        return (self._frame_room[0] or "").startswith("A_Boss")
+
+    def _witch_bolt_step(self, action, obs, position, targets, fuses, *, dodging=False):
+        """Another step if it meets clearly fewer bolts of elite Witches (handoff 294).
+
+        Not in the Furies' rooms, whose rules reckon with the lanes above.
+        Casts, dashes and Calls are kept. If he is `dodging` another shot, he
+        does not stop for a bolt, and his way out changes only for much."""
+        move, button, aim = action
+        bolts = self._witch_flight.flying(self._game_now) if position is not None else []
+        if not bolts or button not in (IDLE, ATTACK):
+            return action
+        check, view, zones = self._ranged_walk_check, self._lava_view, walkgraph.trap_zones(obs)
+        excluded = self._failed_moves - self._unknown_terrain_failures
+
+        def clear(choice, far):
+            end = LavaView.end(position, choice, far)
+            return (choice not in excluded and choice not in self._stall_headings
+                    and self._walk_clears_walls(obs, position, choice, far)
+                    and self._dash_clears_pits(obs, position, choice, reach=far)
+                    and planner.RoomGrid.zones_clear(position, end, zones, escape=True, tight=True)
+                    and _beam_step_clear(position, end, [], fuses)
+                    and (view is None or not view.intervals(position, end))
+                    and (check is None or check(choice)))
+
+        place = unit_position(targets[0][3]) if targets else None
+        if move and button == IDLE:
+            goal = combat_direction(move - 1)
+        elif place is not None and math.dist(place, position) >= 1:
+            gap = math.dist(place, position)
+            goal = (place[0] - position[0]) / gap, (place[1] - position[1]) / gap
+        else:
+            goal = 0.0, 0.0
+        ready = self._protective_dash_ready and self._previous_button != DASH
+        found = self._witch_flight.step(
+            bolts, position, {choice: combat_direction(choice - 1) for choice in range(1, AIM_SECTORS + 1)},
+            move, button == ATTACK, goal, clear, self.config.dash_distance if ready else None, dodging)
+        if found is None:
+            return action
+        self.reflex_movement = self._ranged_walk = True
+        self._spawn_walks = None
+        self._island_repositioning = False
+        self._following_approach = self.approach_pulse = False
+        return found[0], DASH if found[1] else IDLE, aim
+
     def _ranged_threats(self, position, facing, targets):
         """Track visible poses and generic fire cues independently of movement."""
         if position is not None and (not self._hero_trail or self._hero_trail[-1][0] < self._game_now):
@@ -9074,8 +9084,6 @@ class HeuristicPolicy:
         bomber_samples, lob_poses = {}, {}
         splitter_samples, splitter_anchors = {}, {}
         threats, release_dash = [], False
-        self._update_witch_press(targets)
-        ignored = False  # a Witch line left out by the press still counts as ranged danger below
         self._lob_zones = [(key, zone, expires) for key, zone, expires in self._lob_zones
                            if self._game_now < expires - 1e-6]
         for row in targets:
@@ -9091,6 +9099,13 @@ class HeuristicPolicy:
                 charging = pose.get("name") == _ELITE_WITCH_CHARGE
                 previous_age = self._witch_ages.get(key, math.inf)
                 witch_ages[key] = age
+                if not self._fury_room():
+                    if origin is not None:
+                        self._witch_flight.observe(
+                            key, self._game_now, origin,
+                            math.radians(enemy["angle"]) if enemy.get("angle") is not None else _bearing(row, facing) + math.pi,
+                            pose.get("ago") or 0.0 if charging else None, age if age <= 0.15 and age < previous_age else None)
+                    continue
                 self._note_witch_volley(key, origin, position, pose.get("ago") or 0 if charging else None,
                                         age if age <= 0.15 and age < previous_age else None)
                 if (not charging and age <= 0.15 and (key in self._witch_charges or age < previous_age)
@@ -9100,7 +9115,7 @@ class HeuristicPolicy:
                     normal = (math.sin(angle), math.cos(angle))
                     zone = _RangedZone(origin, _BOLT_HALF_WIDTH, (normal,), forward_reach=_BOLT_REACH)
                     self._witch_bolts.append((zone, self._game_now - age))
-                    release_dash |= distance <= 400 and not self._witch_pressing
+                    release_dash |= distance <= 400
                 if charging and distance <= _BOLT_REACH:
                     pose_age = pose.get("ago") or 0
                     charge = self._witch_charges.get(key)
@@ -9111,10 +9126,7 @@ class HeuristicPolicy:
                         charge = _TimedRangedZone(zone, 0, pose_age)
                     charge.age = pose_age
                     charges[key] = charge
-                    if self._witch_pressing:
-                        ignored = True
-                    else:
-                        threats.append(charge.zone)
+                    threats.append(charge.zone)
             elif name in _BOMBERS:
                 prev = self._bomber_samples.get(key)
                 previous_age, previous_origin, prev_now, previous_axis, since = (
@@ -9220,9 +9232,6 @@ class HeuristicPolicy:
             if rear > _BOLT_REACH:
                 continue
             bolts.append((zone, launch))
-            if self._witch_pressing:
-                ignored = True
-                continue
             if age <= _BOLT_INITIAL_GUARD + 1e-9:
                 threats.append(zone)
             else:
@@ -9255,7 +9264,7 @@ class HeuristicPolicy:
             beam = self._joint_beams.get(key)
             if beam is not None:
                 beam.elapsed += _DECISION_GAME_SECONDS
-            if (threats or ignored or beam is not None) and recent_beam_fire(enemy):
+            if (threats or self._witch_flight.flying(self._game_now) or beam is not None) and recent_beam_fire(enemy):
                 age = enemy["beamFiredAgo"]
                 if beam is None or age < beam.age:
                     cue = self._beam_fire_cues.get(key)
@@ -12187,7 +12196,8 @@ class HeuristicPolicy:
                         and all(zone is walk_spear or zone.clearance(position, position) >= 1 for zone in ranged))
         dodge = evade(ranged, release_dash, rage_spokes=rage_spokes, reserve_dash=reserve_dash)
         if dodge is not None:
-            return self._alecto_saw_walk(dodge, obs, position, targets, fuses)
+            dodge = self._alecto_saw_walk(dodge, obs, position, targets, fuses)
+            return self._witch_bolt_step(dodge, obs, position, targets, fuses, dodging=True)
         if shield_spins:
             # Earlier reflexes and released attacks keep their choice. The
             # spin uses the same terrain and landing guards when they clear.
@@ -12263,7 +12273,8 @@ class HeuristicPolicy:
                 self._island_repositioning = False
                 self._following_approach = self.approach_pulse = self._strafed = False
                 self._strafe_side, self._strafe_steps, self._strafe_move = strafe
-                return self._alecto_saw_walk(dodge, obs, position, targets, fuses)
+                dodge = self._alecto_saw_walk(dodge, obs, position, targets, fuses)
+                return self._witch_bolt_step(dodge, obs, position, targets, fuses, dodging=True)
         if self._wave_lanes or self._wave_commitment is not None:
             wave_dodge = self._wave_sidestep(obs, position, preferred, drawn, fuses)
             if position is not None and any(
@@ -12291,6 +12302,7 @@ class HeuristicPolicy:
         action = self._alecto_saw_walk(preferred, obs, position, targets, fuses, takeover=True)
         # The volley step (145) first, then the beam pass (146), which is final.
         action = self._witch_volley_step(action, obs, position, targets, fuses)
+        action = self._witch_bolt_step(action, obs, position, targets, fuses)
         action = self._off_brimstone(obs, position, action, fuses)
         if action == preferred and self._stone_target is not None:
             self._stone_context = targets, fuses, shield_spins
