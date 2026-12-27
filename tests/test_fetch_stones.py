@@ -1,4 +1,4 @@
-from agent.env.actions import DASH, IDLE
+from agent.env.actions import DASH, IDLE, SPECIAL
 from agent.policy.fetch_stones import StoneFetch, detour_budget, detour_cost
 from agent.policy.heuristic import HeuristicPolicy
 
@@ -127,3 +127,40 @@ def test_cure_pool_first(monkeypatch):
     monkeypatch.setattr(HeuristicPolicy, "_to_cure_pool",
                         lambda self, *args: (7, IDLE, 0))
     assert decide(obs) == without_stones(obs) == (7, IDLE, 0)
+
+
+def test_in_elysium_too_but_not_across_a_line_of_fire(monkeypatch):
+    obs = observation(name="C_Combat01")
+    assert decide(obs)[:2] == (3, IDLE)
+    monkeypatch.setattr(HeuristicPolicy, "_theseus_lines", lambda self, *args: [(1.0, 0.0)])
+    monkeypatch.setattr(HeuristicPolicy, "_cross_bow_lines",
+                        lambda self, obs, position, movement, button, check_walk: (movement, button))
+    assert decide(obs) == without_stones(obs)
+
+
+def test_a_weaving_special_gives_way_like_a_swing(monkeypatch):
+    enemy = {"id": 42, "name": "Thug", "x": 150, "y": 0, "hpFrac": 1, "los": True, "angle": 180}
+    monkeypatch.setattr(HeuristicPolicy, "_choose", _planned(SPECIAL, enemy))
+    obs = observation(enemy=enemy)
+    assert without_stones(obs)[1] == SPECIAL
+    assert decide(obs)[:2] == (3, IDLE)
+    monkeypatch.setattr(HeuristicPolicy, "_choose", _planned(DASH, enemy))
+    assert decide(obs) == without_stones(obs)
+
+
+def _planned(button, enemy):
+    """A decision of `_choose` that is an ordinary one at this enemy."""
+    def choose(self, obs, hero, hud, position):
+        self._stone_target = 150.0, 150.0, 0.0, enemy
+        self._stone_context = [self._stone_target], [], []
+        return (0 if button == SPECIAL else 5), button, 0
+    return choose
+
+
+def test_a_stone_at_the_enemys_feet_or_a_wall_is_in_reach():
+    # The enemy's body bars the last of the way, but the stone is picked up before that.
+    enemy = {"id": 42, "name": "Thug", "x": 0, "y": -420, "hpFrac": 1, "los": True, "angle": 270}
+    obs = observation((0, -360), enemy=enemy)
+    policy = HeuristicPolicy()
+    policy.act(obs)
+    assert policy._stones.active is not None

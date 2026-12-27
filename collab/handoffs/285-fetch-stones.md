@@ -1,5 +1,5 @@
 # 285: he picks up his own stones in a fight
-Status: IN PROGRESS (implementation complete, safety gate open for review)
+Status: IN PROGRESS (review)
 Owner: Codex (implementation); Claude (lead) reviews with a second agent
 
 ## Goal
@@ -147,3 +147,22 @@ in-game. No decision changed in Elysium in either log under these settings.
 
 Offline candidate for review. The Hades safety result and replay
 differences still need resolution before the lead's live check.
+
+## Lead's changes before the reviews
+- **It never ran in Elysium.** The gate asked `self._theseus_lines`, a method, so it was always true. It now asks for Theseus' line, a spear Shade's attack and a crossing under way.
+- **A weaving special gives way like a swing.** With the Nova weave (as live) a fifth of the decisions without a stone in hand were a special.
+- **The way is checked only as far as his reach** (85 from the stone): stones at the feet of the enemy they fell from, or against a wall, were refused.
+- What keeps him from a stone that lies in the picture: `runtime/analysis/285/blocked.py` and `way.py`.
+
+Hades' safety gate, missed with 24 seeds, was the spread. New seeds 400 up, taken for each damage dealt (95% interval of branch over main, seeds drawn again) and damage a second:
+
+| Scene | Cast | seeds | taken/dealt | interval | damage a second |
+|---|---|---:|---|---|---|
+| Hades | Dionysus | 48 | 0.0486 to 0.0332 | 0.59 to 0.79 | 59.7 to 83.0 |
+| Hades | Zeus | 24 | 0.0738 to 0.0657 | 0.75 to 1.04 | 39.6 to 38.6 |
+| Hades | none | 24 | 0.0860 to 0.0777 | 0.78 to 1.04 | 33.9 to 32.2 |
+| Room | Dionysus | 24 | 0.0995 to 0.0820 | 0.76 to 0.89 | 111.9 to 125.9 |
+| Room | Zeus | 24 | 0.1180 to 0.1192 | 0.97 to 1.06 | 98.9 to 97.2 |
+| Room | none | 24 | 0.1259 to 0.1284 | 0.97 to 1.07 | 92.8 to 89.8 |
+
+With the weak casts there is no change beyond the spread (30 more seeds without a boon: 35.1 to 38.1 and 88.4 to 89.2 a second). Suite: 1,547; 1,708; 978; 1,044 passed (10 skipped, 1 xfailed), pyflakes clean.

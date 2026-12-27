@@ -12190,7 +12190,7 @@ class HeuristicPolicy:
                 or (room.get("name") == "D_Boss01" and not any(
                     row[3].get("name") == "Hades" and not row[3].get("lastSeen")
                     and not self._cue_view.off_screen(row[3].get("id")) for row in targets))
-                or action[1] not in (IDLE, ATTACK) or self._crossing or self._strafed
+                or action[1] not in (IDLE, ATTACK, SPECIAL) or self._petrify_press or self._crossing or self._strafed
                 or self.reflex_movement and not self._following_approach
                 or self._combat_approach.escalation_holding and self._following_approach
                 or self._stall_origin is not None or self._sword_chain or self._weave_lock_left
@@ -12198,7 +12198,8 @@ class HeuristicPolicy:
                 or self._fans.fans or self._wrath.live(self._game_now) or self._pest_bombs.live(self._game_now)
                 or self._petrify_shots.shots or self._touchdowns or self._ranged_terrain_unknown
                 or ((visit[0] or "").startswith("C_") and (
-                    self._arrow_lines or self._theseus_lines or self._splitter_orbs[1]
+                    self._arrow_lines or self._bow_steps[1] is not None or self._spears
+                    or self._theseus_lines(obs, position, 0.0) or self._splitter_orbs[1]
                     or any(self._visible_flame_wheel(row[3]) for row in targets)))
                 or self._previous_button in (DASH, CAST) or self._dash_rests()):
             return None
@@ -12241,10 +12242,12 @@ class HeuristicPolicy:
                     and self._wave_walk_clear(position, move) and clear(LavaView.end(position, move, stride)))
 
         def step(point):
-            if not clear(point):
+            gap = math.dist(position, point)
+            # He need not stand on it: many lie at the feet of the enemy they fell from, or against a wall.
+            touch = 1 - PICKUP_REACH / max(gap, PICKUP_REACH)
+            if not clear(tuple(a + (b - a) * touch for a, b in zip(position, point))):
                 return 0
             heading = aim_sector(math.atan2(position[1] - point[1], point[0] - position[0]))
-            gap = math.dist(position, point)
             for turn in (0, 1, -1):
                 move = (heading + turn) % AIM_SECTORS + 1
                 end = LavaView.end(position, move, stride)
