@@ -592,6 +592,14 @@ def test_well_exports_only_drawn_world_and_store_controls(lua):
     assert "wellShop" not in closed
     lua.execute('animationNames[40] = "WellShopUnlocked"; ScreenAnchors.UsePrompts[40] = 47')
     assert snapshot()["well"] == {**closed["well"], "ready": True, "usePrompt": True, "promptTarget": True}
+    # The unlocking turns into a loop with its own name after 0.9 s (live118, handoff 278).
+    lua.execute('animationNames[40] = "WellShopUnlockedLoop"')
+    assert snapshot()["well"] == {**closed["well"], "ready": True, "usePrompt": True, "promptTarget": True}
+    lua.execute('animationNames[40] = "WellShopRelock"')
+    assert snapshot()["well"]["ready"] is False
+    lua.execute('animationNames[40] = "SellTraitShopUnlocked"')
+    assert "well" not in snapshot()
+    lua.execute('animationNames[40] = "WellShopUnlockedLoop"')
     lua.execute("ScreenAnchors.UsePrompts[99] = 48")
     assert snapshot()["well"]["promptTarget"] is False
     lua.execute("ScreenAnchors.UsePrompts = {}; locs[40].X = 9000")
