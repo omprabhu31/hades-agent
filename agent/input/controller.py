@@ -124,6 +124,7 @@ class Controller:
         self._stop_file = Path(stop_file)
         self._override_threshold = override_threshold
         self._held: dict[Binding, None] = {}
+        self.last_input_at: float | None = None  # when this class last sent anything to the Mac
         self._expected_cursor: Point | None = None
         self._last_aim: Point | None = None
         self._stop_reason: str | None = None
@@ -172,6 +173,7 @@ class Controller:
                 # Moving a held mouse button sends a drag, like a physical mouse.
                 dragging = next((key for key in reversed(self._held) if isinstance(key, str)), None)
                 self._backend.move_cursor(point, dragging)
+                self.last_input_at = time.monotonic()
                 self._expected_cursor = self._last_aim = point
                 cursor = point
             for binding in wanted:
@@ -292,12 +294,14 @@ class Controller:
             self._backend.key(binding, True)
         else:
             self._backend.mouse_button(binding, True, cursor)
+        self.last_input_at = time.monotonic()
 
     def _release(self, binding: Binding) -> None:
         if isinstance(binding, int):
             self._backend.key(binding, False)
         else:
             self._backend.mouse_button(binding, False, None)
+        self.last_input_at = time.monotonic()
         self._held.pop(binding, None)
 
     def _interrupt(self, signum, frame) -> None:

@@ -430,6 +430,7 @@ FOCUS_SETTLE_S = 0.5  # between bringing Hades to the front and sending keys
 # tenth of its speed meanwhile, and the hero may be standing in lava: the usual
 # 20 s cost him 31 health in live114 (handoff 254).
 STALL_QUIET_S = 1.0
+OWN_INPUT_S = 2.0  # so long after it was sent the agent's own input may count as new: the Mac is overloaded then
 
 
 class PauseStopped(InputStopped):
@@ -497,8 +498,8 @@ class InterruptionPause:
         self.log("interrupted", reason=str(reason), **context)
         next_game_check = started
         stalled = isinstance(reason, ObservationStalled)
-        disturbed = not stalled  # someone else has used the Mac, or covered the game
-        own_input = math.inf  # when the last event of the agent's own reached the system
+        # Why the full quiet is asked for: someone else has used the Mac, or covered the game.
+        disturbed = None if stalled else "override"
 
         def remaining():
             nonlocal next_game_check
@@ -525,15 +526,18 @@ class InterruptionPause:
         def quiet_s():
             """How long the Mac must be left alone before the game goes on."""
             nonlocal disturbed
-            if not disturbed:
-                # The agent sends nothing while it waits, so any input newer
-                # than its own releases is a person's.
-                disturbed = time.monotonic() - hid_idle_seconds() > own_input + 0.02
+            if disturbed is None:
+                # Input well after the last that the agent sent is a person's.
+                # The clock is read first: a delay between the two readings then
+                # never makes the agent's own input look newer than it is.
+                sent = self.controller.last_input_at
+                if time.monotonic() - hid_idle_seconds() > (started + 0.02 if sent is None else sent + OWN_INPUT_S):
+                    disturbed = "input"
                 try:
                     self.controller.ensure_safe()
-                except InputOverride:
-                    disturbed = True
-            return self.idle_s if disturbed else min(self.idle_s, STALL_QUIET_S)
+                except InputOverride as error:
+                    disturbed = str(error)
+            return min(self.idle_s, STALL_QUIET_S) if disturbed is None else self.idle_s
 
         def check_activation():
             remaining()
@@ -544,9 +548,6 @@ class InterruptionPause:
 
         try:
             self.controller.release_all()
-            if stalled:
-                time.sleep(0.05)  # until the releases count as input
-                own_input = time.monotonic() - hid_idle_seconds()
             timeout = min(5.0, remaining())
             # Even if the acknowledgement is lost, the game may have slowed.
             self.cleanup["pause_speed_pending"] = True
@@ -574,7 +575,7 @@ class InterruptionPause:
                         self.controller.resync(press_movement=not menu)
                         self.log("input_resync", menu=menu, **context)
                     except FocusUnavailable:
-                        disturbed = True  # something else holds the screen
+                        disturbed = "focus"  # something else holds the screen
                     except (HumanActivityResumed, InputOverride):
                         pass
                     else:
@@ -592,14 +593,15 @@ class InterruptionPause:
             self.cleanup["pause_speed_pending"] = False
             remaining()
         except BaseException as error:
-            self.log("pause_stopped", reason=str(error), paused_seconds=time.monotonic() - started, **context)
+            self.log("pause_stopped", reason=str(error), paused_seconds=time.monotonic() - started,
+                     disturbed=disturbed, **context)
             raise
         finally:
             self.active = False
             paused_s = time.monotonic() - started
             self.total_s += paused_s
 
-        self.log("resumed", paused_seconds=paused_s, target=target, **context)
+        self.log("resumed", paused_seconds=paused_s, target=target, disturbed=disturbed, **context)
         return paused_s
 
 
