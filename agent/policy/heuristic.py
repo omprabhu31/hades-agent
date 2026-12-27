@@ -333,6 +333,7 @@ _FAN_DASH = 2  # burns that a dash must save
 _FAN_SWING = 1  # burns that a swing may cost
 _FAN_DODGE = 4  # burns that must be at stake to turn another dodge (a burn is 2 HP)
 _FAN_DOSE, _GAS_DOSES = 10.0, 0.8  # burns that a dose of poison counts for, seconds between two (a dose takes up to 50 HP)
+_FAN_LOSS = 20  # health lost between two decisions in a closed fan: three beams of 2 HP every 0.1 s
 _FAN_LAG = 0.1  # seconds from a decision to the first step
 # Behind a wall he is safe and would wait there for good. Kept standing for so
 # many seconds, he lets a way cost some burns for as many again.
@@ -2912,6 +2913,7 @@ class HeuristicPolicy:
         self._brim_side: dict = {}  # brimstone id -> +1 or -1 while leaving its beam
         self._brimstones = brimstones.Brimstones()
         self._fans = snakestones.Fans()
+        self._fan_hp = (None, None, 0)  # visit, health and loss at the last decision
         self._wrath, self._pest_bombs = Wrath(), PestBombs()
         self._puddles, self._gas = Puddles(), GasClouds()
         self._puddle_side = 0, -math.inf  # which way round a puddle he walks, and when he last did
@@ -3961,6 +3963,7 @@ class HeuristicPolicy:
                 self._fans.observe(_room_visit(raw_obs), self._game_now, position,
                                    raw_obs.get("enemies") if self._cue_view.pictured else (),
                                    self._cue_view.lost_sight, self._fell)
+                self._feel_fan(raw_obs, hero, position, hp)
         if hero.get("petrified"):
             self._lava_bank_tap = 0
             self._lava_bank_taps.clear()
@@ -11311,6 +11314,19 @@ class HeuristicPolicy:
                          and self._touchdown_step_safe(position, move, DASH)
                          and self._dash_clears_pits(obs, position, move)), 0)
         return (move, DASH, aim) if move else None
+
+    def _feel_fan(self, obs, hero, position, hp):
+        """A beam that burns him although he saw nobody fire it (handoff 299)."""
+        visit, last, lost_before = self._fan_hp
+        same = visit == _room_visit(obs) and hp is not None and last is not None
+        lost = last - hp if same and 0 < last - hp <= _FAN_LOSS else 0
+        self._fan_hp = _room_visit(obs), hp, lost
+        # Twice running: nothing else in the Temple does that but poison, and he knows where that lies.
+        if (lost and lost_before and self._cue_view.pictured and not hero.get("poisoned")
+                and (obs.get("room") or {}).get("combat") is True and not self._fans.on_him(self._game_now, position)
+                and not any(_PuddleZone(place, clear, y_scale=scale).clearance(position, position) < 1
+                            for place, clear, scale in self._lying_poison(0.0))):
+            self._fans.burnt(self._game_now, position, obs.get("enemies"), self._cue_view.lost_sight)
 
     def _out_of_fans(self, obs, position, movement, button):
         """Leave a Snakestone's closing fan of beams, or dash through it (handoff 267).

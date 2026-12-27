@@ -11,8 +11,9 @@ A step off the aimed beam therefore leads towards the next. He must be out of
 the whole fan in time, or dash through it. `burns` plays a way forward against
 the turning beams and counts what it costs.
 
-Only launches he saw count: crystals whose `firedAgo` has passed `CueView`. One
-out of view stays where he last saw it.
+Launches he saw count: crystals whose `firedAgo` has passed `CueView`. One out
+of view stays where he last saw it. A fan from a crystal he was not looking at
+gives itself away when it burns him (`burnt`, handoff 299).
 """
 
 import math
@@ -79,6 +80,28 @@ class Fans:
                 when = min(now, fan.turned + TICK / 2)
                 _turn(fan.beams, fan.place, self._hero_at(when), when - fan.turned)
                 fan.turned = when
+
+    def on_him(self, now, hero) -> bool:
+        """Whether a burning beam of a fan he knows lies on him."""
+        for fan in self.fans.values():
+            away, toward = math.dist(fan.place, hero), _bearing(fan.place, hero)
+            if now - fan.launch >= WARM - TICK and any(
+                    away <= HALF or abs(aside) < math.pi / 2 and away * abs(math.sin(aside)) <= HALF
+                    for aside in (math.radians(math.remainder(beam - toward, 360)) for beam in fan.beams)):
+                return True
+        return False
+
+    def burnt(self, now, hero, enemies, unread) -> None:
+        """He loses health from one decision to the next, as in a beam, off every
+        beam he knows. `unread(id)`: a crystal whose launch he could not have
+        seen. The nearest of these he remembers is the one: its beams have
+        closed on him by now, and have only just begun to burn."""
+        near = [(math.dist(place, hero), enemy["id"], place) for enemy in enemies or ()
+                if enemy.get("name") in SIDES and enemy.get("id") not in self.fans and enemy.get("x") is not None
+                and unread(enemy.get("id")) for place in [(float(enemy["x"]), float(enemy["y"]))]]
+        if near and min(near)[0] <= REACH:
+            _, ident, place = min(near)
+            self.fans[ident] = Fan(now - WARM - TICK, now, place, [_bearing(place, hero)])
 
     def burns(self, now, way, until, wall, shielded=(math.inf, math.inf)) -> int:
         """How often the beams burn him on `way` (seconds from now: his place)
