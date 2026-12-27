@@ -255,3 +255,106 @@ def test_a_pose_left_over_from_the_attack_starts_no_new_chain():
         act(policy, bare(1.2))
     act(policy, shade(0.0))
     assert policy._shield_spins
+
+
+def slowed(clock, slow, **kwargs):
+    """The same Shade under Chill: all of it takes `slow` times as long."""
+    row = shade(clock / slow, **kwargs)
+    if "windup" in row:
+        row["windup"]["ago"] = round(row["windup"]["ago"] * slow, 2)
+    if "firedAgo" in row:
+        row["firedAgo"] = round(row["firedAgo"] * slow, 2)
+    return row
+
+
+@pytest.mark.parametrize("step", [0.1, 0.15])
+@pytest.mark.parametrize("slow", [1.0, 1.25, 1.45])
+@pytest.mark.parametrize("start", [(-20.0, 0.0), (100.0, 90.0), (0.0, -150.0)])
+def test_a_slowed_shades_spin_is_dodged_when_it_comes(slow, step, start):
+    """Live120: the wind-up took 0.81 s and the blows came 0.53 and 0.68 s after the punch."""
+    policy, (x, y), dashed, dash, move, hits, tick = HeuristicPolicy(infer_stalls=False), start, -9.0, 0, 0, 0, 0.01
+    blows = [(0.81 + strike) * slow for strike in (0.10, 0.20)]
+    for k in range(round((1.1 * slow + 0.1) / tick)):
+        clock = k * tick
+        if k % round(step / tick) == 0:
+            move, button, _ = act(policy, slowed(clock, slow, x=300), at=(x, y), frames=round(step / 0.05))
+            if button == DASH and clock - dashed > 0.8:
+                dashed, dash = clock, move
+        since = clock - dashed
+        way, speed = (dash, 1450.0) if 0.05 <= since < 0.25 else (move, 540.0)
+        if way:
+            dx, dy = combat_direction(way - 1)
+            x, y = x + dx * speed * tick, y + dy * speed * tick
+        for blow in blows:
+            if abs(clock - blow) < tick / 2 and not 0.05 <= since <= 0.29:
+                centre = slowed(blow, slow, x=300)
+                hits += math.hypot((x - centre["x"]) / 385, (y - centre["y"]) / 245) < 1
+    assert not hits
+
+
+def test_a_long_pose_without_a_slow_spin_keeps_the_usual_blows():
+    policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(8):
+        act(policy, slowed(tick / 10, 1.45))
+    act(policy, slowed(0.8, 1.45) | {"firedAgo": 0.0})
+    assert policy._shield_spins[1].slow > 1.3
+    row = shade(0.9)
+    act(policy, row | {"firedAgo": 0.04}, frames=5)
+    assert policy._shield_spins[1].slow == 1.0
+
+
+def chain_after(decisions, traits=()):
+    """The policy after decisions at (clock, row) of one Shade, the clocks at the bridge's 0.05 s frames."""
+    policy, before = HeuristicPolicy(infer_stalls=False), None
+    for clock, row in decisions:
+        policy.act({
+            "room": {"name": "C_Combat08", "depth": 28, "combat": True}, "hud": {},
+            "enemies": [row], "traps": [], "doors": [{"id": 1, "x": 0, "y": 0}],
+            "hero": {"x": 0, "y": 0, "angle": 0, "hp": 100, "traits": [{"name": name} for name in traits]},
+            "elapsed_frames": 2 if before is None else round((clock - before) / 0.05),
+            "view": {"x": 0, "y": 0, "halfWidth": 1000, "halfHeight": 600}})
+        before = clock
+    return policy
+
+
+def chilled_after_the_punch(clock, launch=0.95):
+    """An ordinary wind-up, but the spin is launched `launch` after the wind-up began, not 0.81."""
+    row = shade(min(clock, 0.75))
+    if clock >= 0.55:
+        row["firedAgo"] = round(clock - (launch if clock >= launch else 0.55), 2)
+    return row
+
+
+def test_a_spin_slowed_since_the_punch_is_still_seen():
+    clocks = [0.0, 0.15, 0.3, 0.45, 0.6, 0.75, 0.9, 1.05]  # seen when both blows of an ordinary one would be over
+    policy = chain_after([(c, chilled_after_the_punch(c)) for c in clocks])
+    chain = policy._shield_spins[1]
+    assert chain.spin - chain.punch == pytest.approx(0.40, abs=0.02)
+    assert chain.slow == pytest.approx(0.40 / 0.26, abs=0.08)
+    policy = chain_after([(c, chilled_after_the_punch(c)) for c in [*clocks, 1.2, 1.35]])
+    assert not policy._shield_spins  # over after its second blow
+
+
+def test_a_launch_too_late_for_the_spin_is_another_lunge():
+    clocks = [k / 10 for k in range(11)]
+    policy = chain_after([(c, chilled_after_the_punch(c, launch=0.99)) for c in clocks])  # live116 3646.27
+    assert not policy._shield_spins or policy._shield_spins[1].spin is None
+
+
+def test_with_chill_a_late_launch_after_a_gap_is_the_punch():
+    decisions = [(c, slowed(c, 1.5)) for c in (0.0, 0.25, 0.55, 0.85)]
+    chain = chain_after(decisions, ["DemeterWeaponTrait"])._shield_spins[1]
+    assert chain.spin is None and chain.slow == pytest.approx(1.5, abs=0.05)
+    chain = chain_after(decisions)._shield_spins[1]
+    assert chain.spin is not None and chain.slow == 1.0  # nothing of his slows it: the punch was missed
+
+
+def test_a_slowed_lunge_and_both_blows_are_expected_later():
+    policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(10):  # the punch at 0.825, 0.075 s ago
+        act(policy, slowed(tick / 10, 1.5))
+    chain, now = policy._shield_spins[1], policy._game_now
+    targets = [(500, 0, 0, slowed(0.9, 1.5))]
+    zones = policy._shield_spin_zones(targets, (0, 0))[0]
+    assert [zone.left + now - chain.punch for zone in zones] == pytest.approx([0.39 + 0.15, 0.39 + 0.30], abs=0.02)
+    assert zones[0].origin[0] == pytest.approx(500 - 270, abs=8)
