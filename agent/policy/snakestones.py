@@ -49,7 +49,7 @@ class Fans:
         self._visit = None
         self.fans: dict = {}  # crystal id: Fan
         self._trail: deque = deque()  # (game time, the hero's place)
-        self._places: dict = {}  # crystal id: where he last saw it
+        self._places: dict = {}  # crystal id: where he last saw it, and its kind
         self._away: dict = {}  # its id: when its cues last could not be read
 
     def observe(self, visit, now, hero, enemies, lost, fell) -> None:
@@ -68,7 +68,7 @@ class Fans:
                  if enemy.get("name") in SIDES and enemy.get("x") is not None and not lost(enemy.get("id"))}
         # From here on only what he has seen himself: whether a crystal he does
         # not see still has a row must not matter.
-        for ident, place in list(self._places.items()):
+        for ident, (place, _) in list(self._places.items()):
             if ident not in shown:
                 self._away[ident] = now
                 if fell(place):
@@ -76,7 +76,7 @@ class Fans:
         for ident, enemy in shown.items():
             if ident not in self._places:
                 self._away[ident] = now  # until now he did not know of it
-            self._places[ident] = float(enemy["x"]), float(enemy["y"])
+            self._places[ident] = (float(enemy["x"]), float(enemy["y"])), enemy["name"]
             place, age, fan = (float(enemy["x"]), float(enemy["y"])), enemy.get("firedAgo"), self.fans.get(ident)
             if fan is not None:
                 fan.place = place
@@ -84,9 +84,7 @@ class Fans:
                 continue
             launch, target = now - age, self._hero_at(now - age)
             aim = _bearing(place, target)
-            gap = math.degrees(math.atan2(SPACING, max(1.0, math.dist(place, target))))
-            sides = SIDES[enemy["name"]]
-            self.fans[ident] = Fan(launch, launch, place, [aim + gap * side for side in range(-sides, sides + 1)])
+            self.fans[ident] = Fan(launch, launch, place, _beams(aim, _gap(place, target), enemy["name"]))
         for ident, fan in list(self.fans.items()):
             if now - fan.launch > FUSE or ident not in shown and fell(fan.place):
                 del self.fans[ident]
@@ -104,13 +102,15 @@ class Fans:
     def burnt(self, now, hero, wall) -> None:
         """He loses health from one decision to the next, as in a beam, off every
         beam he knows. A crystal out of view within the time of a fan can have
-        fired it. The nearest of these whose beam gets to him is taken: its beams
-        have closed on him by now, and have only just begun to burn."""
-        for ident, place in sorted(self._places.items(), key=lambda known: math.dist(known[1], hero)):
+        fired it. The nearest of these whose beam gets to him is taken: its aimed
+        beam lies on him, the others have closed in by now, and they have only
+        just begun to burn."""
+        for ident, (place, name) in sorted(self._places.items(), key=lambda known: math.dist(known[1][0], hero)):
             toward = _bearing(place, hero)
             if (ident not in self.fans and now - self._away.get(ident, -math.inf) <= FUSE
                     and _touches(place, toward, hero, wall)):
-                self.fans[ident] = Fan(now - WARM - TICK, now, place, [toward], felt=True)
+                gap = max(0.0, _gap(place, hero) - TURN * (WARM + TICK))
+                self.fans[ident] = Fan(now - WARM - TICK, now, place, _beams(toward, gap, name), felt=True)
                 return
 
     def burns(self, now, way, until, wall, shielded=(math.inf, math.inf)) -> int:
@@ -137,6 +137,15 @@ class Fans:
                 return tuple(a + (b - a) * part for a, b in zip(before[1], after[1]))
             after = before
         return after[1]
+
+
+def _gap(place, hero) -> float:
+    """Degrees between two beams of a fan as it is fired at him."""
+    return math.degrees(math.atan2(SPACING, max(1.0, math.dist(place, hero))))
+
+
+def _beams(aim, gap, name) -> list[float]:
+    return [aim + gap * side for side in range(-SIDES[name], SIDES[name] + 1)]
 
 
 def _touches(origin, beam, hero, wall) -> bool:

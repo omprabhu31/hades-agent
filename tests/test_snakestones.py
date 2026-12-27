@@ -267,7 +267,8 @@ def test_a_burn_without_a_fan_is_laid_to_the_nearest_crystal_that_can_reach_him(
         fans.burnt(10.0, (600, 0), wall)
         return fans
     fans = burnt(clear)
-    assert list(fans.fans) == [1] and fans.fans[1].beams == pytest.approx([0])
+    closed = math.degrees(math.atan2(360, 600)) - 0.9 * TURN
+    assert list(fans.fans) == [1] and fans.fans[1].beams == pytest.approx([-closed, 0, closed])
     assert fans.on_him(10.0, (600, 0), clear)
     assert fans.burns(10.0, still, 1.0, clear) >= 8  # it goes on burning
     assert list(burnt(lambda place, *_: 300 if place == (0, 0) else 1300).fans) == [2]  # behind a wall
@@ -337,7 +338,7 @@ def burning(policy, losses, sick=(), gap=0.1):
         del obs["enemies"][0]["firedAgo"]
         hp -= loss
         obs["hero"].update(hp=hp, poisoned=step in sick)
-        obs["elapsed_frames"] = round(gap * 60)
+        obs["elapsed_frames"] = round(gap / 0.05)
         actions.append(tuple(map(int, policy.act(obs)[:2])))
         now += gap
     return bool(policy._fans.fans), actions
@@ -347,7 +348,7 @@ def burning(policy, losses, sick=(), gap=0.1):
     ((0, 0, 9, 9), True),
     ((0, 0, 9, 0), False),  # a blow
     ((0, 0, 9, 0, 9), False),
-    ((0, 0, 9, 40), False),  # more than a beam takes
+    ((0, 0, 20, 20), False),  # saws
     ((0, 0, 191, 9), False),  # his death
 ])
 def test_two_small_losses_running_are_a_beam_he_did_not_see(monkeypatch, losses, felt):
