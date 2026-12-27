@@ -20,7 +20,7 @@ The simulated dash has the game's recharge (0.74 s) and immunity (0.24 s) here, 
 | drawn things ignored | -11.8 [-18.3, -5.4] | -11.0 [-18.4, -4.3] | -10.5 [-16.6, -5.0] | -11.2 [-17.6, -5.1] |
 | **a price of 1.5 hits (merged)** | -10.5 [-17.2, -4.5] | -9.0 [-15.8, -2.4] | -9.2 [-13.8, -4.6] | -9.6 [-14.4, -4.8] |
 
-Landed swings, lunge and lightning hits do not change clearly. The variant was chosen on these seeds; earlier runs of the barred one gave -1.3 and -9.7 on six other seeds each. Holding back while a throw has no cloud (Antigravity's second finding) saved less in both (+1.9 and -8.5) and was left out. Her other attacks are simplified and a saw's push is not modelled, so no live saving is claimed.
+Landed swings, lunge and lightning hits do not change clearly. The variant was chosen on these seeds; earlier runs of the barred one gave -1.3 and -9.7 on six other seeds each; the merged one, on three fresh seeds, -8.2 [-18.3, +2.6] of all HP. Holding back while a throw has no cloud (Antigravity's second finding) saved less in both (+1.9 and -8.5) and was left out. Her other attacks are simplified and a saw's push is not modelled, so no live saving is claimed.
 ## Live check
 `runtime/analysis/302/chains.py LIVE..`: HP a throw (base 12.5) and the share in chains of four and more (base 0.44). Eight fights: pass at 0.25 or less and no more HP a throw; revert if lunges or lightning cost clearly more than before.
 ## Reviews

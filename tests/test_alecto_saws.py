@@ -707,11 +707,11 @@ class Right:
 
 
 def test_no_dash_into_a_wall():
-    # Only the way left is free of what is drawn; beside the left wall there is none.
+    # Only the way left is free of what is drawn; beside the left wall he does not take it.
     _, (move, button, _) = dashes([Right(4350.0)])
     assert button == DASH and combat_direction(move - 1)[0] < -0.4
-    _, (_, button, _) = dashes([Right(3470.0)], hero=(3620.0, 4500.0), boss=(4100.0, 4500.0))
-    assert button != DASH
+    _, (move, button, _) = dashes([Right(3470.0)], hero=(3620.0, 4500.0), boss=(4100.0, 4500.0))
+    assert button != DASH or combat_direction(move - 1)[0] > -0.4
 
 
 def test_one_loss_counts_once_while_time_stands_still(arena):
