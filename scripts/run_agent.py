@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 
 from agent.bridge import LogTailBridge, running_game_pids
 from agent.env import CombatConfig, HadesCombatEnv, RewardConfig
+from agent.env.observations import WEAPON_NAMES
 from agent.env.combat import (
     DEATH_DEFIANCE_GRACE_S, EnemyProgress, death_defiance_pending, hero_damage, step_limit,
 )
@@ -42,7 +43,8 @@ from agent.macro.mirror import spend_darkness
 from agent.macro.sword_aspect import aspect_pedestal, buy_sword_ranks
 from agent.macro.well import SEEK_SECONDS as WELL_SEEK_S, VISIT_SECONDS as WELL_VISIT_S, buy_at_well, may_visit, seek_well, well_target
 from agent.macro.weapons import (
-    ASPECT_SCREEN, COURTYARD, next_unlock, remaining_weapon_keys, restore_sword, sword_ready, unlock_weapon,
+    ASPECT_SCREEN, COURTYARD, RAIL, SWORD, next_unlock, pedestal_closed, remaining_weapon_keys, restore_sword,
+    restore_weapon, sword_ready, unlock_weapon, weapon_ready,
 )
 from agent.policy import HeuristicConfig, HeuristicPolicy, UnstickConfig, UnstickPolicy
 from agent.runs import ClipError, RunRecorder
@@ -140,6 +142,7 @@ GIFT_SETTLE_S = 6.0  # the keepsake's banner holds the hero after the dialogue (
 # keepsake rack the same way (AwardMenuScripts.lua).
 CLOSE_SCREENS = frozenset({"Store", "SellTraitMenu", "Market", "AwardMenu"})
 SWORD_RECOVERY_S = 90.0  # how long to try for the sword in the courtyard before the run stops
+WEAPON_CHOICE_S = 45.0  # how long to try for another chosen weapon before he takes the sword
 CLOSE_SETTLE_FRAMES = 10  # 0.5 s: a frame this soon after an Esc may predate it (review: a second Esc pauses)
 MAX_CLOSE_RETRIES = 10    # Esc sent to a shop that never closed, before the run stops
 MAX_SHOP_REOPENINGS = 5   # reopenings allowed in one room visit; the next one ends the run
@@ -305,6 +308,8 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
     p.add_argument("--sword-trial", action="store_true",
                    help="taps and the weave from room to room in turn, to compare them (handoff 218)")
     p.add_argument("--use-special", action="store_true", help="enable sword Nova")
+    p.add_argument("--weapon", choices=WEAPON_NAMES, default=SWORD,
+                   help="weapon in hand for every escape; the sword if it cannot be had (default: SwordWeapon)")
     a = p.parse_args(argv)
 
     bridge = LogTailBridge()
@@ -316,7 +321,8 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
                                                   last_revive_penalty=a.last_revive_penalty,
                                                   dash_penalty=a.dash_penalty))
     policy_cfg = HeuristicConfig(sword_combo=a.sword_combo, nova_weave=a.nova_weave,
-                                 use_special=a.use_special, use_call=True)
+                                 use_special=a.use_special, use_call=True,
+                                 **({"weapon": a.weapon} if a.weapon != SWORD else {}))
     freeze_geometry = policy is None and episode_fn is None and gc.get_freeze_count() == 0
     geometry_frozen = False
 
@@ -681,7 +687,9 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
     mirror_survey = {}  # "swaps": whether the Mirror offers second sides (263)
     sword_rank = None  # Learned only from the drawn aspect screen.
     weapon_key_reserve = remaining_weapon_keys({})  # Assume no unlocks until the courtyard is seen.
-    sword_missing_since = None  # when the courtyard was first seen without the sword in hand
+    sword_missing_since = None  # when the courtyard was first seen without the wanted weapon in hand
+    chosen_weapon = getattr(a, "weapon", SWORD)
+    sword_visit = None  # the courtyard visit in which the chosen weapon could not be had
     hud_wait = HudWait()  # steps to bring a hidden House HUD back
     deadline = time.monotonic() + a.max_minutes * 60
     episode = 0
@@ -989,6 +997,11 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         print("sword aspect", result, flush=True)
                         _house_log(rec, runs_started, visit=visits.visit, sword_aspect=result)
 
+                    wanted_weapon = SWORD if sword_visit == visits.visit else chosen_weapon
+
+                    def armed(seen):
+                        return sword_ready(seen) if wanted_weapon == SWORD else weapon_ready(seen, wanted_weapon)
+
                     def do_broker():
                         visits.record("broker", True)
                         result = buy_titan_blood(macro, bridge, sword_rank=sword_rank, reserve=weapon_key_reserve)
@@ -1005,7 +1018,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         continue
 
                     if house.get("map") == COURTYARD and screens == [ASPECT_SCREEN]:
-                        if runs_started < a.runs and visits.pending("sword_aspect"):
+                        if chosen_weapon == SWORD and runs_started < a.runs and visits.pending("sword_aspect"):
                             do_aspect()
                         else:
                             macro.close_screen()
@@ -1088,11 +1101,26 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             do_mirror()  # permanent upgrades before each run (docs/plan.md Stage A)
                             continue
                         if house.get("map") == COURTYARD:
-                            if not sword_ready(o):
+                            if not armed(o):
                                 # Bounded by time, not tries: a talk or a blocked walk
                                 # uses up a try without any press (review of 211).
                                 if sword_missing_since is None:
                                     sword_missing_since = time.monotonic()
+                                if wanted_weapon != SWORD:
+                                    closed = pedestal_closed(o, wanted_weapon)
+                                    if closed or time.monotonic() - sword_missing_since > WEAPON_CHOICE_S:
+                                        reason = "pedestal locked or absent" if closed else "not confirmed in hand"
+                                        print("House:", wanted_weapon, reason + "; taking the sword instead", flush=True)
+                                        _house_log(rec, runs_started, visit=visits.visit,
+                                                   weapons={"status": "sword_fallback", "weapon": wanted_weapon,
+                                                            "reason": reason, "weapon_seen": hero.get("weapon")})
+                                        sword_visit, sword_missing_since = visits.visit, None
+                                        continue
+                                    result = restore_weapon(macro, bridge, wanted_weapon)
+                                    print("weapon choice", result, flush=True)
+                                    _house_log(rec, runs_started, visit=visits.visit, weapons=result)
+                                    time.sleep(1.0)
+                                    continue
                                 if time.monotonic() - sword_missing_since > SWORD_RECOVERY_S:
                                     print("House: sword not confirmed; stopping before the escape", flush=True)
                                     _house_log(rec, runs_started, visit=visits.visit,
@@ -1104,7 +1132,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                 time.sleep(1.0)
                                 continue
                             sword_missing_since = None
-                            if visits.pending("sword_aspect") and aspect_pedestal(o, sword_rank):
+                            if (chosen_weapon == SWORD and visits.pending("sword_aspect")
+                                    and aspect_pedestal(o, sword_rank)):
                                 do_aspect()
                                 continue
                             if visits.pending("unlock_weapon") and next_unlock(o):
@@ -1148,11 +1177,11 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             if pact_exhausted():
                                 print("the Pact menu does not start an escape; stopping", flush=True)
                                 break
-                            if not sword_ready(bridge.policy_obs() or {}):
+                            if not armed(bridge.policy_obs() or {}):
                                 continue  # Recover from a fresh courtyard frame before pressing.
                             rec.cut_clip()  # the first chamber's clip starts at the House exit (review)
                             departure = bridge.policy_obs() or {}
-                            if not sword_ready(departure):  # Capture can wait for footage.
+                            if not armed(departure):  # Capture can wait for footage.
                                 continue
                         macro.interact()
                         if want == "run":
@@ -1613,7 +1642,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                 started = time.monotonic()
                                 result = buy_at_well(macro, target, special=bool(
                                     a.use_special or getattr(a, "nova_weave", False)
-                                    or getattr(a, "sword_trial", False)))
+                                    or getattr(a, "sword_trial", False)
+                                    or (current.get("hero") or {}).get("weapon") == RAIL))
                                 _run_log(rec, "wells", room=room.get("name"), depth=room.get("depth"),
                                          seconds=time.monotonic() - started, **result)
                                 after_well = bridge.latest_obs

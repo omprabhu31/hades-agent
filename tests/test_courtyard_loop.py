@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.macro.weapons import SWORD, WEAPON_COSTS
+from agent.macro.weapons import RAIL, SWORD, WEAPON_COSTS
 from scripts import run_agent
 from test_interruption_pause import SpeedBridge, rig  # noqa: F401
 
@@ -35,7 +35,7 @@ class Courtyard(SpeedBridge):
 
 @pytest.fixture
 def play(rig, monkeypatch, tmp_path):
-    def run(game, *, restore=None, on_cut=None):
+    def run(game, *, restore=None, on_cut=None, weapon=None, choose=None):
         def press():
             game.log.append(("press", game.weapon))
             game.left = True
@@ -50,6 +50,11 @@ def play(rig, monkeypatch, tmp_path):
             restore(game)
             return {}
 
+        def restore_weapon(macro, bridge, name):
+            game.log.append(("choose", name))
+            choose(game)
+            return {}
+
         backend = rig.backend
         backend.retarget = lambda wid: None
         monkeypatch.setattr(run_agent, "Controller", lambda backend: rig.controller)
@@ -62,6 +67,7 @@ def play(rig, monkeypatch, tmp_path):
         monkeypatch.setattr(run_agent, "gift_nectar", lambda *a, **k: {"status": "no_eligible_target"})
         monkeypatch.setattr(run_agent, "unlock_weapon", unlock)
         monkeypatch.setattr(run_agent, "restore_sword", restore_sword)
+        monkeypatch.setattr(run_agent, "restore_weapon", restore_weapon)
         monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
             new_visit=lambda: None, pause_shop_budget=lambda _: None, hero_xy=lambda: (0, 0),
             walk_with_detours=lambda *a, **k: game.log.append("exit walk") or True, interact=press))
@@ -69,6 +75,8 @@ def play(rig, monkeypatch, tmp_path):
                               start_visit=lambda _: None, end_visit=lambda: None,
                               cut_clip=lambda: on_cut(game) if on_cut else None)
         vars(rig.args).update(max_minutes=10, max_episodes=0, rooms=1, runs=1, seed=0)
+        if weapon is not None:
+            rig.args.weapon = weapon
         assert run_agent._loop(rig.args, game, rec, None, None, None) == 0
         rows = [json.loads(line) for line in (tmp_path / "house.jsonl").read_text().splitlines()]
         return game.log, rows
@@ -106,3 +114,79 @@ def test_the_weapon_is_checked_again_after_the_clip_is_cut(play):
         game.weapon = SWORD
     log, _ = play(Courtyard(), restore=back, on_cut=swap)
     assert log == ["exit walk", "restore", "exit walk", ("press", SWORD)]
+
+
+def take(name):
+    return lambda game: setattr(game, "weapon", name)
+
+
+def test_the_chosen_weapon_is_taken_before_the_escape(play):
+    log, rows = play(Courtyard(locked=False), weapon=RAIL, choose=take(RAIL))
+    assert log == [("choose", RAIL), "exit walk", ("press", RAIL)]
+    assert rows[-1]["escape_press"] == {"weapon": RAIL}
+
+
+def test_the_chosen_weapon_still_in_hand_after_a_death_needs_nothing(play):
+    assert play(Courtyard(weapon=RAIL, locked=False), weapon=RAIL)[0] == ["exit walk", ("press", RAIL)]
+
+
+@pytest.mark.parametrize("chosen", [None, SWORD])
+def test_without_the_choice_the_rail_in_hand_goes_back_for_the_sword(play, chosen):
+    log, _ = play(Courtyard(weapon=RAIL, locked=False), weapon=chosen, restore=take(SWORD))
+    assert log == ["restore", "exit walk", ("press", SWORD)]
+
+
+def test_a_locked_pedestal_falls_back_to_the_sword_at_once(play):
+    log, rows = play(Courtyard(weapon="BowWeapon"), weapon=RAIL, restore=take(SWORD))
+    assert log == ["restore", "exit walk", ("press", SWORD)]
+    fallback = [row["weapons"] for row in rows if row.get("weapons", {}).get("status") == "sword_fallback"]
+    assert fallback == [{"status": "sword_fallback", "weapon": RAIL, "reason": "pedestal locked or absent",
+                         "weapon_seen": "BowWeapon"}]
+
+
+def test_a_weapon_that_never_comes_falls_back_to_the_sword_in_time(play, rig):
+    log, rows = play(Courtyard(locked=False), weapon=RAIL, choose=lambda game: None)
+    assert set(log[:-2]) == {("choose", RAIL)} and len(log) > 10
+    assert log[-2:] == ["exit walk", ("press", SWORD)]
+    assert run_agent.WEAPON_CHOICE_S < rig.clock.now < run_agent.WEAPON_CHOICE_S + 10
+    assert any(row.get("weapons", {}).get("reason") == "not confirmed in hand" for row in rows)
+
+
+def test_the_chosen_weapon_is_checked_again_after_the_clip_is_cut(play):
+    def swap(game):
+        if ("choose", RAIL) not in game.log:
+            game.weapon = SWORD
+    log, _ = play(Courtyard(weapon=RAIL, locked=False), weapon=RAIL, choose=take(RAIL), on_cut=swap)
+    assert log == ["exit walk", ("choose", RAIL), "exit walk", ("press", RAIL)]
+
+
+@pytest.mark.parametrize("chosen, bought", [(SWORD, True), (RAIL, False)])
+def test_sword_ranks_are_bought_only_with_the_sword_chosen(play, monkeypatch, chosen, bought):
+    calls = []
+    monkeypatch.setattr(run_agent, "aspect_pedestal", lambda obs, rank: {"id": 1} if not calls else None)
+    monkeypatch.setattr(run_agent, "buy_sword_ranks", lambda *a: calls.append(1) or {"rank": 5})
+    play(Courtyard(weapon=chosen, locked=False), weapon=chosen)
+    assert bool(calls) is bought
+
+
+def test_the_flag_takes_only_known_weapons_and_reaches_the_policy(monkeypatch):
+    seen = {}
+
+    class Configured(Exception):
+        pass
+
+    def config(**fields):
+        seen.update(fields)
+        raise Configured
+
+    monkeypatch.setattr(run_agent, "LogTailBridge", lambda: SimpleNamespace(policy_obs=lambda: {}))
+    monkeypatch.setattr(run_agent, "HeuristicConfig", config)
+    with pytest.raises(Configured):
+        run_agent.main(["--weapon", RAIL])
+    assert seen.pop("weapon") == RAIL
+    seen.clear()
+    with pytest.raises(Configured):
+        run_agent.main([])
+    assert "weapon" not in seen  # the field's default is the sword
+    with pytest.raises(SystemExit):
+        run_agent.main(["--weapon", "Rail"])

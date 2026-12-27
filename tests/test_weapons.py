@@ -168,3 +168,50 @@ def test_an_unreachable_sword_is_reported_and_never_pressed():
     game.walk_with_detours = lambda *args, **kwargs: False
     assert weapons.restore_sword(game, game)["status"] == "sword_prompt_unavailable"
     assert not [event for event in game.events if event[0] == "use"]
+
+
+def all_owned(weapon):
+    frame = courtyard(weapon=weapon)
+    for row in frame["house"]["weaponKits"]:
+        row["locked"] = False
+    return Courtyard(frame)
+
+
+@pytest.mark.parametrize("held, chosen", [(weapons.SWORD, weapons.RAIL), (weapons.RAIL, "BowWeapon")])
+def test_a_chosen_weapon_is_taken_and_confirmed(held, chosen):
+    game = all_owned(held)
+    result = weapons.restore_weapon(game, game, chosen)
+    assert result == {"weapon_before": held, "weapon": chosen, "status": "weapon_restored", "weapon_after": chosen}
+    assert weapons.weapon_ready(game.policy_obs(), chosen) and not weapons.sword_ready(game.policy_obs())
+    assert [event for event in game.events if event[0] == "use"] == [("use", chosen)]
+
+
+def test_a_chosen_weapon_already_in_hand_needs_no_input():
+    game = all_owned(weapons.RAIL)
+    assert weapons.restore_weapon(game, game, weapons.RAIL)["status"] == "already_equipped"
+    assert game.events == []
+
+
+def test_a_locked_or_refused_weapon_is_reported_and_never_bought():
+    game = Courtyard()
+    assert weapons.pedestal_closed(game.policy_obs(), weapons.RAIL)
+    assert weapons.restore_weapon(game, game, weapons.RAIL)["status"] == "weapon_unavailable"
+    assert game.events == [] and game.frame["house"]["keys"] == 24
+    game = all_owned(weapons.SWORD)
+    game.refuse = True
+    assert not weapons.pedestal_closed(game.policy_obs(), weapons.RAIL)
+    assert weapons.restore_weapon(game, game, weapons.RAIL)["status"] == "weapon_unconfirmed"
+
+
+def test_the_sword_keeps_its_results_after_the_rail():
+    game = all_owned(weapons.RAIL)
+    assert weapons.restore_sword(game, game) == {
+        "weapon_before": weapons.RAIL, "status": "sword_restored", "weapon_after": weapons.SWORD}
+
+
+def test_only_a_drawn_courtyard_shows_a_pedestal_closed():
+    game = all_owned(weapons.SWORD)
+    game.frame["house"]["weaponKits"].pop()
+    assert weapons.pedestal_closed(game.policy_obs(), weapons.RAIL)
+    game.frame["house"].pop("weaponKits")  # not exported yet: no evidence either way
+    assert not weapons.pedestal_closed(game.policy_obs(), weapons.RAIL)
