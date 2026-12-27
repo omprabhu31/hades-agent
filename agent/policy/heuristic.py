@@ -1795,6 +1795,61 @@ class _SlamZone(_RangedZone):
         return before < 1 and after > before + _SLAM_NEARER and left > (0.0 if after >= 1 else _SLAM_SPARE)
 
 
+_RING_SPEED, _RING_TAIL = 875.0, 20.0  # as in styx.py
+_RING_DASH = 300.0
+_RING_SLACK = 35.0  # 0.04 s of its way
+_RING_SAFE = 0.06, 0.28  # of a dash, after its decision
+
+@dataclass(frozen=True)
+class _StoneRing(_RangedZone):
+    """A growing ring, by the dashes that get him through it (handoff 281).
+
+    Wherever he walks it catches him. A dash is played against it: the ring
+    must pass while the dash protects him, not before and not after."""
+    start: tuple[float, float] = (0.0, 0.0)  # his place at this decision
+    front: float = 0.0  # how far it has grown
+    dashed: bool = False
+
+    def after_dash(self):
+        return replace(self, dashed=True)
+
+    def landing_clearance(self, near, far):
+        return self.after_dash().clearance(near, far)
+
+    def ways(self, headings):
+        """How many of these headings of a dash lead through it: safely, and at all."""
+        rates = [self._rate(combat_direction(way)) for way in headings]
+        return sum(rate == 1.0 for rate in rates), sum(rate > 0 for rate in rates)
+
+    def clearance(self, start, end):
+        if not self.dashed:
+            return 0.0
+        dx, dy = end[0] - self.start[0], end[1] - self.start[1]
+        length = math.hypot(dx, dy)
+        return self._rate((dx / length, dy / length)) if length else 0.0
+
+    def _rate(self, way):
+        """1 if a dash that way gets through it even if the ring is a little
+        early or late, less if only just."""
+        if not self._passes(way, 0.0):
+            return 0.0
+        return 1.0 if self._passes(way, -_RING_SLACK) and self._passes(way, _RING_SLACK) else 0.6
+
+    def _passes(self, way, off):
+        for k in range(60):
+            t = k * 0.01
+            if _RING_SAFE[0] <= t <= _RING_SAFE[1]:
+                continue
+            gone = _RING_DASH * min(1.0, max(0.0, t - 0.05) / 0.2)
+            x, y = self.start[0] + way[0] * gone - self.origin[0], self.start[1] + way[1] * gone - self.origin[1]
+            front = self.front + off + _RING_SPEED * t
+            ahead = math.hypot(x, y / self.y_scale) - front
+            # Until the stone bursts there is no ring, however near he is.
+            if front >= 0 and -_RING_TAIL < ahead < self.margin or t > _RING_SAFE[1] and ahead > 0:
+                return False  # it hits him, or is still to come
+        return True
+
+
 # Heat 0 stadium cues (handoff 140). Spear ranges/speeds and the axe reach
 # come from EnemyProjectiles; widths include room for the hero and sampling.
 _STADIUM = "C_Boss01"
@@ -2663,7 +2718,7 @@ class HeuristicPolicy:
         self._aim_watched = -1  # the decision in which his aim was looked at
         self._spin: _Spin | None = None
         self._spin_due = False  # only a dash helps against it now
-        self._styx = styx.StyxFights(_RangedZone)
+        self._styx = styx.StyxFights(_RangedZone, _StoneRing)
         self._styx_due = False  # the same for an attack in the Temple of Styx
         self._styx_walk = 0  # heading while Hades is unseen
         self._pools_seen: set = set()  # the ids of those he has had in the picture in this room
@@ -7460,7 +7515,9 @@ class HeuristicPolicy:
             return [], False
         units = [unit for unit in obs.get("enemies") or () if isinstance(unit, dict)]
         return self._styx.look(self._game_now, self._decision_seconds, position, units,
-                               self._cue_view.lost_sight, self._dash_ready_in, self._cue_view.box)
+                               self._cue_view.lost_sight, self._dash_ready_in, self._cue_view.box,
+                               self._cue_view.drawn, lambda: [way for way in range(AIM_SECTORS) if self._heading_clear(
+                                   obs, position, way + 1, self.config.dash_distance * _LANDING_FRACTIONS[-1], (), (), ())])
 
     def _open_walk(self, obs, position, order, reach):
         """The first of these headings that is open for that far, or 0."""
@@ -9201,7 +9258,7 @@ class HeuristicPolicy:
         def landed(zone):
             if isinstance(zone, _BombZone):
                 return zone.after_dash(any(zone is bomb for bomb in blasts_taken))
-            return zone.after_dash() if isinstance(zone, (_SlamZone, _ShieldSpinZone)) else zone
+            return zone.after_dash() if isinstance(zone, (_SlamZone, _ShieldSpinZone, _StoneRing)) else zone
 
         def dash_score(move):
             if move not in moves:

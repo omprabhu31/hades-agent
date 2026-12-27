@@ -1,8 +1,8 @@
 """Attacks of the Temple of Styx and of Hades, timed from what is drawn (handoff 237).
 
 A drawn wind-up tells which attack comes, when it hits and what it covers. The
-numbers are the game's own data (table in collab/handoffs/237-styx-fights.md);
-none of them is measured in a fight yet. `StyxFights.look` turns the enemies in
+numbers are the game's own data (table in collab/handoffs/237-styx-fights.md),
+those of Hades checked in his first fight (281). `StyxFights.look` turns the enemies in
 view into zones for the policy's ordinary dodging and says whether only a dash
 still helps. It keeps no unit that the hero cannot see.
 """
@@ -33,7 +33,7 @@ _HADES = {**{pose: ("spin", 0.6) for pose in _SPIN}, _THRUST: ("thrust", 0.35), 
 CUES = frozenset(_HADES) | {_BITE, _DART, _MINIGUN}
 _CHAINED_SPIN = 0.35  # the spin that ends his arc combo
 _CHAINED_THRUST = 0.1  # the thrust that ends his cast combo
-_COMBO_THROWS = 0.1, 0.5  # its second skull leaves 0.23 s after the first, a lone cast is never followed so soon
+_COMBO_THROWS = 0.45, 0.75  # its second skull leaves 0.6 s after the first, a lone cast is never followed so soon
 _BEAM_ALL_ROUND = 1.5
 _ENRAGED = 0.8  # of every wind-up, in the second half of the second bar
 # Out of hiding he first fades in, then waits out at most the last half second of the wind-up.
@@ -57,10 +57,15 @@ _BESIDE = 420.0  # from so near a dash leads out of the fan of three
 _FAR = 520.0  # where the gaps between eighteen beams are wide enough to walk in
 _MERGED = 340.0  # so near him eighteen beams leave no gap
 _RING = 875.0  # speed of the growing rings
+_RING_AHEAD, _RING_TAIL = 125.0, 20.0  # a ring hits from so far ahead of its front (ten hits of live119, 9 to 122) to so far behind
+_STONE_NEAR, _STONE_LEAVE = 300.0, 0.7  # so far off, across, a dash through the ring works; so long before it he leaves
+_RING_SOON = 0.8  # seconds of its way: from farther off no dash meets it
+_SKULL_AHEAD = 120.0  # a skull, too
 _STONE_RING, _PHASE_RING = 1600.0, 3000.0  # how far they grow, across
 _PHASE_WAIT = 3.0  # from his bar's refill to the ring at the latest
 _SKULL_CIRCLE = 1250.0 / math.radians(70)  # the tightest turn of a skull, as a radius
 _HELD = 0.15  # a dart this much later than its pose says has no date
+_STONE_WORN = 0.5  # health of a stone: destroyed ones were last seen below it, burnt-out ones above (live119)
 _AMMO_FUSE = 5.1  # AttackAndDie waits 0.1 before the five it counts down
 
 
@@ -101,7 +106,8 @@ def _ahead(place, axis, reach):
 
 
 class StyxFights:
-    def __init__(self, zone):
+    def __init__(self, zone, ring):
+        self._ring = ring
         self._zone = zone  # the policy's `_RangedZone`
         self.reset()
 
@@ -117,7 +123,9 @@ class StyxFights:
         self._arc_at = self._combo_at = -math.inf
         self._hp, self._second = None, False
         self._skulls: list = []  # the two his combo throws aside, as attacks of their own
-        self._ammo: dict = {}  # id -> (first seen, place)
+        self._step_from = None  # (when, where) he was at the last decision
+        self._pace = 0.0, 0.0  # his way since then, a second
+        self._ammo: dict = {}  # id -> (first seen, place, health)
         self._rings: list = []  # (place, when it began, how far it grows)
 
     # What is drawn -------------------------------------------------------
@@ -225,8 +233,8 @@ class StyxFights:
                     drawn.launch, drawn.held = now, True
                 if drawn.kind == "combo" and known is not None and known.kind == "cast":
                     # One was thrown to each side of him, and both turn after the hero.
-                    self._skulls = [replace(known, launch=drawn.began, fired=True, axis=known.axis + turned)
-                                    for turned in (0.0, math.pi)]
+                    self._skulls = [replace(known, fired=True),
+                                    replace(known, launch=drawn.began, fired=True, axis=known.axis + math.pi)]
                 self.attacks[ident] = drawn
                 continue
             if known is None:
@@ -245,8 +253,8 @@ class StyxFights:
                 continue  # a frame can lie between pose and launch; known a while longer, still without a dodge
             elif not known.fired and now >= known.launch - 0.02:
                 known.fired = True
-            elif (not known.fired and known.kind != "combo" and now < known.launch - step - 0.05
-                  and not (known.name == HADES and now - self._back < _BACK)):
+            elif not known.fired and known.name != HADES and now < known.launch - step - 0.05:
+                # Hades strikes on time even where his pose was gone long before (twice in live119).
                 del self.attacks[ident]  # broken off before his eyes
                 continue
             if known.kind == "arc":
@@ -293,7 +301,15 @@ class StyxFights:
             longer = min(off, bend) / math.sin(min(off, bend)) if min(off, bend) > 0.01 else 1.0
         if distance * longer > reach or off > most:
             return []
-        left = attack.launch + delay + max(0.0, distance * longer - 2 * HERO) / speed - now
+        start = attack.launch + delay - now
+        if attack.kind == "cast":
+            # He may be walking to meet it, before the launch as after it.
+            meets = sum(pace * (there - here) for pace, there, here in zip(self._pace, attack.place, position))
+            meets = max(0.0, min(1.5 * WALK, meets / max(1.0, distance)))
+            left = (speed * start + distance * longer - _SKULL_AHEAD) / (speed + meets)
+            left = max(left, start) if start > 0 else left
+        else:
+            left = start + max(0.0, distance * longer - 2 * HERO) / speed
         # It turns after him and is faster than his dash, so the dash goes
         # across its way or to meet it: the way out leads off a circle behind him.
         behind = _ahead(position, _bearing(attack.place, position), width)
@@ -380,30 +396,49 @@ class StyxFights:
         merged = [self._zone(attack.place, _MERGED)] if attack.all_round else []
         return [zone, *merged], zone.clearance(position, position) < 1
 
-    def _ring_blows(self, position, now):
-        rows, kept = [], []
-        for place, began, reach in self._rings:
-            flat = math.hypot(position[0] - place[0], (position[1] - place[1]) / 0.5)
-            if now < began + (reach + 40.0) / _RING:
-                kept.append((place, began, reach))
-            left = began + max(0.0, flat - 40.0) / _RING - now
-            if left <= 0.3 and flat <= reach + 40.0:
-                # Any dash gets through the thin band; one across his line to it always counts as a way out.
-                rows.append(_Blow(left, self._lane(place, _bearing(place, position),
-                                                   math.dist(place, position) + 200, 90.0), 0.09))
-        self._rings = kept
-        return rows
+    def _ring_ways(self, position, now, step, open_ways):
+        """The rings on their way to him, and whether to dash now.
 
-    def _watch_ammo(self, now, seen, box) -> None:
-        for ident, unit in seen.items():
-            if unit.get("name") == AMMO:
-                self._ammo.setdefault(ident, (now, _place(unit)))
-        for ident, (since, place) in list(self._ammo.items()):
-            # The number may by now belong to another unit.
-            if (seen.get(ident) or {}).get("name") == AMMO or not (self._missed(place, box) or now - since >= _AMMO_FUSE):
+        A ring outruns him and is caught up by no walk. It leaves him one short
+        moment for a dash across its way, a longer one for a dash to meet it."""
+        self._rings = [ring for ring in self._rings if now < ring[1] + (ring[2] + 40.0) / _RING]
+        # A stone that he saw appear burns out at a known time. Close to it that
+        # is all the warning there is.
+        coming = [(place, since + _AMMO_FUSE, _STONE_RING) for since, place, _, fresh in self._ammo.values() if fresh]
+        # Beside it he only runs ahead of the ring with a dash, so he is not to be there.
+        rows = [self._zone(place, _STONE_NEAR, y_scale=0.5) for place, began, _ in coming if 0 < began - now < _STONE_LEAVE]
+        due, headings = False, None
+        for place, began, reach in (*self._rings, *coming):
+            front = _RING * (now - began)
+            flat = math.hypot(position[0] - place[0], (position[1] - place[1]) / 0.5)
+            if not -_RING_TAIL < flat - front < _RING_SOON * _RING or flat > reach + 40.0:
+                continue
+            ring = self._ring(place, _RING_AHEAD, y_scale=0.5, start=position, front=front)
+            headings = open_ways() if headings is None else headings
+            ways = ring.ways(headings)
+            # Now, unless the next decision has a better choice.
+            if any(ways) and ways >= replace(ring, front=front + _RING * (step + 0.02)).ways(headings):
+                due = True
+                rows.append(ring)
+        return rows, due
+
+    def _watch_ammo(self, now, units, drawn) -> None:
+        listed = {unit["id"]: unit for unit in units if unit.get("name") == AMMO and unit.get("id") is not None
+                  and _place(unit) is not None and not unit.get("lastSeen")}
+        for ident, unit in listed.items():
+            if drawn(_place(unit)):
+                # New where he saw the bare ground a moment ago, it has only just appeared.
+                known = self._ammo.get(ident, (now, None, 0.0, drawn(_place(unit), before=True)))
+                self._ammo[ident] = known[0], _place(unit), unit.get("hpFrac") or 0.0, known[3]
+        for ident, (since, place, left, _) in list(self._ammo.items()):
+            # Whether it is still listed counts only where he would see it. The
+            # number may by now belong to another unit.
+            if ident in listed if drawn(place) else now - since < _AMMO_FUSE:
                 continue
             del self._ammo[ident]
-            if now - since > _AMMO_FUSE - 0.4:  # sooner, he has destroyed it
+            # Gone sooner, and well worn down, he has destroyed it. One first
+            # seen when he came near may have lain there for a while.
+            if now - since > _AMMO_FUSE - 0.4 or left > _STONE_WORN:
                 self._rings.append((place, min(now, since + _AMMO_FUSE), _STONE_RING))
 
     # What to do ----------------------------------------------------------
@@ -418,20 +453,25 @@ class StyxFights:
         first, last = _DASH[0], _DASH[1] - lasts
         return min(last, first + step + 0.02) if last - first >= step + 0.02 else (first + last + step) / 2
 
-    def look(self, now, step, position, units, lost_sight, dash_ready_in, box=None):
+    def look(self, now, step, position, units, lost_sight, dash_ready_in, box=None, drawn=lambda place, before=False: True,
+             open_ways=lambda: range(8)):
         """Zones to keep out of, and whether only a dash still helps.
 
         `units` are the enemies the bridge lists, `lost_sight` tells which of
         them the hero cannot see, `dash_ready_in(s)` whether he can dash by then,
-        `box` the part of the picture in which he can."""
+        `box` the part of the picture in which he can, and `drawn(place)`
+        whether a thing lying there shows, which reaches farther."""
         self.fan, self._now = None, now
         if position is None:
             return [], False
+        before, self._step_from = self._step_from, (now, position)
+        self._pace = (tuple((here - there) / (now - before[0]) for here, there in zip(position, before[1]))
+                      if before is not None and 0 < now - before[0] < 0.5 else (0.0, 0.0))
         seen = {unit["id"]: unit for unit in units
                 if unit.get("id") is not None and _place(unit) is not None and not unit.get("lastSeen") and not lost_sight(unit["id"])}
         him = next((unit for unit in seen.values() if unit.get("name") == HADES), None)
         self._watch_hades(now, him, box)
-        self._watch_ammo(now, seen, box)
+        self._watch_ammo(now, units, drawn)
         self._follow(now, step, position, seen, box)
         zones, due, blows = [], False, []
         for attack in self.attacks.values():
@@ -446,7 +486,9 @@ class StyxFights:
         self._skulls = [skull for skull in self._skulls if now <= skull.launch + self._lasts(skull)]
         for skull in self._skulls:
             blows.extend(self._blows(skull, position, now))
-        blows.extend(self._ring_blows(position, now))
+        rings, ring_due = self._ring_ways(position, now, step, open_ways)
+        zones.extend(rings)
+        due |= ring_due
         for blow in blows:
             if blow.left < -0.05 - blow.lasts:
                 continue

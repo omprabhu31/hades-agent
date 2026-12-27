@@ -92,6 +92,7 @@ _LAUNCHES = ("firedAgo", "beamFiredAgo")
 # stands above that point, so below the bottom edge it shows from farther off.
 # With the error of the picture's centre (up to 85, handoff 166).
 _BODY, _BODY_BELOW = 165.0, 200.0
+_INSET = 100.0  # what lies on the ground so far inside the picture shows, also with that error
 _AGE_SLACK = 0.02  # ages are rounded to 0.01 s
 
 
@@ -166,6 +167,8 @@ class CueView:
 
     def _reset(self) -> None:
         self.box = None  # where a cue counts as seen, (left, right, top, bottom)
+        self._shown: list = []     # what may be the picture now, see `pictures`
+        self._shown_before: list = []  # and at the previous decision
         self._view = None          # the last picture the bridge sent in this visit
         self._inside: dict = {}    # id: in view at the previous decision
         self._outside: set = set()  # ids of enemies of which nothing is in the picture
@@ -178,6 +181,14 @@ class CueView:
     def lost_sight(self, ident) -> bool:
         """Whether that enemy is out of view, as far as the player can tell still there."""
         return ident in self.lost or self._inside.get(ident) is False
+
+    def drawn(self, point, before=False) -> bool:
+        """Whether a thing that lies at `point` shows, for certain, or would have
+        at the decision before. Wider than the box for cues: only its place is
+        asked, no pose has to be read."""
+        shown = self._shown_before if before else self._shown
+        return point is not None and bool(shown) and all(
+            abs(point[0] - x) <= wide - _INSET and abs(point[1] - y) <= high - _INSET for x, y, wide, high in shown)
 
     def off_screen(self, ident) -> bool:
         """Whether nothing of that enemy can be in the picture: wider than
@@ -199,7 +210,8 @@ class CueView:
             self._visit = visit
             self._reset()
         self.box = box = cue_box(obs.get("hero"), obs.get("view"), self._view)
-        shown = pictures(obs.get("hero"), obs.get("view"), self._view)
+        self._shown_before = self._shown
+        shown = self._shown = pictures(obs.get("hero"), obs.get("view"), self._view)
         if picture(obs.get("view")) is not None:
             self._view = obs["view"]
         inside, poses, launches, rows = {}, {}, {}, []
