@@ -1153,7 +1153,11 @@ def _away(aim: int) -> int:
 
 # Spawners keep refilling the room; live 2026-11-27 two of six baseline deaths
 # were in the Skullomat room A_Combat07 (Witch shots and Numbskull bites).
-_SPAWNER_PRIORITY = {"LightSpawner": 2}
+# A Soul Catcher sends 18 butterflies every 11 s that home on him for 15 s and die
+# with it (EnemyProjectiles.sjson, DieWithOwner). It keeps away from him, so as the
+# nearest enemy it was always the last: 0 to 27 HP lost when dead within 11 s, 48 to
+# 169 after 20 s and more (handoff 288). Only a flame wheel comes before it.
+_SPAWNER_PRIORITY = {"LightSpawner": 2, "FlurrySpawner": 3}
 # The mini-boss Soul Catcher of C_MiniBoss02: new Shades come without end until
 # it is dead (EncounterData.lua, CancelSpawnsOnKillAll), so nothing else there
 # is worth a pursuit (handoff 255).
