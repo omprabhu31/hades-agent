@@ -6,9 +6,11 @@ This is a hobby project. It is not affiliated with or endorsed by Supergiant Gam
 
 ## Status (27 December 2026)
 
-**The agent clears Tartarus regularly, has beaten all three Furies (Megaera, Alecto and Tisiphone), and on 18 December 2026 beat the Bone Hydra, Asphodel's boss, for the first time. On 26 December 2026 it beat Theseus and Asterius, Elysium's bosses, for the first time and reached the last region, the Temple of Styx. On 27 December 2026 it reached Hades himself for the first time, and lost.** It plays full escape attempts on its own: it fights, picks boons and hammers, clicks through dialogue, collects rewards, buys from Charon's shop, chooses doors, and between attempts walks through the House of Hades to buy Mirror of Night upgrades, give gifts and equip keepsakes.
+**On 27 December 2026 the agent beat the game for the first time: it defeated Hades at Heat 0, without God Mode, at normal speed, on what a player can see on screen.** That was one win in one session, so the aim now is to do it reliably.
 
-Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December 2026; the Bone Hydra on 18 December 2026; Theseus and Asterius on 26 December 2026 (all at Heat 0, normal speed, no God Mode).
+**It clears Tartarus regularly, has beaten all three Furies (Megaera, Alecto and Tisiphone), and on 18 December 2026 beat the Bone Hydra, Asphodel's boss, for the first time. On 26 December 2026 it beat Theseus and Asterius, Elysium's bosses, for the first time and reached the last region, the Temple of Styx. On 27 December 2026 it reached Hades himself for the first time and lost (live119), and two sessions later it beat him (live121).** It plays full escape attempts on its own: it fights, picks boons and hammers, clicks through dialogue, collects rewards, buys from Charon's shop, chooses doors, and between attempts walks through the House of Hades to buy Mirror of Night upgrades, give gifts and equip keepsakes.
+
+Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December 2026; the Bone Hydra on 18 December 2026; Theseus and Asterius on 26 December 2026; Hades on 27 December 2026 (all at Heat 0, normal speed, no God Mode).
 
 | Milestone | State |
 |---|---|
@@ -20,12 +22,22 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Buy from Charon's shop | Done (verified in the game) |
 | Record every run (parameters, metrics, clips) | Done |
 | Clear Tartarus, beat Megaera | Done (live116: 1 of 1; live118: 2 of 2; live120: 1 of 1) |
-| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107 to live109: 1 of 1 each; live110: Alecto 1 of 1; live111: 2 of 2 and 1 of 1; live112: 1 of 1 each; live113 and live114: Alecto 1 of 1, Tisiphone 2 of 2 each; live115: 1 of 1 each; live116: Tisiphone 2 of 2; live117: Alecto 2 of 2, Tisiphone 1 of 1; live118: Alecto 2 of 2; live119: Alecto 1 of 1, Tisiphone 1 of 1; live120: Alecto 2 of 2, Tisiphone 1 of 1) |
-| Clear Asphodel, Elysium and the Styx | Asphodel cleared thirty-eight times, the last in live120; Elysium cleared six times in twelve tries at its bosses (live114, live116 to live120); the Temple of Styx crossed once, with the sack for Cerberus (live119) |
+| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107 to live109: 1 of 1 each; live110: Alecto 1 of 1; live111: 2 of 2 and 1 of 1; live112: 1 of 1 each; live113 and live114: Alecto 1 of 1, Tisiphone 2 of 2 each; live115: 1 of 1 each; live116: Tisiphone 2 of 2; live117: Alecto 2 of 2, Tisiphone 1 of 1; live118: Alecto 2 of 2; live119: Alecto 1 of 1, Tisiphone 1 of 1; live120: Alecto 2 of 2, Tisiphone 1 of 1; live121: 1 of 1 each) |
+| Clear Asphodel, Elysium and the Styx | Asphodel cleared forty times, the last in live121; Elysium cleared seven times in thirteen tries at its bosses (live114, live116 to live121); the Temple of Styx crossed twice, with the sack for Cerberus (live119, live121) |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet. The policies trained so far saw attack cues from off screen, so they are retired and need retraining |
-| Beat Hades at Heat 0 | Not yet; first fight in live119, lost with 16% of the first of his two health bars left |
+| Beat Hades at Heat 0 | **Done on 27 December 2026 (live121)**, in the second fight against him; not yet reliably. The first (live119) was lost with 16% of the first of his two health bars left |
 
-### Latest session: 27 December 2026 (live120)
+### Latest session: 27 December 2026 (live121), the first win
+
+One batch with the hand-written policy (normal speed, Heat 0, no God Mode), planned for 105 minutes and over after 78, the first with the changes 280, 281, 284 and 285.
+
+| Rooms played | Cleared | Deaths | Fury fights won | Hydra fights won | Theseus and Asterius | Hades |
+|---:|---:|---:|---|---|---|---|
+| 54 | 53 | 1 | 2 of 2 (Tisiphone, Alecto) | 2 of 2 | 1 of 1 | 1 of 1 |
+
+The second attempt went all the way, from the House to the surface in 48 minutes. It took Zeus' lightning on its attack, Piercing Wave as a hammer and Ares' Call, and had 419 health at the end. It met Hades on 282 health with two Death Defiances left, lost 492 health in that fight in about three minutes, used both Defiances, and won with none to spare. Every frame from the House to the win was at normal speed, Heat 0 and without God Mode, with no gap in the log. The first attempt died in an Elysium mini-boss room (depth 30). The session ended early on something no session had met before: after a first win the way out leads through the Pact of Punishment, and an announcement over that menu took the agent's clicks. That is corrected.
+
+### 27 December 2026 (live120)
 
 One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 110 minutes, the first with the changes 277 to 279.
 

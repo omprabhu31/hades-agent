@@ -547,6 +547,7 @@ _BALLISTA_SAME = 80.0  # a row this near a followed bolt is that bolt; other lin
 _SAW_ROW = "saw"
 _SAW_SPEED = 700.0
 _SAW_CORNERS = ((32.0, 48.0), (96.0, 16.0))
+_SAW_LANDING = 0.2  # seconds from the decision to a dash's landing; the dash protects him for longer
 _SHOT_TURN = math.tan(math.radians(5.0))  # direction to the nearest 10 degrees
 # A bolt whose centre is this far past the hero's has gone by: the rounding on
 # both axes (18) and the median error along the path in live096 (up to 10).
@@ -2090,6 +2091,10 @@ class _SawBlade(_FlyingBolt):
 
     def arrives(self, along):
         return (along - (self.margin - self.near)) / _SAW_SPEED
+
+    def landing_clearance(self, near, far):
+        # By the end of a dash its tail has flown on (Codex, late review of 290).
+        return replace(self, near=self.near + _SAW_SPEED * _SAW_LANDING).clearance(near, far)
 
 
 @dataclass(frozen=True)
@@ -7103,7 +7108,9 @@ class HeuristicPolicy:
 
         def entered(zone):
             gap = zone.clearance(position, position)
-            if gap >= 1 or dash:
+            if dash:
+                return zone.landing_clearance(start, end) < 1
+            if gap >= 1:
                 return zone.clearance(start, end) < 1
             out = zone.clearance(end, end)
             return out <= gap or zone.exit_clearance(start, end) < out  # or back through the shot
