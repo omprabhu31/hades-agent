@@ -26,6 +26,9 @@ DEFAULT_LOGS = [Path(f"runtime/logs/live{run}.jsonl") for run in ("029", "030")]
 BRIDGE_TOLERANCE = 0.06  # The bridge rounds each coordinate to a tenth.
 DEFAULT_MAX_COLLISION_Z = 150.0  # ObstacleData constructor in the installed build.
 LAVA_TYPES = {"LavaTile", "LavaTileTriangle01", "LavaTileTriangle02"}
+# Units that never move and that nobody walks through: Elysium's spear statues
+# (handoff 272). Whether they stop shots is not known, so here they do not.
+SOLID_UNITS = {"PhalanxTrap"}
 GAP_TYPES = {
     "_Impassable_Tile64IsoUnitsOnly_Short",
     "_Impassable_Triangle01_UnitsOnly_Short",
@@ -260,7 +263,7 @@ def load_definitions(directory):
     if units.is_file():
         root = parse_sjson(units.read_text(encoding="utf-8-sig"))
         definitions.update((item["Name"], item) for item in root.get("Units", [])
-                           if item["Name"] in LAVA_TYPES)
+                           if item["Name"] in LAVA_TYPES | SOLID_UNITS | {"Trap"})
     return resolve_definitions(definitions)
 
 
@@ -367,7 +370,8 @@ def build_geometry(room, placements, definitions):
             bucket = "elevated_polygons"
             item["max_collision_z"] = max_collision_z
         if bucket == "blocking_polygons":
-            item["stops_projectiles"] = (fields.get("StopsProjectiles") is not False
+            item["stops_projectiles"] = (placement.name not in SOLID_UNITS
+                                         and fields.get("StopsProjectiles") is not False
                                          and fields.get("ProjectilesAlwaysPenetrate") is not True)
         geometry[bucket].append(item)
     return geometry
