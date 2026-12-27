@@ -545,6 +545,11 @@ _BALLISTA_SPEED = 500.0
 _BALLISTA_MARGIN = 32.0 + 4.0 + _SHOT_ROUNDING
 _BALLISTA_PASSED = 192.0 + 48.0
 _BALLISTA_SAME = 80.0  # a row this near a followed bolt is that bolt; other lines are 260 and more apart
+# The Temple's saw blade (handoff 290). Its outline (EnemyProjectiles.sjson, SawTrapWeapon)
+# lies on the floor and does not turn with its way, so it is widest when it flies up or down.
+_SAW_ROW = "saw"
+_SAW_SPEED = 700.0
+_SAW_CORNERS = ((32.0, 48.0), (96.0, 16.0))
 _SHOT_TURN = math.tan(math.radians(5.0))  # direction to the nearest 10 degrees
 # A bolt whose centre is this far past the hero's has gone by: the rounding on
 # both axes (18) and the median error along the path in live096 (up to 10).
@@ -2054,6 +2059,18 @@ class _FlyingBolt(_RangedZone):
                 return 0.0
         return self.clearance(end, end)
 
+    def arrives(self, along):
+        """Seconds until it reaches a hero so far ahead of its middle."""
+        return (along - self.margin) / (self.forward_reach / _SHOT_LOOKAHEAD)
+
+
+@dataclass(frozen=True)
+class _SawBlade(_FlyingBolt):
+    """Longer than wide, or wider than long: its lane does not begin and end `margin` from its middle."""
+
+    def arrives(self, along):
+        return (along - (self.margin - self.near)) / _SAW_SPEED
+
 
 @dataclass(frozen=True)
 class _BallistaBolt(_FlyingBolt):
@@ -2108,9 +2125,15 @@ class _RoarZone(_RangedZone):
                    for i in range(steps + 1))
 
 
+def _saw_reach(normal) -> float:
+    """From the middle of a saw blade to his own middle along a unit vector, when they just touch."""
+    return (max(x * abs(normal[0]) + y * abs(normal[1]) for x, y in _SAW_CORNERS)
+            + 4.0 + _SHOT_ROUNDING + _hero_half_width(normal))
+
+
 def _shot_zone(shot, seconds) -> _FlyingBolt | None:
     """The lane a row of `obs.shots` covers over the next `seconds`."""
-    if not isinstance(shot, dict) or shot.get("kind") not in (_SHOT_KIND, _BALLISTA_ROW):
+    if not isinstance(shot, dict) or shot.get("kind") not in (_SHOT_KIND, _BALLISTA_ROW, _SAW_ROW):
         return None
     values = [shot.get(key) for key in ("x", "y", "direction")]
     if not all(isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
@@ -2119,6 +2142,10 @@ def _shot_zone(shot, seconds) -> _FlyingBolt | None:
     x, y, direction = values
     angle = math.radians(direction)
     normal = math.sin(angle), math.cos(angle)
+    if shot["kind"] == _SAW_ROW:
+        margin, length = _saw_reach(normal), _saw_reach((normal[1], normal[0]))
+        return _SawBlade((x, y), margin, (normal,), spread=_SHOT_TURN,
+                         forward_reach=_SAW_SPEED * seconds + length - margin, near=margin - length)
     kind, half, speed, passed = _FlyingBolt, _SHOT_MARGIN, _SHOT_SPEED, _SHOT_PASSED
     if shot["kind"] == _BALLISTA_ROW:
         kind, half, speed, passed = _BallistaBolt, _BALLISTA_MARGIN, _BALLISTA_SPEED, _BALLISTA_PASSED
@@ -7011,8 +7038,7 @@ class HeuristicPolicy:
                 dx, dy = position[0] - x, position[1] - y
                 along, across = dx * normal[1] - dy * normal[0], abs(dx * normal[0] + dy * normal[1])
                 out = margin + max(0.0, along) * _SHOT_TURN - across
-                speed = zone.forward_reach / _SHOT_LOOKAHEAD
-                late |= (along - margin) / speed <= (out + walk) / _HERO_SPEED
+                late |= zone.arrives(along) <= (out + walk) / _HERO_SPEED
                 # A dash straight away from the bolt stays in front of it.
                 zone = replace(zone, forward_reach=zone.forward_reach + reach)
             elif all(zone.clearance(position, LavaView.end(position, move, reach)) >= 1

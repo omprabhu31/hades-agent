@@ -186,4 +186,4 @@ def test_a_spawn_walk_keeps_the_guard_while_a_bolt_is_near():
 
 def test_only_long_flights_get_a_longer_join_window():
     long = [name for name in report.WEAPONS if report.join_window({"weapon": name}) > report.KEEP_S]
-    assert long == [BOLT]
+    assert long == [BOLT, "SawTrapWeapon"]
