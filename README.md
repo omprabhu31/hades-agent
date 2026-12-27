@@ -20,12 +20,22 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Buy from Charon's shop | Done (verified in the game) |
 | Record every run (parameters, metrics, clips) | Done |
 | Clear Tartarus, beat Megaera | Done (last met in live116: 1 of 1) |
-| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107 to live109: 1 of 1 each; live110: Alecto 1 of 1; live111: 2 of 2 and 1 of 1; live112: 1 of 1 each; live113 and live114: Alecto 1 of 1, Tisiphone 2 of 2 each; live115: 1 of 1 each; live116: Tisiphone 2 of 2) |
-| Clear Asphodel, Elysium and the Styx | Asphodel cleared thirty-one times, the last two in live116; Elysium cleared twice in seven tries at its bosses (live114, live116); deepest: the Temple of Styx, depth 48 (live116) |
+| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107 to live109: 1 of 1 each; live110: Alecto 1 of 1; live111: 2 of 2 and 1 of 1; live112: 1 of 1 each; live113 and live114: Alecto 1 of 1, Tisiphone 2 of 2 each; live115: 1 of 1 each; live116: Tisiphone 2 of 2; live117: Alecto 2 of 2, Tisiphone 1 of 1) |
+| Clear Asphodel, Elysium and the Styx | Asphodel cleared thirty-three times, the last two in live117; Elysium cleared three times in nine tries at its bosses (live114, live116, live117); deepest: the Temple of Styx, depth 48 (live116) |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet. The policies trained so far saw attack cues from off screen, so they are retired and need retraining |
 | Beat Hades at Heat 0 | Not yet |
 
-### Latest session: 26 December 2026 (live116)
+### Latest session: 26 December 2026 (live117)
+
+One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 95 minutes, the first with the changes 258 to 261.
+
+| Rooms played | Cleared | Deaths | Fury fights won | Hydra fights won | Deepest |
+|---:|---:|---:|---|---|---:|
+| 74 | 70 | 3 | 3 of 3 (Alecto twice, Tisiphone) | 2 of 3 | 43 (the Temple of Styx) |
+
+The first attempt beat Theseus and Asterius for the third time and died soon after to the closing beams of Snakestones in the Temple. It has a way out of those beams now (267, in play since the next session). The second died to the Hydra, the third to Theseus and Asterius. The fourth was ended by hand: a Wretched Pest had filled the way with small mines, the agent took every one of them for a wall, and stood behind them for over four minutes. In Elysium it paced beside a statue that was missing on its maps; the statues have been added since (272).
+
+### 26 December 2026 (live116)
 
 One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 110 minutes, the first with the changes 254 to 257.
 
