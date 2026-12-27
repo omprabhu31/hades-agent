@@ -34,7 +34,7 @@ _DASH_TIME, _DASH_SAFE = 0.24, 0.29
 class WitchBolts:
     def __init__(self) -> None:
         # Witch -> her volleys still about, oldest first: [when its charge began,
-        # her place, her facing in radians, when a release of it was first seen]
+        # her place, her facing in radians, when the last release seen left her, bolts]
         self._volleys: dict = {}
 
     def reset(self) -> None:
@@ -50,26 +50,31 @@ class WitchBolts:
             last = None  # over; what comes now is a new one
         if charge_age is not None:
             if last is None or last[3] is not None or now - charge_age > last[0] + _SLOWED * CHARGE:
-                last = [now - charge_age, origin, facing, None]
+                last = [now - charge_age, origin, facing, None, SHOTS]
                 volleys.append(last)
             # A chilled Witch charges for longer: nothing leaves while the pose is drawn.
             last[0] = max(last[0], now - CHARGE)
         elif fired_age is not None:
             if last is None:
-                volleys.append([now - fired_age - CHARGE, origin, facing, now])
-            elif last[3] is None:
-                last[3] = now
-                last[0] = min(max(last[0], now - fired_age - CHARGE), last[0] + BETWEEN)
-        elif watched and last is not None and last[3] is None and now - last[0] > CHARGE + _LATE:
-            volleys.pop()  # stunned, or she broke off
+                volleys.append([now - fired_age - CHARGE, origin, facing, now - fired_age, SHOTS])
+            else:
+                if last[3] is None:
+                    last[0] = min(max(last[0], now - fired_age - CHARGE), last[0] + BETWEEN)
+                last[3] = now - fired_age
+        elif watched and last is not None:  # stunned, or she broke off
+            if last[3] is None:
+                if now - last[0] > CHARGE + _LATE:
+                    volleys.pop()
+            elif now - last[3] > _SLOWED * BETWEEN + _LATE:
+                last[4] = min(last[4], 1 + max(0, round((last[3] - last[0] - CHARGE) / BETWEEN)))
         if not volleys:
             del self._volleys[key]
 
     def dead(self, key, now) -> None:
         """He saw her die: what had not left her by then never will."""
         kept = []
-        for begun, origin, facing, released in self._volleys.pop(key, ()):
-            shots = [shot for shot in range(SHOTS) if now - begun - CHARGE - shot * BETWEEN >= 0]
+        for begun, origin, facing, released, bolts in self._volleys.pop(key, ()):
+            shots = [shot for shot in range(bolts) if now - begun - CHARGE - shot * BETWEEN >= 0]
             kept += [[begun + shot * BETWEEN, origin, facing, released, 1] for shot in shots]
         if kept:
             self._volleys[key, "dead", now] = kept
@@ -80,8 +85,8 @@ class WitchBolts:
         for key, volleys in list(self._volleys.items()):
             left = []
             for volley in volleys:
-                begun, origin, facing = volley[:3]
-                ages = [now - begun - CHARGE - shot * BETWEEN for shot in range(volley[4] if len(volley) > 4 else SHOTS)]
+                begun, origin, facing, _, bolts = volley
+                ages = [now - begun - CHARGE - shot * BETWEEN for shot in range(bolts)]
                 ages = [age for age in ages if BARREL + max(0.0, age) * SPEED <= REACH]
                 if ages:
                     left.append(volley)

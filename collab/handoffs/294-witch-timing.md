@@ -1,5 +1,5 @@
 # 294: The bolts of elite Witches as moving points
-Status: IN REVIEW
+Status: DONE (live check open)
 Owner: Claude (lead)
 ## Goal
 Fewer hits by elite Witches (`LightRangedWeaponElite`, three bolts of 5 HP): 205, 75 and 190 HP outside the Furies' rooms in live118 to live120, and all 95 HP lost in A_Combat14 of live121.
@@ -17,9 +17,9 @@ Fewer hits by elite Witches (`LightRangedWeaponElite`, three bolts of 5 HP): 205
 
 | Fight | HP main | HP 294 | s main | s 294 |
 | --- | --- | --- | --- | --- |
-| eight Witches, four at once | 192 (SE 11) | 72 (5) | 99 | 68 |
-| four, two at once | 50 (6) | 24 (3) | 47 | 33 |
-| six, three at once, every second an ordinary one | 59 (5) | 29 (4) | 53 | 39 |
+| eight Witches, four at once | 192 (SE 11) | 75 (5) | 99 | 70 |
+| four, two at once | 50 (6) | 22 (3) | 47 | 32 |
+| six, three at once, every second an ordinary one | 59 (5) | 32 (4) | 53 | 39 |
 
 ## Recorded volleys
 `runtime/analysis/249/onreal.py`: 64 volleys (186 bolts) of live110, live111 and live113 as recorded, his path chosen by the policy: 35 hits on main, 22 with 294 (27 in the sessions themselves), swings 78 and 111, dashes 22 and 18.
@@ -30,7 +30,7 @@ In live120's A_Combat05 (607 decisions): median 0.4 to 1.7 ms, 95th percentile 2
 ## Live check
 `runtime/analysis/294/check.py`: live118 to live120, 10 visits to rooms with elite Witches outside the Furies' rooms: 47 HP a visit, 79 HP a minute. After eight such visits pass at 45 HP a minute or less; revert at 79 or more.
 ## Reviews
-Both of `b536e3c4`; the figures above are of the code after the fixes.
+Both of `b536e3c4`; the model's figures above are of the final code, the replay's and the cost of the one before the second look.
 **Antigravity: merge after fixes.** The constants match the game's files, the arithmetic and the replay's 35 and 22 hits hold.
 - *The way to his goal could hide a better way, or drop a swing by itself*: only ways that meet clearly fewer bolts are compared now, and the goal decides among those. If he only stands about while a bolt may come, the goal is still reason enough.
 - *The guard is shorter than one slow decision*: at least 105 units now, more at slow decisions, as in 145's step. *Dash landings beside other lanes*: checked now.
@@ -42,3 +42,7 @@ Both of `b536e3c4`; the figures above are of the code after the fixes.
 - *Chill*: while her pose is drawn nothing has left; the first release sets the clock.
 - *No dash at a release close by*: left. The expected hits decide on it, and the model covers that range.
 - *The fan ends at 8 of 10 degrees*: left. The five are the middles of the fifths of the whole fan.
+**Grok, second look (`a018f7f1`): merge after fixes**, the fixes tested, not re-reviewed.
+- *A stun after the first bolt kept the other two flying*: bolts he did not see leave in time are dropped.
+- *In a Lout's lane already, he could walk along it*: a changed way must lead out of every lane he is in.
+- *A beam between a dash's length and 1.3 times that*: checked too.

@@ -9044,24 +9044,24 @@ class HeuristicPolicy:
         excluded = self._failed_moves - self._unknown_terrain_failures
         guard = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds + COMBAT_GUARD_STEP - _RANGED_WALK_STRIDE)
         beams = self.estimate_brimstone(obs, position)
-        # Of another threat's lane he is in, he comes out as far as by his own action.
-        own = LavaView.end(position, move, COMBAT_GUARD_STEP) if move else position
-        lanes = [(zone, zone.clearance(position, position) >= 1, min(1.0, zone.clearance(own, own)))
-                 for zone in (*self._lava_ranged, *self._wave_lanes)]
+        # Another threat's lane is not entered, and one he is in is left.
+        lanes = [(zone, zone.clearance(position, position) >= 1) for zone in (*self._lava_ranged, *self._wave_lanes)]
 
         def clear(choice, far, dash):
             if not choice:
-                return (all(zone.clearance(position, position) >= least for zone, _, least in lanes)
+                return (all(outside for _, outside in lanes)
                         and not any(_brimstone_hits(beam, position) for beam in beams))
             if choice in excluded or choice in self._stall_headings:
                 return False
             end = LavaView.end(position, choice, far)
             landing = far * 1.3 if dash else max(far, guard)
             last = LavaView.end(position, choice, landing)
-            return (all(zone.clearance(end, end) >= least and (dash or not outside or zone.clearance(position, end) >= 1)
-                        for zone, outside, least in lanes)
+            if not dash:
+                end = last  # what he walks before the next decision may be more than `far`
+            return (all(zone.clearance(end, end) >= 1 and (dash or not outside or zone.clearance(position, end) >= 1)
+                        for zone, outside in lanes)
                     and not any(_brimstone_hits(beam, point) for beam in beams
-                                for point in (end, LavaView.end(position, choice, far / 2))[:1 if dash else 2])
+                                for point in (end, last if dash else LavaView.end(position, choice, landing / 2)))
                     and self._walk_clears_walls(obs, position, choice, landing)
                     and self._dash_clears_pits(obs, position, choice, reach=landing)
                     and planner.RoomGrid.zones_clear(position, last, traps, escape=True, tight=True)

@@ -254,6 +254,21 @@ def test_a_charge_broken_off_throws_nothing():
     assert not bolts.active(10.3)
 
 
+def test_a_stun_after_the_first_bolt_keeps_the_other_two():
+    bolts = WitchBolts()
+    bolts.observe(1, 10.0, (700, 0), math.pi, 0.2, None)
+    bolts.observe(1, 10.1, (700, 0), math.pi, None, 0.05)
+    for now in (10.2, 10.3, 10.4, 10.5):
+        bolts.observe(1, now, (700, 0), math.pi, None, None, watched=True)
+    assert len(bolts.flying(10.5)) == 5
+    whole = WitchBolts()
+    whole.observe(1, 10.0, (700, 0), math.pi, 0.2, None)
+    for now in (10.1, 10.25, 10.4):
+        whole.observe(1, now, (700, 0), math.pi, None, 0.05)
+    whole.observe(1, 10.8, (700, 0), math.pi, None, None, watched=True)
+    assert len(whole.flying(10.8)) == 15
+
+
 def test_a_chilled_witch_throws_when_her_pose_ends():
     bolts = WitchBolts()
     for ago in (0.05, 0.15, 0.25, 0.35):
@@ -343,8 +358,7 @@ def test_a_way_out_of_a_lunge_stays_one(x, y, monkeypatch):
         ends = [tuple((300.0 if button == DASH else 105.0) * part for part in combat_direction(move - 1)) if move else (0.0, 0.0)
                 for move, button, _ in (action, found)]
         for lane in lanes:
-            before, after = (lane.clearance(end, end) for end in ends)
-            assert after >= min(1.0, before), (action, found)
+            assert lane.clearance(ends[1], ends[1]) >= 1, (action, found)
 
 
 def test_a_dead_witch_does_not_keep_him_from_a_pickup():
