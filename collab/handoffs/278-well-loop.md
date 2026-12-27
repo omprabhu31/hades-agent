@@ -1,5 +1,5 @@
 # 278: the open Well keeps its place on the agent's map
-Status: IN REVIEW
+Status: DONE
 Owner: Claude (lead)
 
 ## Goal
@@ -25,5 +25,5 @@ The agent sees an open Well of Charon for as long as a player does, so that 265 
 - Live: the row of 265 in `collab/STATUS.md`. This is also the first time that the visit itself runs in the game.
 
 ## Reviews
-Claude and Grok: both merge after fixes (the walk, the distance after bosses, the dropped export, the Store's 0.8 s, the text above). Fixed; sent back to both.
+Claude and Grok: both merge after fixes (the walk, the distance after bosses, the dropped export, the Store's 0.8 s, the text above). Fixed; both then said merge. After that the lead added a row in `wells.jsonl` for a search after a boss that finds no Well (not re-reviewed).
 Open: beside the purging pool, 240 units from the Well, the game may show both prompts at once (Grok) or one (Claude, from the scripts). With both, he does not press and goes on to the stairs. The first live visit will tell.

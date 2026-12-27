@@ -1597,7 +1597,13 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             target = well_target(current, door)
                             if target is None and after_boss and may_visit(current, door):
                                 well_tried = True  # it is sought once
+                                started = time.monotonic()
                                 target = seek_well(macro, door)
+                                if target is None:  # else a failed search would leave no trace
+                                    at = (macro.obs().get("hero") or {})
+                                    _run_log(rec, "wells", room=room.get("name"), depth=room.get("depth"),
+                                             seconds=time.monotonic() - started, sought=True,
+                                             x=at.get("x"), y=at.get("y"))
                             if target is not None:
                                 well_tried = True
                                 started = time.monotonic()
