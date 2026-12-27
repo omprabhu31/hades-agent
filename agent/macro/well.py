@@ -3,10 +3,12 @@
 import math
 import time
 
-from .driver import collectable_pickups
+from .driver import REGION_EXIT_APPROACH, collectable_pickups
 
 VISIT_SECONDS = 11.0
 WALK_SECONDS = 2.5
+WALK_RADII = 120, 80  # its body keeps him some 80 units from its centre; it can be used from 250
+SEEK_SECONDS = 4.0
 MAX_APPROACH = 650
 MAX_DETOUR = 500
 CLOSE_SECONDS = 3.5
@@ -28,24 +30,29 @@ def shop_reserve(room):
     return 250 if room == "C_PostBoss01" or room.startswith("D_") else 200
 
 
-def well_target(obs, door):
-    """Take a short diversion only where the current exit stays available."""
+def may_visit(obs, door):
+    """Whether a Well would be worth its while here: the room is done and there is money to spend."""
     room = obs.get("room") or {}
     name = room.get("name") or ""
     hero = obs.get("hero") or {}
-    well = obs.get("well")
     money = hero.get("money")
-    if (not door or not door.get("lit") or not well or not well.get("ready")
+    if (not door or not door.get("lit")
             or not name.startswith(("A_", "B_", "C_", "D_")) or name == "D_Boss01"
             or room.get("combat") or room.get("house") or hero.get("dead")
             or hero.get("lava") or hero.get("poisoned")
             or obs.get("screen") != "InGameUI" or obs.get("screens") or obs.get("boonMenu")
             or obs.get("pickupsComplete") is False or collectable_pickups(obs)):
-        return None
+        return False
     # The cheapest approved tonic is 20 Obols at Heat 0. At zero pips a refill
     # can take precedence over the reserve, if the open Well shows an empty pip.
-    if money is None or (money < shop_reserve(name) + 20
-                         and not (hero.get("lastStands") == 0 and money >= 200)):
+    return money is not None and (money >= shop_reserve(name) + 20
+                                  or hero.get("lastStands") == 0 and money >= 200)
+
+
+def well_target(obs, door):
+    """Take a short diversion only where the current exit stays available."""
+    hero, well = obs.get("hero") or {}, obs.get("well")
+    if not well or not well.get("ready") or not may_visit(obs, door):
         return None
     here = hero.get("x"), hero.get("y")
     if None in here:
@@ -56,6 +63,16 @@ def well_target(obs, door):
     if well.get("promptTarget") or (approach <= MAX_APPROACH and extra <= MAX_DETOUR):
         return well
     return None
+
+
+def seek_well(macro, door):
+    """After a boss the open Well stands beside the way to the stairs, but not yet in the
+    picture at the fountain: set out for the stairs until it is there and near (278)."""
+    deadline = time.monotonic() + SEEK_SECONDS
+    with macro._input_stop(deadline):
+        macro._walk_geometry(door["x"], door["y"], REGION_EXIT_APPROACH, deadline, door=True, retry=True,
+                             until=lambda obs: well_target(obs, door) is not None or not may_visit(obs, door))
+    return well_target(macro.obs(), door)
 
 
 def choose_offer(obs, *, special=False, fights_ahead=True):
@@ -121,26 +138,29 @@ def buy_at_well(macro, target, *, special=False):
     def same_room(obs):
         return macro._geometry_visit(obs) == visit and not (obs.get("hero") or {}).get("dead")
 
-    def current_well(obs):
-        well = obs.get("well") or {}
+    def free(obs):
         hero = obs.get("hero") or {}
-        if (same_room(obs) and obs.get("screen") == "InGameUI" and not obs.get("screens")
+        return (same_room(obs) and obs.get("screen") == "InGameUI" and not obs.get("screens")
                 and not obs.get("boonMenu") and not (obs.get("room") or {}).get("combat")
                 and not hero.get("lava") and not hero.get("poisoned")
-                and obs.get("pickupsComplete") is not False and not collectable_pickups(obs)
-                and well.get("id") == target["id"] and well.get("ready")):
-            return well
-        return {}
+                and obs.get("pickupsComplete") is not False and not collectable_pickups(obs))
+
+    def current_well(obs):
+        well = obs.get("well") or {}
+        return well if free(obs) and well.get("id") == target["id"] and well.get("ready") else {}
 
     def arrived(obs):
-        well = current_well(obs)
-        return not well or well.get("promptTarget")
+        # Out of the picture for a moment it is still where it was.
+        well = obs.get("well")
+        return not free(obs) or bool(well) and (not current_well(obs) or well.get("promptTarget"))
 
-    if not arrived(macro.obs()):
-        with macro._input_stop(time.monotonic() + WALK_SECONDS) as walk_end:
-            routed = macro._walk_geometry(target["x"], target["y"], 45, walk_end, until=arrived)
-            if routed is None and not arrived(macro.obs()) and time.monotonic() < walk_end:
-                macro.walk_to(target["x"], target["y"], radius=45,
+    with macro._input_stop(time.monotonic() + WALK_SECONDS) as walk_end:
+        for radius in WALK_RADII:
+            if arrived(macro.obs()) or time.monotonic() >= walk_end:
+                break
+            routed = macro._walk_geometry(target["x"], target["y"], radius, walk_end, until=arrived)
+            if not routed and not arrived(macro.obs()) and time.monotonic() < walk_end:
+                macro.walk_to(target["x"], target["y"], radius=radius,
                               timeout=max(0, walk_end - time.monotonic()), until=arrived)
 
     def showing(obs):
@@ -165,7 +185,7 @@ def buy_at_well(macro, target, *, special=False):
         opened = showing(obs)
         buy_end = deadline - CLOSE_SECONDS
         if showing(obs) and not obs.get("wellShop"):
-            obs = _wait_for(macro, frame, min(buy_end, time.monotonic() + 0.8),
+            obs = _wait_for(macro, frame, min(buy_end, time.monotonic() + 2.0),
                             lambda seen: not showing(seen) or bool(seen.get("wellShop"))) or obs
         for _ in range(3):
             row = choose_offer(obs, special=special) if showing(obs) else None

@@ -1,9 +1,14 @@
 """Visible Well investment and the real runner's return to its door."""
 
+import math
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
 import pytest
 
-from agent.macro import driver, well
-from test_styx_route import HOUSE, batch, play, rig, scene, wing  # noqa: F401
+from agent.macro import driver, planner, well
+from test_styx_route import HOUSE, World, batch, play, rig, scene, wing  # noqa: F401
 from test_macro_stall_guards import ScriptedBridge
 
 
@@ -205,3 +210,111 @@ def test_the_click_goes_to_a_button_that_has_settled(play, batch, monkeypatch, d
     play.run(world, interact=interact, close_screen=close, take_door=leave)
     record, = play.events("wells")
     assert record["opened"] and record["bought"] == bought and not record["store_remaining"]
+
+
+POST_BOSS = {  # where he stood after the fountain, and the stairs, in live118 (B was mirrored)
+    "A_PostBoss01": ((5079, 4450), (430000, 7156.0, 3376.3)),
+    "B_PostBoss01": ((6878, 4453), (534128, 4787.0, 3366.3)),
+    "C_PostBoss01": ((5152, 4334), (430000, 7255.8, 3223.7)),
+}
+
+
+@pytest.mark.parametrize("stand", [0, 1])
+@pytest.mark.parametrize("room", POST_BOSS)
+def test_after_a_boss_he_finds_the_well_on_the_way_to_the_stairs(monkeypatch, room, stand):
+    """On the real maps, with the Well in the observation only once it is in the picture (handoff 278)."""
+    runtime = Path(os.environ.get("HADES_TEST_RUNTIME", planner.GEOMETRY_DIR.parent))
+    grid = planner.load(room, runtime / "geometry")
+    if grid is None:
+        pytest.skip("requires the room's geometry")
+    start, (ident, *exit_point) = POST_BOSS[room]
+    door = wing(1, id=ident, x=exit_point[0], y=exit_point[1])
+    aligned, mirror = grid.alignment([door])
+    assert aligned
+    bases = [planner.transform(tuple(sum(axis) / len(axis) for axis in zip(*row["vertices"])), mirror)
+             for row in grid.geometry["blocking_polygons"] if row["kind"] == "ChallengeSwitchBase"]
+    assert len(bases) == 2
+    place, pool = bases[stand], bases[1 - stand]
+    world = World({"name": room, "depth": 25, "combat": False, "exitsUnlocked": True}, grid, start, doors=[door])
+    # Only the bodies themselves stop him; the planner's cells keep a margin from them.
+    world.grid = SimpleNamespace(cells={planner.cell_at(*planner.transform(planner.centre(cell), mirror))
+                                        for cell in grid.solid})
+    plain = world.policy_obs
+
+    def policy_obs():
+        obs = plain()
+        obs["hero"].update(hp=100, maxHp=100, money=400, lastStands=3)
+        away = math.dist(world.hero, place)
+        if abs(world.hero[0] - place[0]) <= 800 and abs(world.hero[1] - place[1]) <= 400:
+            prompt = away <= 250 and away < math.dist(world.hero, pool)
+            obs["well"] = {"id": 70, "x": place[0], "y": place[1], "ready": True,
+                           "usePrompt": prompt, "promptTarget": prompt}
+        return obs
+
+    world.policy_obs = policy_obs
+    macro = world.macro(monkeypatch)
+    monkeypatch.setattr(driver.planner, "load", lambda _: grid)
+    monkeypatch.setattr(well, "time", world)
+    assert well.well_target(macro.obs(), door) is None  # not at the fountain
+    target = well.seek_well(macro, door)
+    assert target is not None and world.now < well.SEEK_SECONDS
+    assert math.dist(world.hero, place) <= well.MAX_APPROACH
+    began = world.now
+    result = well.buy_at_well(macro, target)
+    assert world.presses and result == {"opened": False, "bought": [], "store_remaining": False}
+    assert math.dist(world.presses[0], place) < math.dist(world.presses[0], pool)
+    assert world.now - began < well.VISIT_SECONDS
+
+
+def test_after_a_boss_without_money_he_does_not_look_for_the_well():
+    world = room_at_well()
+    door = world["doors"][0]
+    del world["well"]
+    assert well.may_visit(world, door)
+    world["hero"]["money"] = 219
+    assert not well.may_visit(world, door)
+
+
+def test_a_well_out_of_the_picture_for_a_moment_does_not_end_the_walk(play, batch, monkeypatch):
+    monkeypatch.setattr(well, "time", batch.clock)
+    world = room_at_well()
+    row = world["well"]
+    row.update(usePrompt=False, promptTarget=False)
+
+    def walk(_macro, x, y, radius, deadline, *, until):
+        assert not until({key: value for key, value in world.items() if key != "well"})
+        assert until({**world, "screens": ["Dialog"]}) and until({**world, "well": {**row, "ready": False}})
+        row.update(usePrompt=True, promptTarget=True)
+        return until(world)
+
+    def leave():
+        play.scene = HOUSE
+        return world["doors"][0]
+
+    monkeypatch.setattr(driver.Macro, "_walk_geometry", walk)
+    play.run(world, take_door=leave)
+    assert play.names().count("interact") == 2
+
+
+@pytest.mark.parametrize("money, sought", [(400, 1), (100, 0)])
+def test_the_runner_looks_for_a_well_after_a_boss_once(play, batch, monkeypatch, money, sought):
+    monkeypatch.setattr(well, "time", batch.clock)
+    world = room_at_well()
+    del world["well"]
+    world["hero"]["money"] = money
+    seeks, tries = [], []
+
+    def walk(_macro, x, y, radius, deadline, *, until, door, retry):
+        seeks.append((x, y))
+        return True
+
+    def leave():
+        tries.append(1)
+        if len(tries) == 1:
+            return None  # the first way to the stairs fails: no second search
+        play.scene = HOUSE
+        return world["doors"][0]
+
+    monkeypatch.setattr(driver.Macro, "_walk_geometry", walk)
+    play.run(world, take_door=leave)
+    assert len(tries) == 2 and seeks == [(400, 0)] * sought and play.names().count("interact") == 0

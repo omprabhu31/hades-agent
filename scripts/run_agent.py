@@ -40,7 +40,7 @@ from agent.macro.house import SPEARPOINT, equip_keepsake, gift_nectar, talk_to
 from agent.macro.house_route import HouseVisits, HudWait, gift_done, mirror_done, rack_done, ready_for_action, talk_done
 from agent.macro.mirror import spend_darkness
 from agent.macro.sword_aspect import aspect_pedestal, buy_sword_ranks
-from agent.macro.well import VISIT_SECONDS as WELL_VISIT_S, buy_at_well, well_target
+from agent.macro.well import SEEK_SECONDS as WELL_SEEK_S, VISIT_SECONDS as WELL_VISIT_S, buy_at_well, may_visit, seek_well, well_target
 from agent.macro.weapons import (
     ASPECT_SCREEN, COURTYARD, next_unlock, remaining_weapon_keys, restore_sword, sword_ready, unlock_weapon,
 )
@@ -1587,12 +1587,17 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         macro.seek_conversation(exit_door["x"], exit_door["y"])
                     continue
                 if any(d.get("lit") for d in o.get("doors") or []):
-                    if (not well_tried and o.get("well")
-                            and ROOM_STALL_S - (time.monotonic() - stall_since) >= WELL_VISIT_S + DOOR_ATTEMPT_S):
+                    after_boss = "PostBoss" in (room.get("name") or "")
+                    if (not well_tried and (o.get("well") or after_boss) and ROOM_STALL_S
+                            - (time.monotonic() - stall_since) >= WELL_SEEK_S + WELL_VISIT_S + DOOR_ATTEMPT_S):
                         current = macro.obs()
                         if macro._geometry_visit(current) == visit_room:
                             missed = macro._door_walk_failures.get(visit_room)
-                            target = well_target(current, macro._door_by_misses(current, missed))
+                            door = macro._door_by_misses(current, missed)
+                            target = well_target(current, door)
+                            if target is None and after_boss and may_visit(current, door):
+                                well_tried = True  # it is sought once
+                                target = seek_well(macro, door)
                             if target is not None:
                                 well_tried = True
                                 started = time.monotonic()
