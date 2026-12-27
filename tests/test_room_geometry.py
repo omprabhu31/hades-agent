@@ -176,6 +176,26 @@ def test_sjson_inheritance_and_export_filtering():
     assert room.blockers(48, 104) == set()
 
 
+def test_a_statue_stands_in_the_way_but_not_in_the_way_of_shots(tmp_path):
+    """Elysium's spear statues are units, and other units leave no mark on the map (handoff 272)."""
+    (tmp_path / "Units").mkdir()
+    (tmp_path / "Obstacles").mkdir()
+    (tmp_path / "Obstacles/dummy.sjson").write_text('{ Obstacles = [{ Name = "DummyWall" Thing = {} }] }')
+    outline = "Points = [{ X = 100 Y = 0 }, { X = 0 Y = 50 }, { X = -100 Y = 0 }]"
+    (tmp_path / "Units/Enemies.sjson").write_text(
+        '{ Units = [{ Name = "Trap" Thing = { Tallness = 1 } }'
+        ' { Name = "PhalanxTrap" InheritFrom = "Trap" Thing = { RotateGeometry = true ' + outline + ' } }'
+        ' { Name = "DummyUnit" Thing = { ' + outline + ' } }] }')
+    placements = geometry.parse_placements(_room_bytes(
+        _placement_bytes(1, "PhalanxTrap", angle=90), _placement_bytes(2, "DummyUnit"),
+        _placement_bytes(3, "PhalanxTrap", scale=2, flip_horizontal=True)))
+    result = geometry.build_geometry("C_Dummy", placements, geometry.load_definitions(tmp_path / "Obstacles"))
+    statue, mirrored = result["blocking_polygons"]
+    assert statue["id"] == 1 and statue["stops_projectiles"] is False
+    assert statue["vertices"] == [pytest.approx(point) for point in ((40, -4), (90, 96), (40, 196))]  # turned
+    assert mirrored["vertices"] == [pytest.approx(point) for point in ((-160, 96), (40, 196), (240, 96))]
+
+
 def test_visible_door_alignment_requires_same_y_and_consistent_x():
     placements = geometry.parse_placements(_room_bytes(
         _placement_bytes(42, "DummyDoor"), _placement_bytes(43, "DummyDoor", x=82, y=105),
@@ -261,3 +281,17 @@ def test_cli_writes_geometry_and_png_from_synthetic_files(tmp_path, monkeypatch)
         for i in range(row + 1, row + stride, 3)
     }
     assert {bytes(rgb) for rgb in [(103, 240, 191), (244, 98, 94), (255, 214, 79)]} <= colours
+
+
+def test_a_statue_ends_no_shot_estimate_but_a_wall_does():
+    """The Splitters' and ballistas' estimates run past a statue as they did before it was mapped."""
+    from agent.macro import planner
+
+    def grid(kind, stops):
+        square = [[40, -20], [60, -20], [60, 20], [40, 20]]
+        return planner.RoomGrid({"room": "C_Dummy", "gap_polygons": [], "blocking_polygons": [
+            {"id": 1, "kind": kind, "vertices": square, "stops_projectiles": stops}]})
+
+    assert not grid("PhalanxTrap", False).shot_stopped((0, 0), (100, 0))
+    assert grid("ElysiumPillar", True).shot_stopped((0, 0), (100, 0))
+    assert grid("TartarusPillarBase07", False).shot_stopped((0, 0), (100, 0))  # as before
