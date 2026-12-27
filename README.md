@@ -35,7 +35,7 @@ One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 66 m
 |---:|---:|---:|---|---|---|---:|
 | 53 | 52 | 1 | 2 of 2 (Alecto) | 2 of 2 | 1 of 1 | 47 (the Temple of Styx) |
 
-The first attempt died in an Elysium mini-boss room it entered with 8 health. The second beat Theseus and Asterius and was still alive in the Temple of Styx when the time was up. Alecto's thrown saws cost the most. The agent now keeps clear of them better than it used to (12.5 health a throw since live112, 24 before), but one that comes from behind can fly along with it and hit again and again; a dash out of that is in review (302). Merged since, for the next session: Snakestones' beams that it feels but did not see fired (299), going for the enemies Hades calls up before Hades himself (301), and noticing the Splitters' shots being fired up to near the edge of the picture (304).
+The first attempt died in an Elysium mini-boss room it entered with 8 health. The second beat Theseus and Asterius and was still alive in the Temple of Styx when the time was up. Alecto's thrown saws cost the most. The agent now keeps clear of them better than it used to (12.5 health a throw since live112, 24 before), but one that comes from behind can fly along with it and hit again and again; it now dashes out of that (302, not yet tried live). Also merged since, for the next session: Snakestones' beams that it feels but did not see fired (299), going for the enemies Hades calls up before Hades himself (301), and noticing the Splitters' shots being fired up to near the edge of the picture (304).
 
 ### 27 December 2026 (live122), a trial of the Adamant Rail
 
