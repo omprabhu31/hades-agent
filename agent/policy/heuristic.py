@@ -34,6 +34,7 @@ from agent.policy import pits
 from agent.policy import styx
 from agent.policy.elysium_splitter import SplitterThreat
 from agent.policy.pest_bombs import THROWERS, PestBombs
+from agent.policy.puddles import Puddles
 from agent.policy.wrath import Wrath
 from agent.policy.pellet_timing import WALKS, expected_hits, walk_path
 
@@ -1698,6 +1699,11 @@ class _RangedZone:
 
 
 @dataclass(frozen=True)
+class _PuddleZone(_RangedZone):
+    """A rat brute's poison puddle (handoff 279). It lies there for 15 s and strikes nobody beside it."""
+
+
+@dataclass(frozen=True)
 class _RockZone(_RangedZone):
     """The ring of a falling rock (handoff 205). It strikes once, `left` seconds on."""
     left: float = 0.0
@@ -1821,6 +1827,10 @@ _UNSEEN_ROOM = 350.0  # open floor ahead while Hades is unseen: a dash and a lit
 # Poison takes about 8 a second for 8 s (StyxPoison). From this far a pool is
 # under 2 s away, so most of a fresh dose is saved.
 _POOL_NEAR = 900.0
+# With the poison still fresh he goes farther: a dose just taken costs some 60 HP.
+_POOL_FAR, _POOL_GAIN = 1500.0, 1.5  # as long as so many seconds of it are saved
+_PUDDLE_SIDE = 1.0  # seconds without a step round a puddle, after which either side will do
+_PUDDLE_WALK = 90.0  # units to the edge of a puddle, from which on he dashes
 # Its prompt shows from 170. From some sides the map lets him no nearer than 147 (D_Mini03).
 _POOL_REACH = 120.0, 150.0
 _POOL_REPLAN = 1.0
@@ -2761,6 +2771,8 @@ class HeuristicPolicy:
         self._brimstones = brimstones.Brimstones()
         self._fans = snakestones.Fans()
         self._wrath, self._pest_bombs = Wrath(), PestBombs()
+        self._puddles = Puddles()
+        self._puddle_side = 0, -math.inf  # which way round a puddle he walks, and when he last did
         self._mines_visit, self._mines_lit = None, {}  # id of a small mine: when it was seen to light
         self._fan_kept = None, 0.0  # (visit, seconds) for which a fan kept him standing since his last swing
         self._fan_bold = -math.inf  # until when a way may cost _FAN_BOLD burns
@@ -3002,6 +3014,7 @@ class HeuristicPolicy:
             self._styx_due, self._styx_walk, self._pool_route = False, 0, None
             self._pool_try, self._pools_left = None, {}
             self._pools_seen = set()
+            self._puddle_side = 0, -math.inf
             self._blades = {}
             self._spear_flies = -math.inf
             self._spear_back = None
@@ -7476,6 +7489,72 @@ class HeuristicPolicy:
         self._styx_walk = move
         return move, IDLE, aim_sector(facing)
 
+    def _puddle_zones(self, obs, hero, position):
+        """The brutes' puddles that he knows of, and whether to dash out of one."""
+        if not self._in_styx() or position is None:
+            return [], False
+        self._puddles.observe(_room_visit(obs), self._game_now, position, bool(hero.get("poisoned")),
+                              visible_hud(obs).get("hp"), obs.get("enemies"), self._cue_view.lost_sight,
+                              self._cue_view.box)
+        shaken = not self._pools_near(obs, hero, position)  # else the way to a pool comes first
+        zones = [_PuddleZone(place, clear, y_scale=scale) for place, clear, scale in self._puddles.zones(shaken)]
+        # A walk that takes longer than the time between two doses costs one more.
+        return zones, any((1 - zone.clearance(position, position)) * zone.margin * zone.y_scale > _PUDDLE_WALK
+                          for zone in zones)
+
+    def _beside_puddles(self, obs, position, facing, targets, goals, fuses, ranged, evade):
+        """What to do where a puddle bars the step he meant: swing at whom he reaches from here, or walk round it.
+
+        The brutes stand in their own puddles, and he would wait at the edge until these are gone."""
+        if any(zone.clearance(position, position) < 1 for zone in ranged):
+            return None
+        for row in targets:
+            if row[0] > self.config.attack_range:
+                break
+            aim = aim_sector(_bearing(row, facing))
+            if (not row[3].get("lastSeen") and self._adjacent_attack_clear(obs, position, row)
+                    and _safe_to_fire(fuses, targets, aim, line_range=1050 if self._piercing_wave else 0,
+                                      melee_facing=aim * SECTOR_ANGLE)):
+                if self._attack_cooldown or self._previous_button == ATTACK or self._attack_blocked_by_hazard(position):
+                    return 0, IDLE, aim
+                return 0, ATTACK, aim
+        if not goals:
+            return None
+        meant = goals[0][1], goals[0][2]
+        if self._game_now - self._puddle_side[1] > _PUDDLE_SIDE:
+            self._puddle_side = 0, -math.inf
+        ahead = aim_sector(math.atan2(-meant[1], meant[0]))
+        reach = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds)
+
+        def step(turn):
+            move = (ahead + turn) % AIM_SECTORS + 1
+            action = move, IDLE, aim_sector(facing)
+            if self._open_walk(obs, position, [move], reach) and evade(ranged, False, action, replan=True) is None:
+                return action
+            return None
+
+        for turn in (0, 1, -1):
+            if (action := step(turn)) is not None:
+                return action
+        if self._protective_dash_ready and self._previous_button != DASH:
+            # Nobody is near, and no dose is taken in a dash.
+            def lands_clear(move):
+                return all(zone.clearance(end, end) >= 1 for zone in ranged for end in (
+                    LavaView.end(position, move, self.config.dash_distance * part) for part in _LANDING_FRACTIONS))
+
+            over = self._safe_dash(obs, position, lambda move: (not lands_clear(move), abs(
+                (move - 1 - ahead + _HALF_TURN) % AIM_SECTORS - _HALF_TURN)))
+            if over and lands_clear(over) and abs((over - 1 - ahead + _HALF_TURN) % AIM_SECTORS - _HALF_TURN) <= 1:
+                return over, DASH, aim_sector(facing)
+        # Along the edge, and on round the same way as before.
+        for side in (self._puddle_side[0],) if self._puddle_side[0] else (1, -1):
+            for turn in (2, 3):
+                if (action := step(turn * side)) is not None:
+                    self._puddle_side = side, self._game_now
+                    return action
+        self._puddle_side = 0, -math.inf
+        return None
+
     def _round_the_beams(self, obs, position, facing, zones):
         """Beside Hades' three beams, walk on round to his back, where he can be hit."""
         if self._styx.fan is None or position is None:
@@ -7503,21 +7582,29 @@ class HeuristicPolicy:
         self._pools_seen |= {row.get("id") for row in obs.get("interactables") or ()
                              if row.get("kind") == "curePool" and cue_in_view(self._cue_view.box, unit_position(row))}
 
+    def _pools_near(self, obs, hero, position):
+        """The cure pools worth a walk now."""
+        if not hero.get("poisoned") or position is None:
+            return []
+        now = self._game_now
+        near = max(_POOL_NEAR, min(_POOL_FAR, _HERO_SPEED * (self._puddles.poison_left(now) - _POOL_GAIN)))
+        return [row for row in obs.get("interactables") or ()
+                if row.get("kind") == "curePool" and row.get("ready") and unit_position(row) is not None
+                and row.get("id") in self._pools_seen
+                and math.dist(position, unit_position(row)) <= near
+                and now >= self._pools_left.get(row.get("id"), -math.inf)]
+
     def _to_cure_pool(self, obs, hero, position, facing):
         """Walk to a near cure pool while poisoned. The runner presses use at its prompt."""
         if not self._in_styx() or not hero.get("poisoned") or position is None:
             self._pool_route = self._pool_try = None
             return None
         now = self._game_now
-        traps = walkgraph.trap_zones(obs)
+        traps = self._pool_zones(obs)
         if self._pool_route is not None and self._pool_route[3] != traps:
             # Another way may be open now, or the planned one shut.
             self._pool_route, self._pools_left = None, {}
-        pools = [row for row in obs.get("interactables") or ()
-                 if row.get("kind") == "curePool" and row.get("ready") and unit_position(row) is not None
-                 and row.get("id") in self._pools_seen
-                 and math.dist(position, unit_position(row)) <= _POOL_NEAR
-                 and now >= self._pools_left.get(row.get("id"), -math.inf)]
+        pools = self._pools_near(obs, hero, position)
         for pool in sorted(pools, key=lambda row: math.dist(position, unit_position(row))):
             ident = pool.get("id")
             way = [position, unit_position(pool)] if pool.get("usePrompt") else self._way_to_pool(obs, position, pool)
@@ -7537,6 +7624,10 @@ class HeuristicPolicy:
             self._pools_left[ident], self._pool_try = now + _POOL_REST, None
         return None
 
+    def _pool_zones(self, obs):
+        """What the way to a cure pool leads round: armed traps and the brutes' puddles."""
+        return [*walkgraph.trap_zones(obs), *((*place, clear, scale) for place, clear, scale in self._puddles.zones())]
+
     def _way_to_pool(self, obs, position, pool):
         """The points from here to that pool, or None without a way."""
         place = unit_position(pool)
@@ -7545,7 +7636,7 @@ class HeuristicPolicy:
             return [position, place]
         start, route = planner.transform(position, mirror), self._pool_route
         if route is None or route[0] != pool.get("id") or self._game_now - route[2] > _POOL_REPLAN:
-            traps = walkgraph.trap_zones(obs)
+            traps = self._pool_zones(obs)
             zones = planner.transform_zones(traps, mirror)
             legs = next(filter(None, (grid.plan(start, planner.transform(place, mirror), reach, zones,
                                                 allow_dash=False, approach=True) for reach in _POOL_REACH)), None)
@@ -11498,6 +11589,9 @@ class HeuristicPolicy:
         styx_zones, self._styx_due = self._styx_threats(obs, position)
         ranged.extend(styx_zones)
         release_dash |= self._styx_due
+        puddles, puddle_dash = self._puddle_zones(obs, hero, position)
+        ranged.extend(puddles)
+        release_dash |= puddle_dash
         self._shot_zones, self._in_shot_lane, shot_dash = self._shot_threats(obs, position)
         # The burning at the screen's edge lingers after he has left the lava.
         burning = hero.get("lava") and not self._lava_bank_exit and self._lava_exit_heading is None
@@ -11921,7 +12015,7 @@ class HeuristicPolicy:
             ahead = ((position[0] + goals[0][1], position[1] + goals[0][2]) if goals and position is not None
                      else position)
             crowded = self._in_shot_lane or any(
-                not isinstance(zone, _RockZone) or zone.clearance(position, ahead) < 1 for zone in ranged
+                not isinstance(zone, (_RockZone, _PuddleZone)) or zone.clearance(position, ahead) < 1 for zone in ranged
                 # Beside Hades' beams, or before his blow, he fights on.
                 if not any(zone is mine and zone.clearance(position, position) >= 1 for mine in styx_zones))
             preferred = self._choose_combat(obs, hero, hud, position, facing, goals, hazards, fuses, lava,
@@ -11929,6 +12023,8 @@ class HeuristicPolicy:
         if ranged or self._shot_zones or shield_spins:
             # Together, or the way round the one could lead into the other.
             dodge = evade([*ranged, *shield_spins], False, preferred, rage_spokes=rage_spokes, replan=bool(shield_spins))
+            if dodge is not None and puddles and preferred[0] and dodge[:2] == (0, IDLE):
+                dodge = self._beside_puddles(obs, position, facing, targets, goals, fuses, ranged, evade) or dodge
             if dodge is not None:
                 self._spawn_walks = None
                 self._island_repositioning = False
