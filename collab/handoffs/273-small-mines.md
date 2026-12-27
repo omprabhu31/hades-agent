@@ -1,5 +1,5 @@
 # 273: Wretched Pests' mines close no way
-Status: IN REVIEW
+Status: DONE
 Owner: Claude (lead)
 
 ## Goal
@@ -13,7 +13,7 @@ He walks through the mines of a Wretched Pest (`ThiefMineLayer`) and loses littl
 
 ## Change
 - `walkgraph.small_mine`: a `BloodMine`, lit or not, is no zone for walks, routes, swings or casts.
-- `_out_of_mines` (policy): in the blast of a mine seen to light 0.70 s ago he dashes, first the way he is walking, else away from it, so that the safe part of the dash covers the blow. Before, he dashed away the moment a mine was lit, which took him back and left the dash recharging at the blow. A dash still avoids landing in a lit mine's blast if another heading is free.
+- `_out_of_mines` (policy): in the blast of a mine seen to light 0.65 s ago (0.70 s before the reviews) he dashes, first the way he is walking, else away from it, by the checks of `_safe_dash` (walls, pits, shots, landings), and only when no other attack asks for the dash, so that the safe part of the dash covers the blow. Before, he dashed away the moment a mine was lit, which took him back and left the dash recharging at the blow. A dash still avoids landing in a lit mine's blast if another heading is free.
 - The clock starts when he sees the mine lit (the drawn flash), so nothing hidden is used.
 
 ## Acceptance criteria
@@ -38,3 +38,15 @@ The model, 10 fights a row and 90 in all (a dash safe 0.05 to 0.29 s after its d
 Fights won within 60 s: 88 of 90 before, 90 of 90 after.
 
 Not modelled: other enemies in the room, the walk guard at input time (`navigation.py`), which also no longer stops for these mines. Six older tests that used a small mine as their example of a blast now use another one; one of them (the dash out of unmapped lava) lost its case of an elliptical unlit blast.
+
+## Reviews
+Antigravity and Grok, both on `80c6287d`: merge after fixes. Both found the first fault below.
+
+- Fixed: with no shot in the air the dash was checked against no wall or pit. It now goes through `_safe_dash`. If walls leave no way, he still dashes where no pit, plate, lit mine or shot is, because the dash protects him on the spot too; else he takes the 5 HP.
+- Fixed: the mine dash came before the dodges of rams, wind-ups and shots, which hurt more. It now comes after them.
+- Fixed: the clock of a mine did not start while a barrel or lava came first. It now starts at the first sight, is dropped in a new room, and ignores a mine without a number. The oldest mine decides, not the nearest.
+- Fixed: 0.70 s left little room at slow decisions (and missed by rounding on the 0.05 s frames). In the model with uneven steps and fuses of 0.90 to 1.00 s, 0.60, 0.65 and 0.70 s came out alike (8 fights a row); 0.65 s is the middle.
+- Fixed: a small mine no longer decides the side of a sidestep; the opening cast's test asks the policy's own list, and a small mine on the line lets the cast go.
+- Not changed: a cast or swing may begin in the blast of a lit mine (5 HP); `driver.blocking_pot` still counts small mines, which only makes it stricter.
+
+After the fixes, with uneven steps (`273m/sim.py 10 jit`, 90 fights): 2.4 HP a fight, 3.6 s, 90 of 90 won. The old policy was not run with uneven steps. The fixes were tested, not reviewed again. Suite: 1,120, 1,834 and 2,170 passed, 10 skipped, 1 xfailed; pyflakes clean.
