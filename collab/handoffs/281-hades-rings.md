@@ -49,8 +49,9 @@ Made-up fights with the corrected model, 24 of 170 s for each bar (`runtime/anal
 The model is ours, so it shows that the rules fit the measured timings, not what the next fight costs. The ring hits left are mostly rings of
 stones whose burst he did not see, and rings that come while the dash is spent.
 
-Open-loop replay of live119's fight (`281/replay.py`; his recorded places, so what follows a dash is not shown): a dash is now ordered for
-8 of the 10 rings that hit; the other two came from stones never seen well inside the picture.
+Open-loop replay of live119's fight (`281/replay.py`; his recorded places, so what follows a dash is not shown): a dash is now called
+for before 8 of the 10 rings that hit and ordered before 6 (it was spent for the other two); the last two came from stones never seen well
+inside the picture. Most of these dashes come 0.3 to 0.66 s before the recorded hit, to meet the ring, so the replay can't show that they work.
 
 ## Live check
 Rings and skulls that hit for each launch; base live119: 10 of about 17 burnt-out stones, 6 of 23 skulls. Pass: at most 4 in 10 rings and no
