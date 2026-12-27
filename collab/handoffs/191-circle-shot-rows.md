@@ -88,3 +88,6 @@ Claude (fresh session): **reject for live play**. The code and the gates are sou
 - Cross hits rise from 12 to 37 a fight, because the fight is longer, not because he dodges into them.
 
 Scripts and data: `runtime/analysis/191` (git-ignored; whole fights in `fight/`).
+
+## Tried again on 27 December 2026 (296), dropped
+A Cone is 5 to 7 fans 0.38 s apart along the same five lines, because the caster does not turn during a salvo. So each heading was priced by the hits it meets, the fans still to come included, against the time it costs, and he could walk to a caster between two lines. In this file's model of whole fights he was even told which pattern was coming. Best price, 36 fights: 273 to 244 HP (paired change -29, standard error 17), fights 10 s longer; two higher prices gained nothing (18 fights each: +1, SE 25; +18, SE 36). Without being told the pattern it can only be less, so nothing went in. Live116 to live120: the Cone hit with 65 of 249 volleys, as often from inside the box for estimated shots (38 of 118 without a boon of Demeter) as from outside (24 of 93). Code and scripts: `runtime/analysis/296/`.
