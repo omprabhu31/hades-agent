@@ -1,5 +1,5 @@
 # 290: Rows for the Temple's saw blades
-Status: IN REVIEW
+Status: DONE
 Owner: Claude (lead)
 ## Goal
 Fewer hits by the saw blades (`SawTrapWeapon`): 20 HP a hit, 18 hits (360 HP) in live116 to live120, in D_Combat03 and D_Mini01. The policy had no rule for them.
@@ -29,3 +29,8 @@ Keep off the stretch in front of a launcher whose line he has seen, as a player 
 - *He dashes where a walk might do*, at 175 to 350 units: with 0.1 s between decisions the walk is just too slow or nearly so; left.
 - *Room 73 of live116 shows the blade in few crops*: its HP changes fit two clip offsets about as well (0.85 and 0.84), so those crops prove nothing either way.
 **Codex** ran out of usage before its report; its last note: over three seed pairs 68 hits without rows, 15 with them, swings 469 and 471.
+**Antigravity (`ce79a5b9`, in Codex's place): merge after fixes.** All six gates held over 1,944 rows of live116 to live120, the live check's numbers came out the same, and with the visits split up rows gave fewer hits at every window length from 5 to 60 s (for example 25 and 11 hits at 5 s, 21 and 6 at 20 s).
+- *The arrival at the wrong speed, high*: the same finding as Grok's, fixed after `ce79a5b9`. Its four scenes, in which a walk seemed to be in time and was not, are now tests; they fail with the old arrival.
+- *The rounding of the direction is left out behind the blade's middle* (up to 13 units sideways, against 16.5 to spare together with the place's rounding): left, low.
+- *A window of `closed.py` can run on into the next visit*: the same for both sides; its own runs with split visits show the same gain.
+- *D_Mini13 has saws too* (among the eight visits, no hits).

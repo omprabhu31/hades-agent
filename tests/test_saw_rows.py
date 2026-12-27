@@ -105,6 +105,14 @@ def test_he_dashes_when_a_walk_is_too_late():
     assert policy._shot_threats({"shots": [row(-450, 0, 0)]}, (0, 0))[1:] == (True, False)
 
 
+@pytest.mark.parametrize("shot", [(-375, 0, 0), (-350, -150, 335), (-300, -75, 335), (350, -150, 205)])
+def test_a_blade_that_beats_the_walk_calls_for_the_dash(shot):
+    # At 0.1 s a decision. With the speed of the shorter lane these four seemed to leave time to walk.
+    policy = warm()
+    policy._decision_seconds = 0.1
+    assert policy._shot_threats({"shots": [row(*shot)]}, (0, 0))[1:] == (True, True)
+
+
 @pytest.mark.parametrize("direction, length", [(0, 160.5), (90, 88.5)])
 def test_its_arrival_is_that_of_its_front_at_its_own_speed(direction, length):
     # The middle to the front, 4 units and the rounding, and his own half length on that axis.
