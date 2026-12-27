@@ -872,6 +872,25 @@ def test_the_pact_menu_at_the_run_door_is_started_as_it_stands(play, courtyard, 
     assert play.names().count("interact") == 1
 
 
+def test_the_announcement_over_the_first_pact_menu_is_closed_before_any_click(play, courtyard, batch, monkeypatch):
+    batch.args.runs = 1
+    menu = {**courtyard, "screens": ["ShrineUpgrade"]}
+
+    def pact(*_):
+        play.scene = {**menu, "screen": "AnnouncementScreen"}
+        return True
+
+    def close(*_):
+        play.scene = {**menu, "screen": "InGameUI"}
+
+    def start(x, y):
+        play.scene = scene("RoomOpening", 1)
+        monkeypatch.setattr(run_agent, "running_game_pids", lambda: [])
+
+    play.run(courtyard, interact=pact, close_screen=close, click_ui=start)
+    assert [name for name in play.names() if name in ("close_screen", "click_ui")] == ["close_screen", "click_ui"]
+
+
 def test_a_pact_menu_that_stays_is_closed(play, courtyard, batch, monkeypatch):
     batch.args.runs = 1
 

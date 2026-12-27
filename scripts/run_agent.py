@@ -1197,6 +1197,13 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
 
                             while time.monotonic() - t0 < 25:
                                 o2 = bridge.policy_obs() or {}
+                                if pact_open(o2) and o2.get("screen") == "AnnouncementScreen":
+                                    # Once ever, the menu opens under an announcement that takes
+                                    # every click (live121). Escape closes it and leaves the menu.
+                                    macro.close_screen()
+                                    pact_at = time.monotonic()
+                                    time.sleep(0.8)
+                                    continue
                                 if pact_open(o2):
                                     if pact_clicks.get(visits.visit, 0) >= PACT_START_CLICKS:
                                         break
