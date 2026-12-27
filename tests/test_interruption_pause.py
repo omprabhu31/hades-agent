@@ -1186,3 +1186,35 @@ def test_macro_presses_and_clicks_check_the_stream_first():
         with pytest.raises(run_agent.ObservationStalled):
             press()
     assert sent == []
+
+
+def test_a_starved_process_does_not_take_its_own_release_for_a_persons(rig, restore_bridge, monkeypatch):
+    """live121, A_Combat15: 23 s of waiting on an overloaded Mac cost 29 health.
+
+    Here it is held up for 0.1 s before its first readings of the idle time."""
+    def idle():
+        if rig.clock.now < 0.15:
+            rig.clock.now += 0.1
+        return rig.clock.now
+
+    monkeypatch.setattr(run_agent, "hid_idle_seconds", idle)
+    assert stall_rig(rig).wait(run_agent.ObservationStalled(7, 2.0)) < 3.0
+
+
+@pytest.mark.parametrize("late", [0.0, 0.3, 0.8])
+def test_the_agents_own_release_may_count_as_input_late(rig, restore_bridge, monkeypatch, late):
+    rig.controller.apply(Action("left"))
+    monkeypatch.setattr(run_agent, "hid_idle_seconds",
+                        lambda: rig.clock.now - late if rig.clock.now >= late else rig.clock.now + 30.0)
+    assert stall_rig(rig).wait(run_agent.ObservationStalled(7, 2.0)) < 3.0
+
+
+@pytest.mark.parametrize("tap, why", [(0.0, None), (0.6, "input")])
+def test_the_log_says_why_the_full_quiet_was_asked_for(rig, restore_bridge, monkeypatch, tap, why):
+    monkeypatch.setattr(run_agent, "hid_idle_seconds",
+                        lambda: rig.clock.now if rig.clock.now < tap else rig.clock.now - tap)
+    logged = {}
+    pause = stall_rig(rig)
+    pause.log = lambda event, **fields: logged.update({event: fields})
+    pause.wait(run_agent.ObservationStalled(7, 2.0))
+    assert logged["resumed"]["disturbed"] == why

@@ -203,6 +203,11 @@ class Controller:
             self._release_after_error(exc)
             raise
 
+    @property
+    def holding(self) -> bool:
+        """Whether any key or button is down."""
+        return bool(self._held)
+
     def release_all(self) -> None:
         """Attempt every release, retaining any failed releases for a retry."""
         first_error = None
