@@ -747,3 +747,65 @@ def test_he_dashes_also_instead_of_a_walk_out_of_something_else(monkeypatch):
     # The hold in her rage keeps priority.
     policy._alecto_rage_until = policy._game_now + 1
     assert policy._alecto_saw_walk((7, IDLE, 0), obs, fight.hero, targets, []) == (7, IDLE, 0)
+
+
+@pytest.mark.parametrize("circle", [(4500.0, 4500.0), (4800.0, 4650.0)])
+def test_the_dash_is_told_what_is_drawn(monkeypatch, circle):
+    # A circle on him makes the reflex walk, one beside him leaves the choice to the combat chooser.
+    told = []
+    monkeypatch.setattr(HeuristicPolicy, "_alecto_saw_dash", lambda self, *args: told.append(args[-1]))
+    fight, _ = ridden([0])
+    told.clear()
+    obs = fight.obs()
+    obs["groundWarnings"] = [{"kind": "HarpyLightningAlecto", "x": circle[0], "y": circle[1], "age": 0.1}]
+    fight.policy.act(obs)
+    assert told and all(any(zone.clearance(circle, circle) < 1 for zone in threats) for threats in told)
+
+
+@pytest.mark.parametrize("part", [0.75, 1.0, 1.3])
+def test_every_landing_counts(monkeypatch, part):
+    monkeypatch.setattr(SawCloud, "landing", lambda self, plans, look: [1.6, *[0.0] * (len(plans) - 1)])
+    hero = 4500.0, 4500.0
+
+    class Spot:
+        def clearance(self, start, end):
+            return 0.0 if abs(math.dist(hero, end) - 300 * part) < 5 else 2.0
+
+    assert dashes([Spot()])[1][1] != DASH
+
+
+def test_no_landing_where_an_unseen_circle_could_strike(monkeypatch):
+    monkeypatch.setattr(HeuristicPolicy, "_lightning_landing_clear",
+                        lambda self, end: abs(math.dist((4500.0, 4500.0), end) - 300) > 5)
+    assert dashes()[1][1] != DASH
+
+
+def test_both_walks_are_scored_as_far_as_the_floor_goes(monkeypatch):
+    scored = []
+    landing_of = SawCloud.landing
+    monkeypatch.setattr(SawCloud, "landing", lambda self, plans, look: scored.append(plans) or landing_of(self, plans, look))
+    left = next(move for move in range(1, 9) if combat_direction(move - 1)[0] < -0.99)
+    hero = 3960.0, 4500.0  # the wall's edge is 460 units to the left
+    dashes(hero=hero, boss=(4300.0, 4500.0), action=(left, IDLE, 0))
+    (own, _), *plans = scored[-1]
+    assert own and own[-1][1][0] < hero[0] - 100 and own[-1][1][0] > 3500
+    assert all(3500 < x < 6500 and 3500 < y < 5500 for legs, _ in plans for _, (x, y) in legs)
+    assert {immune for _, immune in plans} == {0.24}
+    dashes(hero=hero, boss=(4300.0, 4500.0), action=(left, ATTACK, 0))
+    assert not scored[-1][0][0]  # a swing keeps him where he is
+
+
+def test_a_second_reading_of_a_moment_is_no_second_hit(arena):
+    cloud, _ = launched(arena)
+    at = cloud._seen + 0.1
+    for hp in (193, 186, 179):
+        cloud.observe(cloud._visit, at, {"hero": {"x": 4300.0, "y": 4500.0, "hp": hp, "maxHp": 200}}, None, arena, True,
+                      cloud._mirror, True)
+    assert not cloud.riding(at)
+
+
+def test_losing_the_saws_forgets_the_hits(arena):
+    cloud, _ = launched(arena)
+    cloud._struck = 1.0, 1.2
+    cloud._lose()
+    assert not cloud.riding(1.25)

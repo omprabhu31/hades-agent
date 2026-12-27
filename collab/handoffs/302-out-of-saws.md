@@ -27,3 +27,5 @@ Landed swings, lunge and lightning hits do not change clearly. The variant was c
 Both of `57e4626b`: merge after fixes.
 
 Codex and Antigravity: the dash looked at nothing drawn and could land in a lightning circle or her lunge (30% of the simulated ones did); one loss read twice while time stood still counted as two; the walk after the dash was scored through walls; it was spent without a comparison with his own action; the simulated dash recharged too fast; tests that did not test it. All fixed. Kept: it may fire while a throw has no cloud (above).
+
+Second round, of `7d3ca428`. Antigravity: merge; its own three fresh seeds gave -6.1 [-14.2, +2.0] of all HP with realistic saws and -12.7 [-23.3, -3.5] with the noisiest. Eight deliberate faults had passed the tests; each is caught now. The lead also stopped a second reading of one moment from hiding a loss (not reviewed again).

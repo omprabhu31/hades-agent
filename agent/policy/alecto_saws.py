@@ -174,7 +174,7 @@ class SawCloud:
                 self._fly(seconds, point)
                 self._weigh(now, seconds, point, hp)
         self._hero, self._seen = point, now
-        if seconds > 0 or self._hp is None:
+        if seconds > 0 or self._hp is None or hp is None:
             self._hp = hp
         origin = unit_position(boss) if boss is not None else None
         # A pose already running when she came into view (`late`) has an unknown
