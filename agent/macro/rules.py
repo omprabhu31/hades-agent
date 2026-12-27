@@ -453,16 +453,17 @@ _HAMMER_BANDS = {
     # (short reach), Delta Chamber (bursts, no reload) and Hazard Bomb.
     "GunMinigunTrait": 100,               # Flurry Fire: 0.6 of the wait between rounds, 6 rounds more
     "GunGrenadeClusterTrait": 90,         # Cluster Bomb: five bombs at 70%
-    "GunGrenadeFastTrait": 85,            # Triple Bomb: three before the wait
     "GunHeavyBulletTrait": 80,            # Explosive Fire: each round hits an area, and slows
     "GunArmorPenerationTrait": 75,        # Piercing Fire: through foes and shields, +50% to armour
     "GunSlowGrenade": 70,                 # Targeting System: foes hit take +30%
     "GunExplodingSecondaryTrait": 65,     # Rocket Bomb: 80 for 60, but in a straight line
     "GunChainShotTrait": 60,              # Ricochet Fire: on to one more foe
     "GunHomingBulletTrait": 50,           # Seeking Fire: +10%, but rounds at 0.3 of the speed
+    "GunGrenadeFastTrait": 45,            # Triple Bomb: three before the wait, but he throws one a wait
 }
 _RAIL = "GunWeapon"
-# With the Rail the special is a good part of his damage: above a cast, below a Call.
+# With the Rail the special is a good part of his damage: above every cast,
+# level with the weakest Calls (Demeter's, Dionysus').
 _RAIL_SPECIAL_BAND = 57
 _POM_SLOT_BANDS = {"Melee": 80, "Secondary": 42, "Ranged": 34, "Shout": 32, "Rush": 30}
 # Below every cast boon and Pom, and below cards the tables do not name (25).

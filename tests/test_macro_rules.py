@@ -640,9 +640,9 @@ def _hammers(*names):
 
 
 def test_rail_hammers_by_what_a_held_trigger_and_the_bombs_gain():
-    order = ["GunMinigunTrait", "GunGrenadeClusterTrait", "GunGrenadeFastTrait", "GunHeavyBulletTrait",
-             "GunArmorPenerationTrait", "GunSlowGrenade", "GunExplodingSecondaryTrait", "GunChainShotTrait",
-             "GunHomingBulletTrait"]
+    order = ["GunMinigunTrait", "GunGrenadeClusterTrait", "GunHeavyBulletTrait", "GunArmorPenerationTrait",
+             "GunSlowGrenade", "GunExplodingSecondaryTrait", "GunChainShotTrait", "GunHomingBulletTrait",
+             "GunGrenadeFastTrait"]
     for better, worse in zip(order, order[1:]):
         assert choose_boon_option(_hammers(worse, better), [], hero={"weapon": "GunWeapon"})["name"] == better
 

@@ -96,6 +96,17 @@ def test_the_clock_stands_in_when_the_rounds_are_not_drawn():
     assert 16 <= first <= 18 and 10 <= fired[first:].index(True) <= 12
 
 
+def test_a_bomb_or_a_pause_does_not_fill_the_magazine_on_the_clock():
+    rail, now, buttons = Rail(), 0.0, []
+    for step in range(40):
+        firing = step % 5 != 4 and rail.loaded(now, None)
+        rail.note(now, firing)
+        buttons.append(firing)
+        now += 0.1
+    longest = max(len(run) for run in "".join("x" if on else "." for on in buttons).split("x"))
+    assert longest >= 10  # he does stop to reload
+
+
 def test_what_a_bomb_covers():
     assert bomb_covers(300, 0, 0.0, 300) and bomb_covers(300, -150, 0.0, 300) and not bomb_covers(300, -220, 0.0, 300)
     assert bomb_covers(0, -300, math.pi / 2, 300) and not bomb_covers(0, 300, math.pi / 2, 300)

@@ -20,4 +20,14 @@ How fast it really fires with the trigger held, where a bomb aimed with the mous
 ## Live check
 A short session with `--weapon GunWeapon` (about 20 rooms). First the mechanism: rounds a magazine, hits a round, bombs that hit. Then, by region, damage a second and HP lost a minute against live116 to live121 with the sword (the figures under Finding). Go on with it only if he deals at least a quarter more damage a second at no more HP a minute.
 ## Reviews
-Open.
+Full suite on the joined branch before review: 5,498 passed, 10 skipped, 1 xfailed; pyflakes clean.
+
+**Antigravity (both halves, at `36ef9556`): merge after fixes.** Without the flag nothing changes, and the next session takes the sword again. Fixed by the lead, each with a test unless said otherwise:
+- Without the drawn count, every bomb and every pause gave him a full magazine on the clock, so he never let go to reload. The clock now adds up the firing.
+- Triple Bomb was ranked third, yet with one bomb every 1.6 s its two extra bombs are never thrown. It is now last among the hammers he takes.
+- A Rail pedestal whose prompt cannot be read yet counted as closed. Only a locked or absent one does now; the unread one gets the 45 s.
+- `--nova-weave` with the Rail took the bomb for the sword's special (no test: nothing runs the two together).
+- The special boons' band is level with the two weakest Calls, not below them; the comment said otherwise. Casts reach 56, so it stays at 57.
+Left: Rocket Bomb flies straight and bursts on the first foe, which `bomb_covers` does not know; right after a hit from close by, the sword's rules choose the press; the courtyard's 45 s can run to about 75 s, because the clock is read between tries.
+
+**Grok (fighting half): open.**

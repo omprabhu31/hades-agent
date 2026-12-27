@@ -211,6 +211,8 @@ def test_the_sword_keeps_its_results_after_the_rail():
 
 def test_only_a_drawn_courtyard_shows_a_pedestal_closed():
     game = all_owned(weapons.SWORD)
+    locked = game.frame["house"]["weaponKits"][-1].pop("locked")
+    assert locked is False and not weapons.pedestal_closed(game.policy_obs(), weapons.RAIL)  # its prompt not read yet
     game.frame["house"]["weaponKits"].pop()
     assert weapons.pedestal_closed(game.policy_obs(), weapons.RAIL)
     game.frame["house"].pop("weaponKits")  # not exported yet: no evidence either way

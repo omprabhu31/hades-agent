@@ -4248,7 +4248,7 @@ class HeuristicPolicy:
                 meant = movement, button
                 movement, button = self._out_of_marks(raw_obs, position, movement, button, bombs, 1, 2, check_walk)
                 dodging |= (movement, button) != meant
-        if self.nova_weave:
+        if self.nova_weave and not rail_held:
             if button in (ATTACK, CAST, DASH) and button != self._previous_button and self._weave_lock_left:
                 button = IDLE  # the special still locks him: this press would be lost
             if button == SPECIAL:

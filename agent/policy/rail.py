@@ -26,25 +26,24 @@ def held(hero: dict) -> bool:
 class Rail:
     def __init__(self) -> None:
         self.bomb_at = -math.inf
-        self._trigger_since: float | None = None
+        self._fired = 0.0  # seconds of firing out of this magazine
+        self._firing_from: float | None = None
         self._empty_at = -math.inf
 
     def note(self, now: float, firing: bool) -> None:
         """What he pressed in the end, for the clock that stands in for the drawn count."""
-        if firing:
-            if self._trigger_since is None:
-                self._trigger_since = now
-        else:
-            if self._trigger_since is not None and now - self._trigger_since >= HOLD:
-                self._empty_at = now
-            self._trigger_since = None
+        if self._firing_from is not None:
+            self._fired += now - self._firing_from
+        self._firing_from = now if firing else None
+        if not firing and self._fired >= HOLD:
+            # Only an empty rail reloads: a bomb in between leaves it as it was.
+            self._empty_at, self._fired = now, 0.0
 
     def loaded(self, now: float, rounds: int | None) -> bool:
         if rounds is not None:
             return rounds > 0
-        if self._trigger_since is not None:
-            return now - self._trigger_since < HOLD
-        return now - self._empty_at >= RELOAD
+        fired = self._fired + (now - self._firing_from if self._firing_from is not None else 0.0)
+        return fired < HOLD and now - self._empty_at >= RELOAD
 
     def bomb_ready(self, now: float) -> bool:
         return now - self.bomb_at >= BOMB_EVERY

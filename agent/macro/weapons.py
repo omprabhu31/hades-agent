@@ -48,7 +48,9 @@ def _kit(obs: dict, weapon: str) -> dict:
 def pedestal_closed(obs: dict, weapon: str) -> bool:
     """Whether the courtyard, drawn in full, offers this weapon locked or not at all."""
     kits = (obs.get("house") or {}).get("weaponKits")
-    return bool(kits) and in_world(obs, COURTYARD) and _kit(obs, weapon).get("locked") is not False
+    row = _kit(obs, weapon)
+    # A pedestal whose prompt cannot be read yet has no `locked`: wait for it.
+    return bool(kits) and in_world(obs, COURTYARD) and (not row or row.get("locked") is True)
 
 
 def next_unlock(obs: dict) -> dict | None:
