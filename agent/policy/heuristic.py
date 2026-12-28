@@ -1984,6 +1984,30 @@ _BULL_FIGHTS = 0.4  # so near he fights on until this long before the swing
 # Of the time left. The dash protects him from 0.05 to 0.29 s after its decision.
 # Later than this most of the swing's hits are over, and the next swing is due.
 _BULL_DASH = (-0.05, 0.15)
+# His charge (handoff 310; 15 of them in live114 to live123, 5 hits). He runs at
+# the hero 0.45 to 1.5 s after the wind-up, turning with him, and rams at 40 to
+# 125 units. The dash went at the wind-up's first look, long before that.
+_BULL_CHARGE = "Minotaur_BullRushCharge"
+_RUSH_WINDS = 0.7, 1.0  # seconds of the wind-up; the second with his bar at half or less
+_RUSH_SPEED = 1030.0
+_RUSH_RAMS = 125.0
+_RUSH_WIDTH = 130.0
+_RUSH_LASTS = 2.0
+_RUSH_DASH = 0.20  # so long before he can ram
+_RUSH_PAST = 70.0  # the dash should end at least so far behind him, or he turns and is back too soon
+_RUSH_AHEAD = 600.0  # no dash away from him gets out of this
+_RUSH_HOLD = 0.45  # from here on no swing: it would still hold the hero
+# The pair's throw: Asterius crouches, Theseus walks up to him (150 at most),
+# turns to the hero and is thrown 0.22 to 0.40 s later (9 throws, all 9 hit).
+_PAIR_CROUCH = "Minotaur_Crouch"
+_PAIR_NEAR = 160.0
+_PAIR_FACES = math.radians(15)
+_PAIR_DASH = 0.08, 0.60  # after he has turned
+_PAIR_STRIKES = 150.0  # from farther off he flies a little before he strikes
+_PAIR_SPEED = 6000.0  # half of it: the dash may lead away from him
+_PAIR_LETS_GO = 0.25  # after the crouch he may still be thrown
+_PAIR_RANGE = 750.0
+_PAIR_WIDTH = 120.0
 _SPEAR_RANGE = 1200
 _SPEAR_WIDTH = 100
 _SPEAR_SPEED = 4000
@@ -2849,6 +2873,12 @@ class HeuristicPolicy:
         self._stadium_bull: tuple[int, str, float] | None = None
         self._bull_pair: _BullPair | None = None
         self._bull_near = self._bull_due = False  # in reach of his next swing; and only a dash helps now
+        self._rush = None  # Asterius' charge: when last seen winding up; when and where last seen
+        self._bull_at = None  # when and where he was last in the picture
+        self._bull_runs = 0  # looks in a row at which he came on as fast as in a charge
+        self._pair_crouched = -math.inf  # when Asterius was last seen crouched for the pair's throw
+        self._pair_faced: float | None = None  # since when Theseus stands by him, turned to the hero
+        self._rush_near = self._rush_due = False  # one of the two is about to come; and only a dash helps now
         self._bull_leaps: int | None = None  # leaps since his last pair; None before the first
         self._bull_pose: tuple[str, float, float] | None = None  # his last wind-up, its age and when that was
         self._bull_watched = (-math.inf, -math.inf)  # when he was last in view, and the end of the last gap
@@ -3172,6 +3202,8 @@ class HeuristicPolicy:
             self._hydra_roars.clear()
             self._stadium_spear = self._stadium_bull = None
             self._bull_pair = self._bull_leaps = self._bull_pose = None
+            self._rush = self._pair_faced = self._bull_at = None
+            self._pair_crouched = -math.inf
             self._bull_watched = -math.inf, -math.inf
             self._spear_aimed = self._theseus_place = self._spin = None
             self._shield_side, self._shield_blocked = 0, {}
@@ -4173,6 +4205,8 @@ class HeuristicPolicy:
             if (self._bull_near and button in (ATTACK, SPECIAL, CAST)
                     and self._bull_pair is not None and self._bull_pair.left <= _BULL_FIGHTS):
                 button = IDLE  # it would hold him in the swing's way
+            if self._rush_near and button in (ATTACK, SPECIAL, CAST):
+                button = IDLE  # the same for the charge and the pair's throw
             movement, button = self._dash_through_spears(raw_obs, position, movement, button)
             movement, button = self._keep_off_spears(raw_obs, position, movement, button, check_walk)
             off_spears = (movement, button) != planned or self._bow_steps[1] is not None
@@ -6445,6 +6479,8 @@ class HeuristicPolicy:
                         and distance <= self.config.attack_range  # a swing, not a cast from farther off
                         and self._attack_cooldown <= 0 and self._game_now - chain.began < _SHIELD_SWING)):
                     continue  # early enough to swing, or the short pose of the spin
+            if name == _BULL_CHARGE and self._rush is not None:
+                continue  # the dash is for his arrival (handoff 310)
             if name in _THESEUS_SPINS and self._spin is not None:
                 continue  # kept with the other ranged threats until its last blow (handoff 229)
             if (name == _FLAME_WHEEL_POSE and (self._frame_room[0] or "").startswith("C_")
@@ -7152,7 +7188,7 @@ class HeuristicPolicy:
         return any(map(entered, self._shot_zones))
 
     def _stadium_threats(self, obs, position, targets):
-        self._bull_due = self._bull_near = self._spin_due = False
+        self._bull_due = self._bull_near = self._spin_due = self._rush_near = self._rush_due = False
         if position is None or self._frame_room[0] not in _BULL_ROOMS:
             return [], False, None
         zones, urgent, walk_spear = [], False, None
@@ -7166,6 +7202,13 @@ class HeuristicPolicy:
         urgent |= self._spin_due
         if spins and self._spin.axis is None:
             walk_spear = spins[0]  # a hit meanwhile must not spend the dash
+        for zone, near, due in (self._bull_rush(position, targets), self._pair_throw(position, targets)):
+            self._rush_near |= near
+            if zone is not None and zone.clearance(position, position) < 1:
+                zones.append(zone)
+                self._rush_due |= due
+                walk_spear = walk_spear or zone  # a hit meanwhile must not spend the dash
+        urgent |= self._rush_due
         rows = [row[3] for row in targets if row[3].get("name") in ("Theseus", "Minotaur")
                 and not self._cue_view.lost_sight(row[3].get("id"))]
         if self._stadium_spear is not None and not any(row["name"] == "Theseus" for row in rows):
@@ -7483,6 +7526,95 @@ class HeuristicPolicy:
         ahead = _BULL_LUNGE * lunges if left > 0 else _BULL_LUNGE * (1 - min(1.0, -left / _BULL_HITS))
         return _RangedZone(pair.origin, _BULL_REACH, ((math.sin(axis), math.cos(axis)),),
                            near=_BULL_REACH - _BULL_BEHIND, forward_reach=ahead), due
+
+    def _in_sight(self, targets, name):
+        return next((row[3] for row in targets if row[3].get("name") == name
+                     and not self._cue_view.lost_sight(row[3].get("id"))), None)
+
+    def _bull_rush(self, position, targets):
+        """Asterius' charge: what to keep clear of, whether he is about to
+        arrive, and whether it is time for the dash."""
+        now, bull = self._game_now, self._in_sight(targets, "Minotaur")
+        if bull is None:  # too far up or down to read a pose, but his place may be in the picture
+            bull = next(({"x": row[3]["x"], "y": row[3]["y"]} for row in targets if row[3].get("name") == "Minotaur"
+                         and not row[3].get("lastSeen") and self._cue_view.drawn(unit_position(row[3]))), None)
+        last, self._bull_at = self._bull_at, bull and (now, unit_position(bull), math.dist(position, unit_position(bull)))
+        if (self._rush is None and last and bull and not bull.get("windup") and not bull.get("leaping")
+                and self._bull_pair is None and 0 < now - last[0] < _BULL_GAP):
+            # Nothing else he does is as fast for so long, his leap is faster.
+            pace = math.dist(last[1], self._bull_at[1]) / (now - last[0])
+            nearer = math.dist(last[1], position) - self._bull_at[2]
+            self._bull_runs = self._bull_runs + 1 if (abs(pace / _RUSH_SPEED - 1) < 0.2
+                                                      and nearer > 0.6 * pace * (now - last[0])) else 0
+            if self._bull_runs >= 2:
+                self._rush = last[0], *last[:2]
+        else:
+            self._bull_runs = 0
+        if self._rush is not None and now - self._rush[0] > (_RUSH_LASTS if bull else _RUSH_WINDS[1] + _RUSH_LASTS):
+            self._rush = None
+        if bull is None:  # he may come back into view still running
+            return None, False, False
+        place, cue, fired = unit_position(bull), (bull.get("windup") or {}).get("name"), bull.get("firedAgo")
+        if cue == _BULL_CHARGE:
+            self._rush = now, now, place
+            left = max(0.0, _RUSH_WINDS[(bull.get("hpFrac") or 1.0) <= 0.5] - (bull["windup"].get("ago") or 0.0))
+            left += max(0.0, math.dist(position, place) - _RUSH_RAMS) / _RUSH_SPEED
+            if left > max(_RUSH_DASH, 0.05 + self._decision_seconds):
+                return _RangedZone(place, _BULL_CLEAR), left <= _RUSH_HOLD, False
+            return self._rush_strip(position, place), True, True
+        if self._rush is None:
+            return None, False, False
+        wound, seen, before = self._rush
+        ran = now - wound
+        stands = ran > 0.35 and 0 < now - seen < _BULL_GAP and math.dist(place, before) < 0.3 * _RUSH_SPEED * (now - seen)
+        # A launch well after the wind-up is the ram itself.
+        if cue or stands or fired is not None and ran - fired > 0.25:
+            self._rush = None
+            return None, False, False
+        self._rush = wound, now, place
+        gap, axis = math.dist(position, place), math.atan2(place[1] - position[1], position[0] - place[0])
+        if (ran > 0.35 and bull.get("angle") is not None
+                and abs(math.remainder(axis - math.radians(bull["angle"]), math.tau)) > math.pi / 2):
+            return None, False, False  # past the hero
+        left = (gap - _RUSH_RAMS) / _RUSH_SPEED
+        latest = max(_RUSH_DASH, 0.05 + self._decision_seconds)
+        # Walking towards him the hero meets him sooner: then the next decision may be too late.
+        nearer = last[2] - gap if last and 0 < now - last[0] < _BULL_GAP else 0.0
+        if left > latest and gap - nearer > _RUSH_RAMS + 60:
+            return _stadium_lane(place, axis, gap + _RUSH_RAMS, _RUSH_WIDTH), left <= _RUSH_HOLD, False
+        return self._rush_strip(position, place), True, True
+
+    @staticmethod
+    def _rush_strip(position, place):
+        """What the dash has to leave. He turns with the hero and is faster:
+        only behind him, where he will be at the end of the dash, is out of the
+        way. So the dash goes through him."""
+        axis = math.atan2(place[1] - position[1], position[0] - place[0])
+        on = min(math.dist(position, place), _RUSH_SPEED * _RUSH_DASH)
+        place = place[0] + on * math.cos(axis), place[1] - on * math.sin(axis)
+        return _RangedZone(place, _BULL_REACH, ((math.sin(axis), math.cos(axis)),),
+                           near=_BULL_REACH - _RUSH_PAST, forward_reach=_RUSH_AHEAD)
+
+    def _pair_throw(self, position, targets):
+        """Theseus about to be thrown by Asterius: the same three."""
+        now, bull, him = self._game_now, self._in_sight(targets, "Minotaur"), self._in_sight(targets, "Theseus")
+        crouches = bull is not None and (bull.get("windup") or {}).get("name") == _PAIR_CROUCH
+        if crouches:
+            self._pair_crouched = now
+        place = him and unit_position(him)
+        axis = place and math.atan2(place[1] - position[1], position[0] - place[0])
+        if (bull is None or him is None or now - self._pair_crouched > _PAIR_LETS_GO or him.get("windup")
+                or him.get("angle") is None or math.dist(place, unit_position(bull)) > _PAIR_NEAR
+                or abs(math.remainder(axis - math.radians(him["angle"]), math.tau)) > _PAIR_FACES):
+            self._pair_faced = None
+            return None, False, False
+        if self._pair_faced is None:
+            self._pair_faced = now
+        stood = now - self._pair_faced
+        # He may wait for long: then the dash is for the end of the crouch.
+        flight = max(0.0, math.dist(position, place) - _PAIR_STRIKES) / _PAIR_SPEED
+        due = not crouches or _PAIR_DASH[0] + flight <= stood <= _PAIR_DASH[1]
+        return _stadium_lane(place, axis, _PAIR_RANGE, _PAIR_WIDTH), stood <= _PAIR_DASH[1] or not crouches, due
 
     def _bull_swung(self, pair, shot) -> None:
         """The first launch seen tells which pair it is, and where in it he is."""
@@ -7950,7 +8082,7 @@ class HeuristicPolicy:
     def _bull_dash(self, position, targets, ranged, evade):
         """The dash through a swing about to come. It goes before the reflexes
         for single wind-ups, which know nothing of the other boss."""
-        if (position is None or not (self._bull_due or self._spin_due or self._styx_due) or not self._protective_dash_ready
+        if (position is None or not (self._bull_due or self._spin_due or self._rush_due or self._styx_due) or not self._protective_dash_ready
                 or self._previous_button == DASH):
             return None
         return evade(ranged, True)
