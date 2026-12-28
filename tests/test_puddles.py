@@ -247,3 +247,23 @@ def test_the_way_to_a_pool_leads_round_a_puddle_but_not_round_one_beside_the_poo
         assert policy._combat_approach.terrain_view(obs)[2][0]
         ways.append(policy._way_to_pool(obs, at, obs["interactables"][0]))
     assert ways[0] and ways[1] != ways[0] and ways[2] == ways[0]
+
+
+def test_he_knows_a_pool_only_as_he_last_saw_it():
+    policy = HeuristicPolicy(infer_stalls=False)
+
+    def look(at, ready, poisoned=True):
+        row = {"id": 9, "kind": "curePool", "ready": ready, "x": 0.0, "y": 0.0}
+        view = {"room": {"name": "D_Combat02", "depth": 44, "combat": True}, "hud": {}, "enemies": [], "traps": [],
+                "hero": {"x": at, "y": 0.0, "angle": 0, "hp": 100, "maxHp": 100, "poisoned": poisoned},
+                "view": {"x": at, "y": 0.0, "halfWidth": 1200, "halfHeight": 680}, "interactables": [row],
+                "elapsed_frames": 2}
+        policy.act(view)
+        policy._puddles._dosed = policy._game_now  # the poison is fresh, so far pools are worth a walk
+        return len(policy._pools_near(view, view["hero"], (0.0, 100.0)))
+
+    assert look(300.0, True) == 1
+    assert look(3000.0, False) == 1  # used up out of his sight: he can't know
+    assert look(300.0, False) == 0
+    assert look(3000.0, True) == 0   # and not that it is back either
+    assert look(300.0, True) == 1
