@@ -2914,6 +2914,7 @@ class HeuristicPolicy:
         self._styx_due = False  # the same for an attack in the Temple of Styx
         self._styx_walk = 0  # heading while Hades is unseen
         self._pools_seen: set = set()  # the ids of those he has had in the picture in this room
+        self._pools_spent: set = set()  # those of them that were used up when he last saw them
         self._pool_route = None  # to a cure pool: its id, the way there, when it was planned, the traps and puddles then
         self._pool_try = None  # its id, how much of the way was left at best and how long he has tried since
         self._pools_left = {}  # pools given up: until when
@@ -3265,7 +3266,7 @@ class HeuristicPolicy:
             self._styx.reset()
             self._styx_due, self._styx_walk, self._pool_route = False, 0, None
             self._pool_try, self._pools_left = None, {}
-            self._pools_seen = set()
+            self._pools_seen, self._pools_spent = set(), set()
             self._puddle_side = 0, -math.inf
             self._blades = {}
             self._spear_flies = -math.inf
@@ -8108,9 +8109,11 @@ class HeuristicPolicy:
         return (move, IDLE, aim_sector(facing)) if move else None
 
     def _note_pools(self, obs):
-        """The bridge gives every pool of the room; he knows of those he has seen."""
-        self._pools_seen |= {row.get("id") for row in obs.get("interactables") or ()
-                             if row.get("kind") == "curePool" and cue_in_view(self._cue_view.box, unit_position(row))}
+        """The bridge gives every pool of the room; he knows of those he has seen, and as they were then."""
+        for row in obs.get("interactables") or ():
+            if row.get("kind") == "curePool" and cue_in_view(self._cue_view.box, unit_position(row)):
+                self._pools_seen.add(row.get("id"))
+                (self._pools_spent.discard if row.get("ready") else self._pools_spent.add)(row.get("id"))
 
     def _pools_near(self, obs, hero, position):
         """The cure pools worth a walk now."""
@@ -8119,8 +8122,8 @@ class HeuristicPolicy:
         now = self._game_now
         near = max(_POOL_NEAR, min(_POOL_FAR, _HERO_SPEED * (self._puddles.poison_left(now) - _POOL_GAIN)))
         return [row for row in obs.get("interactables") or ()
-                if row.get("kind") == "curePool" and row.get("ready") and unit_position(row) is not None
-                and row.get("id") in self._pools_seen
+                if row.get("kind") == "curePool" and unit_position(row) is not None
+                and row.get("id") in self._pools_seen and row.get("id") not in self._pools_spent
                 and math.dist(position, unit_position(row)) <= near
                 and now >= self._pools_left.get(row.get("id"), -math.inf)]
 
