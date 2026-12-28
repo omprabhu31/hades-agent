@@ -134,11 +134,12 @@ def _hp_fraction(hero: dict) -> float | None:
 
 _FOOD = "RoomRewardHealDrop"
 _HEART = "RoomRewardMaxHealthDrop"
-_RUN_UPGRADES = {
+_GOD_BOON_MENUS = {
     "AphroditeUpgrade", "AresUpgrade", "ArtemisUpgrade", "AthenaUpgrade",
     "DemeterUpgrade", "DionysusUpgrade", "HermesUpgrade", "PoseidonUpgrade",
-    "ZeusUpgrade", "TrialUpgrade", "StackUpgrade", "WeaponUpgrade",
+    "ZeusUpgrade",
 }
+_RUN_UPGRADES = _GOD_BOON_MENUS | {"TrialUpgrade", "StackUpgrade", "WeaponUpgrade"}
 
 
 def preboss_shop(name: str | None) -> bool:
@@ -602,6 +603,26 @@ def boon_decision(menu: dict | None, tray=None, *, hero: dict | None = None,
         return None, None, baseline
     band, card = best
     return card, band, baseline
+
+
+def should_reroll_boon(menu: dict, hero: dict, *, biome: str | None,
+                     use_special: bool = False) -> bool:
+    """Spend one die on a weak god offer. Save it for another menu if the price rises."""
+    button = menu.get("reroll") or {}
+    if (menu.get("subject") not in _GOD_BOON_MENUS or button.get("cost") != 1
+            or button.get("usable") is not True or button.get("x") is None or button.get("y") is None):
+        return False
+    options = [card for card in menu.get("options") or () if not card.get("locked")]
+    if not options or any(card.get("name") == _DIVINE_DASH for card in options):
+        return False
+    traits = _tray_by_name(hero.get("traits"))
+    owned = [*traits, *((card.get("replaces") or {}).get("name") for card in options)]
+    # With a hidden tray, keep the attack unless an exchange proves the slot is filled.
+    if not any(_slot(name, traits) == "Melee" for name in owned):
+        if any(_slot(card.get("name"), traits) == "Melee" for card in options):
+            return False
+    _, band, _ = boon_decision(menu, hero.get("traits"), hero=hero, biome=biome, use_special=use_special)
+    return band is None or band < 40
 
 
 # Least harmful first, for a menu whose every card the rules refuse (a boon

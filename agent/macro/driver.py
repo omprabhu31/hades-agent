@@ -13,7 +13,8 @@ from agent.input.controller import InputOverride, InputStopped
 
 from . import planner, styx, walkgraph
 from .rules import _SECTORS, boon_decision, choose_door, forced_choice, door_score, last_styx_door, detour_points, door_route, ui_to_window, \
-    preboss_shop, ware_approach_order, ware_is_food, ware_meal_candidate, ware_room, ware_wanted, world_dir_to_movement
+    preboss_shop, ware_approach_order, ware_is_food, ware_meal_candidate, ware_room, ware_wanted, world_dir_to_movement, \
+    should_reroll_boon
 
 
 def allows_geometry_gap_dash(biome):
@@ -85,6 +86,9 @@ MAX_PICKUP_RESTARTS = 3  # rounds of tries on a visit's rewards after the first
 # _press_pickup: longest wait, in game seconds, for a pressed pickup to vanish
 # or open its menu; a god boon's presentation took 1.87 s at 1x in live069.
 PICKUP_CONFIRM_S = 2.6
+# The reroll animation alone waits 0.8 game seconds (EventPresentation.lua).
+_BOON_REROLL_TIMEOUT = 2.5
+_MAX_BOON_REROLLS = 4
 BLOCKING_PICKUP_RING_RADIUS = 100
 BLOCKING_PICKUP_RING_POINTS = 8
 MAX_BLOCKING_PICKUP_TRIES = 1 + BLOCKING_PICKUP_RING_POINTS
@@ -1530,6 +1534,12 @@ class Macro:
         clean, even with the same cards (review of 19d3dd9)."""
         self._last_pick = None
         self._refused_picks = {}
+        self._rerolled_menu = None
+
+    def reset_boon_rerolls(self) -> None:
+        """The House ends the press budget for the previous escape attempt."""
+        self._boon_reroll_presses = 0
+        self.boon_menu_closed()
 
     def nonware_pickup_seconds(self) -> float:
         """Time the last collect_pickups call spent on ordinary pickups, which
@@ -1553,8 +1563,59 @@ class Macro:
         if deadline is not None:
             self._shop_deadline = deadline + seconds
 
-    def pick_boon(self) -> dict | None:
+    def _reroll_boon(self, obs: dict, log: dict) -> dict:
+        menu = obs.get("boonMenu") or {}
+        subject = menu.get("subject")
+        visit = self._geometry_visit(obs)
+        key = visit, subject
+        presses = getattr(self, "_boon_reroll_presses", 0)
+        if (presses >= _MAX_BOON_REROLLS or getattr(self, "_rerolled_menu", None) == key
+                or getattr(self, "_last_pick", None) is not None
+                or not should_reroll_boon(menu, obs.get("hero") or {},
+                                         biome=(obs.get("room") or {}).get("biome"),
+                                         use_special=self.use_special)):
+            return obs
+
+        def same_menu(seen):
+            current = seen.get("boonMenu") or {}
+            return self._geometry_visit(seen) == visit and current.get("subject") == subject
+
+        button = menu["reroll"]
+        self._rerolled_menu = key  # One attempt even if a later pick is refused or input is interrupted.
+        # An interruption can arrive after mouse-down, so reserve the press
+        # before touching input. The label shows price and affordability.
+        self._boon_reroll_presses = presses + 1
+        log.update(before=menu, after=None, dice_left=None, outcome="interrupted")
+        if not self.click_ui(button["x"], button["y"],
+                             ready=lambda seen: same_menu(seen) and seen.get("boonMenu") == menu):
+            self._boon_reroll_presses = presses
+            log.clear()
+            return self.obs()
+
+        deadline = time.monotonic() + _BOON_REROLL_TIMEOUT
+        while True:
+            self._ensure_safe()
+            obs = self.obs()
+            if not same_menu(obs):
+                # A pause or another room can hide the menu. Do not click it.
+                log["outcome"] = "menu_unavailable"
+                return {**obs, "boonMenu": None}
+            after = obs["boonMenu"]
+            after_button = after.get("reroll") or {}
+            cards = after.get("options") or ()
+            cards_changed = bool(cards and cards != menu["options"])
+            cost_changed = after_button.get("cost") not in (None, button["cost"])
+            timed_out = time.monotonic() >= deadline
+            # A changed label on its own can precede the cards. Wait for the
+            # new offer, using the current visible cards at the deadline.
+            if (cards_changed and after_button) or timed_out:
+                log.update(after=after, outcome="confirmed" if cards_changed or cost_changed else "unconfirmed")
+                return obs
+            time.sleep(0.05)
+
+    def pick_boon(self, *, reroll_log: dict | None = None) -> dict | None:
         obs = self.obs()
+        obs = self._reroll_boon(obs, reroll_log if reroll_log is not None else {})
         hero = obs.get("hero") or {}
         menu = obs.get("boonMenu")
         # Live033: the game refused every click on one hammer card (Double

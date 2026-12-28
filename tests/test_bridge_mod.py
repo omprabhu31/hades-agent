@@ -1920,7 +1920,7 @@ def test_boon_details_come_from_drawn_cards_and_reroll_label(lua):
     lua.execute("""
       ActiveScreens.BoonMenu = true
       locs[40] = { X = 800, Y = 300 }; locs[41] = { X = 800, Y = 400 }
-      liveIds[42] = true; liveIds[43] = true; liveIds[44] = true; liveIds[45] = true
+      liveIds[42] = true; liveIds[43] = true; liveIds[44] = true; locs[45] = { X = 960, Y = 950 }
       local comps = {
         PurchaseButton1 = { Id = 40, Type = "Trait", Data = { Name = "DuoBoon", Rarity = "Legendary",
           TraitToReplace = "ExistingBoon", OldRarity = "Rare" } },
@@ -1939,7 +1939,7 @@ def test_boon_details_come_from_drawn_cards_and_reroll_label(lua):
     assert obs.boonMenu.options[1].duo is True
     assert dict(obs.boonMenu.options[1].replaces) == {"name": "ExistingBoon", "rarity": "Rare"}
     assert obs.boonMenu.options[2].name == "Curse" and obs.boonMenu.options[2].blessing == "Blessing"
-    assert dict(obs.boonMenu.reroll) == {"cost": 2, "usable": False}
+    assert dict(obs.boonMenu.reroll) == {"cost": 2, "usable": False, "x": 960, "y": 950}
     lua.execute("""
       SetAnimation({ DestinationId = 42, Name = "Frame_Boon_Menu_Legendary" })
       Destroy({ Ids = { 43, 45 } })

@@ -69,7 +69,7 @@ def play(rig, monkeypatch, tmp_path):
         monkeypatch.setattr(run_agent, "restore_sword", restore_sword)
         monkeypatch.setattr(run_agent, "restore_weapon", restore_weapon)
         monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
-            new_visit=lambda: None, pause_shop_budget=lambda _: None, hero_xy=lambda: (0, 0),
+            new_visit=lambda: None, reset_boon_rerolls=lambda: None, pause_shop_budget=lambda _: None, hero_xy=lambda: (0, 0),
             walk_with_detours=lambda *a, **k: game.log.append("exit walk") or True, interact=press))
         rec = SimpleNamespace(dir=tmp_path, start_capture=lambda: None, poll=lambda: None,
                               start_visit=lambda _: None, end_visit=lambda: None,

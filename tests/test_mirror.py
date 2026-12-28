@@ -353,3 +353,99 @@ def test_a_mirror_without_second_sides_is_reported(monkeypatch):
     macro = Mock()
     assert spend_darkness(macro, bridge, survey=survey) == [] and survey == {"swaps": False}
     macro.click_ui.assert_not_called()
+
+
+def persuasion_menu(darkness, rank=None):
+    menu = full_mirror(darkness=darkness)
+    family = row("GodEnhancementMetaUpgrade", rank=2, cost=None, can_buy=False)
+    authority = row("RerollMetaUpgrade", y=930) | {"swap": {"x": 650, "y": 930}}
+    costs = (1000, 2000, 3000, 4000, None)
+    reroll = authority if rank is None else row(
+        "RerollPanelMetaUpgrade", rank=rank, cost=costs[rank],
+        can_buy=costs[rank] is not None and darkness >= costs[rank], y=930)
+    menu["upgrades"][-1:] = [family, reroll]
+    return menu
+
+
+@pytest.mark.parametrize("rank,darkness,max_actions,want", [
+    (None, 10000, 100, [1, 2, 3, 4]),
+    (None, 999, 100, []),
+    (None, 1000, 100, [1]),
+    (None, 10000, 1, []),
+    (0, 10000, 100, [1, 2, 3, 4]),
+    (2, 7000, 100, [3, 4]),
+    (2, 2999, 100, []),
+    (4, 10000, 100, []),
+])
+def test_spend_darkness_for_fated_persuasion(clock, rank, darkness, max_actions, want):
+    macro, bridge = Mock(), Mock()
+    bought_rank = rank
+    balance = darkness
+    opened = True
+    costs = (1000, 2000, 3000, 4000)
+
+    def observe():
+        if not opened:
+            return BEDROOM
+        return {**BEDROOM, "screens": ["MetaUpgrade"], "mirror": persuasion_menu(balance, bought_rank)}
+
+    def click(x, y):
+        nonlocal opened, bought_rank, balance
+        if (x, y) == (CLOSE["x"], CLOSE["y"]):
+            opened = False
+        elif (x, y) == (650, 930):
+            assert bought_rank is None and balance >= costs[0]
+            bought_rank = 0
+        else:
+            assert (x, y) == (1155, 930) and bought_rank is not None
+            assert balance >= costs[bought_rank]
+            balance -= costs[bought_rank]
+            bought_rank += 1
+
+    bridge.policy_obs.side_effect = observe
+    macro.click_ui.side_effect = click
+    expected = [{"name": "RerollPanelMetaUpgrade", "rank": n, "cost": costs[n - 1]} for n in want]
+    if rank is None and want:
+        expected.insert(0, {"name": "RerollPanelMetaUpgrade", "swapped_from": "RerollMetaUpgrade"})
+    assert spend_darkness(macro, bridge, max_purchases=max_actions) == expected
+
+
+@pytest.mark.parametrize("rank", [None, 0])
+def test_fated_persuasion_waits_for_family_favourite(rank):
+    menu = persuasion_menu(10000, rank)
+    family = menu["upgrades"][-2]
+    family.update(rank=1, nextCost=150, canBuy=True)
+    assert choose_mirror_upgrade(menu) is family
+    assert mirror.choose_mirror_swap(menu) is None
+    family.update(nextCost=None, canBuy=False)
+    assert choose_mirror_upgrade(menu) is None
+    assert mirror.choose_mirror_swap(menu) is None
+
+
+def test_fated_persuasion_restores_authority_if_the_saved_rank_costs_more(clock):
+    visible_rank = None
+    opened = True
+    bridge, macro = Mock(), Mock()
+
+    def observe():
+        if not opened:
+            return BEDROOM
+        menu = persuasion_menu(1500, visible_rank)
+        menu["upgrades"][-1]["swap"] = {"x": 650, "y": 930}
+        return {**BEDROOM, "screens": ["MetaUpgrade"], "mirror": menu}
+
+    def click(x, y):
+        nonlocal visible_rank, opened
+        if (x, y) == (650, 930):
+            visible_rank = 2 if visible_rank is None else None
+        else:
+            assert (x, y) == (CLOSE["x"], CLOSE["y"])
+            opened = False
+
+    bridge.policy_obs.side_effect = observe
+    macro.click_ui.side_effect = click
+    assert spend_darkness(macro, bridge) == [
+        {"name": "RerollPanelMetaUpgrade", "swapped_from": "RerollMetaUpgrade"},
+        {"name": "RerollMetaUpgrade", "swapped_from": "RerollPanelMetaUpgrade"},
+    ]
+    assert visible_rank is None

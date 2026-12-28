@@ -958,6 +958,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                 visits.observe(house.get("map") if room.get("house") else None)
                 hud_wait.observe(o, house.get("map") if room.get("house") else None)
                 if room.get("house"):
+                    macro.reset_boon_rerolls()
                     screens = o.get("screens") or []
                     if house.get("map") == COURTYARD and "weaponKits" in house:
                         weapon_key_reserve = remaining_weapon_keys(o)
@@ -1373,9 +1374,17 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     menu_started = time.monotonic()
                     print("boon menu", o["boonMenu"], flush=True)
                     time.sleep(0.8)  # the menu ignores input for its first 0.5 s
-                    picked = macro.pick_boon()
-                    _run_log(rec, "boons", room=room.get("name"), depth=room.get("depth"),
-                             subject=o["boonMenu"].get("subject"), choice=picked)
+                    reroll = {}
+                    picked = None
+                    pick_returned = False
+                    try:
+                        picked = macro.pick_boon(reroll_log=reroll)
+                        pick_returned = True
+                    finally:
+                        if pick_returned or reroll:
+                            _run_log(rec, "boons", room=room.get("name"), depth=room.get("depth"),
+                                     subject=o["boonMenu"].get("subject"), choice=picked,
+                                     **({"reroll": reroll} if reroll else {}))
                     print("picked", picked, flush=True)
                     if picked is None and (bridge.policy_obs() or {}).get("boonMenu"):
                         print("no eligible boon card;",
