@@ -172,6 +172,7 @@ def test_a_way_to_his_goal_must_save_as_much_as_any(monkeypatch):
     swarm = cast(place=(500.0, 0.0), after=2.2)
     towards = min(WAYS, key=lambda choice: -WAYS[choice][0])
     only = lambda choice, far, dash: choice == towards  # into the swarm, where he wants to go
+    monkeypatch.setattr(module, "PROGRESS", 50.0)
     assert swarm.step((0.0, 0.0), WAYS, 0, False, (1.0, 0.0), only, None) is None
     # Of those that do, the one nearer his goal.
     up = swarm.step((0.0, 0.0), WAYS, 0, False, (0.0, -1.0), open_way, None)[0]
