@@ -202,6 +202,14 @@ class CueView:
         `LastSeen` lets every row pass, also of enemies he has never seen."""
         return self._view is not None
 
+    def launch_seen(self, place) -> bool:
+        """Whether a launch there counts as seen: within 800 by 400 of the picture's centre.
+
+        The area the user allowed for shots that are reckoned from their launch
+        (AGENTS.md, 27 December 2026). False before the first picture."""
+        return bool(self._shown) and all(
+            abs(place[0] - box[0]) <= 800 and abs(place[1] - box[1]) <= 400 for box in self._shown)
+
     def apply(self, obs: dict, elapsed: float = 0.0) -> dict:
         """`obs` without unseen cues; `elapsed` is game time since the last call."""
         room = obs.get("room") or {}

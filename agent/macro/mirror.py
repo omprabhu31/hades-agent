@@ -17,7 +17,7 @@ _DEFIANCE = "ExtraChanceMetaUpgrade"
 # in (MetaUpgradeData.lua:11-30, 362-511). live079 showed 7,413 Darkness idle
 # because the plan ended there. Privileged Status comes last: he has no plan for
 # status curses, but two on one enemy add damage by themselves, and live108
-# still had 7,838 Darkness idle. The rerolls are not listed (no reroll action).
+# still had 7,838 Darkness idle.
 _LATER_RANKS = (
     (_DEFIANCE, 3),
     ("HealthMetaUpgrade", 10),
@@ -32,8 +32,14 @@ _LATER_RANKS = (
 # Darkness. In live114 to live116 he had 1.9 gods in Tartarus, 2.8 in Asphodel,
 # 3.1 in Elysium and 3.9 in the Styx; two curses on one enemy, which Privileged
 # Status needs, are rare in his builds (handoff 263).
-_SWAPS = {"VulnerabilityEffectBonusMetaUpgrade": ("GodEnhancementMetaUpgrade", 200)}
-_SWAPPED_RANKS = (("GodEnhancementMetaUpgrade", 2),)
+_FAMILY_FAVOURITE = "GodEnhancementMetaUpgrade"
+_AUTHORITY = "RerollMetaUpgrade"
+_PERSUASION = "RerollPanelMetaUpgrade"
+_SWAPS = {
+    "VulnerabilityEffectBonusMetaUpgrade": (_FAMILY_FAVOURITE, 200),
+    _AUTHORITY: (_PERSUASION, 1000),
+}
+_SWAPPED_RANKS = ((_FAMILY_FAVOURITE, 2), (_PERSUASION, 4))
 _PANEL_COSTS = (5, 10, 20, 30)  # MetaUpgradeLockOrder.LockedSetCosts
 # The Mirror stands against the bedroom wall: live on 2026-11-26 the hero
 # could get no closer than about 122 units to its anchor, so a 90-unit walk
@@ -77,8 +83,22 @@ def choose_mirror_upgrade(menu: dict | None) -> dict | None:
         row = rows.get(name)
         # A row with no next cost is at its cap.
         if row and not row.get("locked") and row["rank"] < rank and row.get("nextCost") is not None:
+            if name == _PERSUASION and not _ready_for_persuasion(rows):
+                return None
             return row if affordable(row) else None
     return None
+
+
+def _first_side_complete(rows: dict) -> bool:
+    # A missing row may still be behind a locked panel.
+    return all(name in rows and not rows[name].get("locked")
+               and (rows[name]["rank"] >= rank or rows[name].get("nextCost") is None)
+               for name, rank in _SURVIVAL_RANKS + _LATER_RANKS if name not in _SWAPS)
+
+
+def _ready_for_persuasion(rows: dict) -> bool:
+    family = rows.get(_FAMILY_FAVOURITE) or {}
+    return _first_side_complete(rows) and family.get("rank", 0) >= 2 and not family.get("locked")
 
 
 def choose_mirror_swap(menu: dict | None) -> dict | None:
@@ -86,14 +106,15 @@ def choose_mirror_swap(menu: dict | None) -> dict | None:
     if not menu or menu.get("darkness") is None or choose_mirror_upgrade(menu) is not None:
         return None
     rows = {row["name"]: row for row in menu.get("upgrades") or ()}
-    for name, rank in _SURVIVAL_RANKS + _LATER_RANKS:
-        # Not while he still saves for a rank, nor before that row can be seen.
-        row = rows.get(name)
-        if name not in _SWAPS and (row is None or row["rank"] < rank and row.get("nextCost") is not None):
-            return None
+    if not _first_side_complete(rows):
+        return None
     for name, (_, cost) in _SWAPS.items():
+        if name == _AUTHORITY and not _ready_for_persuasion(rows):
+            continue
         row = rows.get(name)
-        if row and not row.get("locked") and row.get("swap") and menu["darkness"] >= cost:
+        swap = (row or {}).get("swap") or {}
+        if (row and not row.get("locked") and swap.get("x") is not None and swap.get("y") is not None
+                and menu["darkness"] >= cost):
             return row
     return None
 
@@ -217,7 +238,7 @@ def spend_darkness(macro, bridge, max_purchases: int = 100, survey: dict | None 
         if survey is not None and rows:
             survey["swaps"] = any(row.get("selected") for row in rows)
         swapped = set()
-        for _ in range(max_purchases):
+        for step in range(max_purchases):
             if time.monotonic() - started >= _VISIT_SECONDS:
                 break
             menu = (obs or {}).get("mirror") or {}
@@ -237,6 +258,12 @@ def spend_darkness(macro, bridge, max_purchases: int = 100, survey: dict | None 
                 # Once a visit: a second click would turn the row back.
                 if swap is None or swap["name"] in swapped:
                     break
+                # Leave time and one action for the first purchase after the swap.
+                if swap["name"] == _AUTHORITY and (
+                    step + 1 == max_purchases or time.monotonic() - started >=
+                    _VISIT_SECONDS - 2 * _SWAP_TIMEOUT
+                ):
+                    break
                 swapped.add(swap["name"])
                 other = _SWAPS[swap["name"]][0]
                 macro.click_ui(swap["swap"]["x"], swap["swap"]["y"])
@@ -245,6 +272,21 @@ def spend_darkness(macro, bridge, max_purchases: int = 100, survey: dict | None 
                 if not _row_shown(obs or {}, other):
                     break
                 purchases.append({"name": other, "swapped_from": swap["name"]})
+                if other == _PERSUASION:
+                    menu = obs["mirror"]
+                    other_row = next(row for row in menu["upgrades"] if row["name"] == other)
+                    next_cost, darkness = other_row.get("nextCost"), menu.get("darkness")
+                    button = other_row.get("swap")
+                    # The inactive side may have saved ranks. Its next price
+                    # is only visible once it is face up.
+                    if (other_row["rank"] == 0 and next_cost is not None and darkness is not None and next_cost > darkness
+                            and button and button.get("x") is not None and button.get("y") is not None):
+                        macro.click_ui(button["x"], button["y"])
+                        obs = _wait_for(bridge, lambda obs: not _mirror_open(obs) or _row_shown(obs, _AUTHORITY),
+                                        _SWAP_TIMEOUT, safe=_safety(macro))
+                        if _row_shown(obs or {}, _AUTHORITY):
+                            purchases.append({"name": _AUTHORITY, "swapped_from": other})
+                        break
                 continue
             macro.click_ui(choice["x"], choice["y"])
             obs = _wait_for(bridge, lambda obs: not _mirror_open(obs) or _confirm_purchase(obs, choice),

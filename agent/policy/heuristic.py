@@ -13,7 +13,7 @@ from agent.env import navigation
 from agent.env.actions import AIM_RADIUS_FRACTION, AIM_SECTORS, ATTACK, CALL, CAST, DASH, IDLE, SPECIAL, SECTOR_ANGLE, aim_sector
 from agent.env.last_seen import LastSeen, SEARCH_ID, SEARCH_NAME, boss_bars
 from agent.env.camera_view import CueView, cue_in_view, EDGE_MARGIN as _VIEW_EDGE_MARGIN, on_screen as _in_view
-from agent.env.lightning import cue_box, in_box, landing_box
+from agent.env.lightning import cue_box, in_box, landing_box, picture
 from agent.env.shot_view import BOX
 from agent.macro import planner, styx as temple, walkgraph
 from agent.macro.planner import blast_shape as _blast_shape
@@ -32,9 +32,10 @@ from agent.policy import petrify_shots
 from agent.policy import snakestones
 from agent.policy import pits
 from agent.policy import styx
+from agent.policy.butterflies import Butterflies
 from agent.policy.elysium_splitter import SplitterThreat
 from agent.policy.fetch_stones import PICKUP_REACH, StoneFetch, detour_budget
-from agent.policy.pest_bombs import THROWERS, PestBombs
+from agent.policy.pest_bombs import MARKER, THROWERS, PestBombs
 from agent.policy.puddles import GasClouds, Puddles
 from agent.policy.wrath import Wrath
 from agent.policy import rail
@@ -903,6 +904,9 @@ _ALECTO_SAW_SWING = 0.5
 _ALECTO_SAW_GAIN = 0.15
 _ALECTO_SAW_TURN = 0.05  # cost of a full turn away from the previous heading
 _ALECTO_SAW_STRAY = 0.1  # cost per 100 units beyond RELEASE from her
+_ALECTO_SAW_DASH = 0.2, 0.24  # seconds a dash travels, and until saws hit him again (handoff 302)
+_ALECTO_SAW_DASH_GAIN = 0.15  # hits it must save against his own action
+_ALECTO_SAW_DASH_INTO = 1.5  # the price, in saw hits (7 HP), of landing in something drawn (4 to 13 HP)
 # Tisiphone (Harpy3). One drawn pose, Fury3BeamCharge, starts two attacks
 # (WeaponData.lua): the whip chain (HarpyWhipCombo1, 0.65 s charge, then
 # combo2 with a 0.1 s charge and the 450-radius combo3 burst) and the ring
@@ -1195,6 +1199,7 @@ _CATCHER_PAUSE = 60  # decisions that he leaves one alone after no way to it was
 # it is dead (EncounterData.lua, CancelSpawnsOnKillAll), so nothing else there
 # is worth a pursuit (handoff 255).
 _ENDLESS_SPAWNER = "FlurrySpawnerElite"
+_CATCHERS = {_CATCHER, _ENDLESS_SPAWNER}
 _ISLAND_SPAWNERS = {"LightSpawner", "FlurrySpawner"}
 # A live080 bank pose took 599 decisions to reach a swing in offline play.
 _SPAWNER_STALL_DECISIONS = 400
@@ -2836,6 +2841,7 @@ class HeuristicPolicy:
         self._styx_due = False  # the same for an attack in the Temple of Styx
         self._styx_walk = 0  # heading while Hades is unseen
         self._pools_seen: set = set()  # the ids of those he has had in the picture in this room
+        self._pools_spent: set = set()  # those of them that were used up when he last saw them
         self._pool_route = None  # to a cure pool: its id, the way there, when it was planned, the traps and puddles then
         self._pool_try = None  # its id, how much of the way was left at best and how long he has tried since
         self._pools_left = {}  # pools given up: until when
@@ -3010,6 +3016,7 @@ class HeuristicPolicy:
         self._witch_ages: dict[tuple, float] = {}
         self._witch_bolts: list[tuple[_RangedZone, float]] = []
         self._witch_flight = WitchBolts()  # outside the Furies' rooms
+        self._butterflies = Butterflies()  # of the Soul Catchers whose cast he saw
         self.witch_volley_steps = True  # handoff 145; off only for replay baselines
         # Per elite Witch: [charge start, latest release since, Witch position, aim point].
         self._witch_volleys: dict[tuple, list] = {}
@@ -3146,6 +3153,7 @@ class HeuristicPolicy:
             self._witch_ages.clear()
             self._witch_bolts.clear()
             self._witch_flight.reset()
+            self._butterflies.reset()
             self._witch_volleys.clear()
             self._lob_zones.clear()
             self._dive_charges.clear()
@@ -3175,7 +3183,7 @@ class HeuristicPolicy:
             self._styx.reset()
             self._styx_due, self._styx_walk, self._pool_route = False, 0, None
             self._pool_try, self._pools_left = None, {}
-            self._pools_seen = set()
+            self._pools_seen, self._pools_spent = set(), set()
             self._puddle_side = 0, -math.inf
             self._blades = {}
             self._spear_flies = -math.inf
@@ -4281,12 +4289,17 @@ class HeuristicPolicy:
                 dodging |= (movement, button) != meant  # no Call now
         if position is not None and self._in_styx():
             bombs = self._pest_bombs
+            # Without the bridge's picture nobody can say that a ring is gone.
+            shown = self._cue_view.box if picture(raw_obs.get("view")) else None
             bombs.observe(_room_visit(raw_obs), self._game_now,
                           lambda at: self._hero_position_at(at, position),
                           [(enemy.get("id"), unit_position(enemy), enemy.get("firedAgo"))
                            for enemy in raw_obs.get("enemies") or ()
                            if enemy.get("name") in THROWERS and unit_position(enemy) is not None
-                           and not enemy.get("lastSeen")])
+                           and not enemy.get("lastSeen")],
+                          [(unit_position(row), row["age"]) for row in raw_obs.get("groundWarnings") or ()
+                           if row.get("kind") == MARKER and unit_position(row) is not None],
+                          lambda place: in_box(shown, place))
             if not self._call_protected and bombs.live(self._game_now):
                 meant = movement, button
                 movement, button = self._out_of_marks(raw_obs, position, movement, button, bombs, 1, 2, check_walk)
@@ -7849,9 +7862,11 @@ class HeuristicPolicy:
         return (move, IDLE, aim_sector(facing)) if move else None
 
     def _note_pools(self, obs):
-        """The bridge gives every pool of the room; he knows of those he has seen."""
-        self._pools_seen |= {row.get("id") for row in obs.get("interactables") or ()
-                             if row.get("kind") == "curePool" and cue_in_view(self._cue_view.box, unit_position(row))}
+        """The bridge gives every pool of the room; he knows of those he has seen, and as they were then."""
+        for row in obs.get("interactables") or ():
+            if row.get("kind") == "curePool" and cue_in_view(self._cue_view.box, unit_position(row)):
+                self._pools_seen.add(row.get("id"))
+                (self._pools_spent.discard if row.get("ready") else self._pools_spent.add)(row.get("id"))
 
     def _pools_near(self, obs, hero, position):
         """The cure pools worth a walk now."""
@@ -7860,8 +7875,8 @@ class HeuristicPolicy:
         now = self._game_now
         near = max(_POOL_NEAR, min(_POOL_FAR, _HERO_SPEED * (self._puddles.poison_left(now) - _POOL_GAIN)))
         return [row for row in obs.get("interactables") or ()
-                if row.get("kind") == "curePool" and row.get("ready") and unit_position(row) is not None
-                and row.get("id") in self._pools_seen
+                if row.get("kind") == "curePool" and unit_position(row) is not None
+                and row.get("id") in self._pools_seen and row.get("id") not in self._pools_spent
                 and math.dist(position, unit_position(row)) <= near
                 and now >= self._pools_left.get(row.get("id"), -math.inf)]
 
@@ -9146,16 +9161,8 @@ class HeuristicPolicy:
     def _fury_room(self) -> bool:
         return (self._frame_room[0] or "").startswith("A_Boss")
 
-    def _witch_bolt_step(self, action, obs, position, targets, fuses, *, dodging=False):
-        """Another step if it meets clearly fewer bolts of elite Witches (handoff 294).
-
-        Not in the Furies' rooms, whose rules reckon with the lanes above.
-        Casts, dashes and Calls are kept. If he is `dodging` another shot, he
-        does not stop for a bolt, and his way out changes only for much."""
-        move, button, aim = action
-        bolts = self._witch_flight.flying(self._game_now) if position is not None else []
-        if not bolts or button not in (IDLE, ATTACK):
-            return action
+    def _open_ways(self, obs, position, fuses):
+        """`clear(heading, distance, dash)`: whether a way is open and leads into no other threat's lane."""
         check, view, traps = self._ranged_walk_check, self._lava_view, walkgraph.trap_zones(obs)
         excluded = self._failed_moves - self._unknown_terrain_failures
         guard = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds + COMBAT_GUARD_STEP - _RANGED_WALK_STRIDE)
@@ -9185,6 +9192,11 @@ class HeuristicPolicy:
                     and (view is None or not view.intervals(position, last))
                     and (check is None or check(choice)))
 
+        return clear
+
+    def _step_goal(self, action, obs, position, targets):
+        """(unit vector he wants to go, whether he fires the Rail)."""
+        move, button, _ = action
         place = unit_position(targets[0][3]) if targets else None
         firing = button == ATTACK and rail.held(obs.get("hero") or {})  # breaking off costs him a round, not a swing
         if move and button == IDLE:
@@ -9196,17 +9208,52 @@ class HeuristicPolicy:
             goal = (place[0] - position[0]) / gap, (place[1] - position[1]) / gap
         else:
             goal = 0.0, 0.0
+        return goal, firing
+
+    def _butterfly_step(self, action, obs, position, targets, fuses):
+        """Another step if it meets clearly fewer of a Soul Catcher's butterflies (handoff 307).
+
+        Not in place of a dodge: a butterfly costs less than most of what he dodges,
+        and where he stands still for a dodge he does so on purpose."""
+        move, button, aim = action
+        if button not in (IDLE, ATTACK) or not self._butterflies.near(position):
+            return action
+        goal, firing = self._step_goal(action, obs, position, targets)
+        ready = self._protective_dash_ready and self._previous_button != DASH
+        found = self._butterflies.step(
+            position, {choice: combat_direction(choice - 1) for choice in range(1, AIM_SECTORS + 1)},
+            move, button == ATTACK and not firing, goal, self._open_ways(obs, position, fuses),
+            self.config.dash_distance if ready else None, firing)
+        if found is None:
+            return action
+        return self._shot_step(found, aim)
+
+    def _shot_step(self, found, aim):
+        self.reflex_movement = self._ranged_walk = True
+        self._spawn_walks = None
+        self._island_repositioning = False
+        self._following_approach = self.approach_pulse = False
+        return found[0], DASH if found[1] else IDLE, aim
+
+    def _witch_bolt_step(self, action, obs, position, targets, fuses, *, dodging=False):
+        """Another step if it meets clearly fewer bolts of elite Witches (handoff 294).
+
+        Not in the Furies' rooms, whose rules reckon with the lanes above.
+        Casts, dashes and Calls are kept. If he is `dodging` another shot, he
+        does not stop for a bolt, and his way out changes only for much."""
+        move, button, aim = action
+        bolts = self._witch_flight.flying(self._game_now) if position is not None else []
+        if not bolts or button not in (IDLE, ATTACK):
+            return action
+        clear = self._open_ways(obs, position, fuses)
+        goal, firing = self._step_goal(action, obs, position, targets)
         ready = self._protective_dash_ready and self._previous_button != DASH
         found = self._witch_flight.step(
             bolts, position, {choice: combat_direction(choice - 1) for choice in range(1, AIM_SECTORS + 1)},
             move, button == ATTACK and not firing, goal, clear, self.config.dash_distance if ready else None, dodging)
         if found is None:
             return action
-        self.reflex_movement = self._ranged_walk = True
-        self._spawn_walks = None
-        self._island_repositioning = False
-        self._following_approach = self.approach_pulse = False
-        return found[0], DASH if found[1] else IDLE, aim
+        return self._shot_step(found, aim)
 
     def _ranged_threats(self, position, facing, targets):
         """Track visible poses and generic fire cues independently of movement."""
@@ -9229,7 +9276,13 @@ class HeuristicPolicy:
             age = enemy.get("firedAgo")
             if age is None:
                 age = math.inf
-            if name == "LightRangedElite":
+            if name in _CATCHERS:
+                if origin is not None and not enemy.get("lastSeen") and self._cue_view.launch_seen(origin):
+                    self._butterflies.observe(
+                        key, self._game_now, origin,
+                        math.radians(enemy["angle"]) if enemy.get("angle") is not None else _bearing(row, facing) + math.pi,
+                        age if math.isfinite(age) else None, name != _CATCHER)
+            elif name == "LightRangedElite":
                 pose = enemy.get("windup") or {}
                 charging = pose.get("name") == _ELITE_WITCH_CHARGE
                 previous_age = self._witch_ages.get(key, math.inf)
@@ -9363,6 +9416,11 @@ class HeuristicPolicy:
             if key not in witch_ages and key[0] not in self._cue_view.lost:
                 self._witch_flight.dead(key, self._game_now)
         witch_bolts = self._witch_flight.active(self._game_now)
+        catchers = {(row[3].get("id"), row[3].get("name")) for row in targets}
+        for key in self._butterflies.keys():
+            if key not in catchers and key[0] not in self._cue_view.lost:
+                self._butterflies.dead(key)
+        self._butterflies.advance(self._game_now, position)
         # A bolt is still in flight after its caster moves or dies. Keep the
         # early volley guard, then guard only the part the bolt can still reach
         # on the next few decisions. The visible release supplied its axis.
@@ -12359,7 +12417,7 @@ class HeuristicPolicy:
                         and all(zone is walk_spear or zone.clearance(position, position) >= 1 for zone in ranged))
         dodge = evade(ranged, release_dash, rage_spokes=rage_spokes, reserve_dash=reserve_dash)
         if dodge is not None:
-            dodge = self._alecto_saw_walk(dodge, obs, position, targets, fuses)
+            dodge = self._alecto_saw_walk(dodge, obs, position, targets, fuses, threats=ranged)
             return self._witch_bolt_step(dodge, obs, position, targets, fuses, dodging=True)
         if shield_spins:
             # Earlier reflexes and released attacks keep their choice. The
@@ -12436,7 +12494,7 @@ class HeuristicPolicy:
                 self._island_repositioning = False
                 self._following_approach = self.approach_pulse = self._strafed = False
                 self._strafe_side, self._strafe_steps, self._strafe_move = strafe
-                dodge = self._alecto_saw_walk(dodge, obs, position, targets, fuses)
+                dodge = self._alecto_saw_walk(dodge, obs, position, targets, fuses, threats=ranged)
                 return self._witch_bolt_step(dodge, obs, position, targets, fuses, dodging=True)
         if self._wave_lanes or self._wave_commitment is not None:
             wave_dodge = self._wave_sidestep(obs, position, preferred, drawn, fuses)
@@ -12462,10 +12520,11 @@ class HeuristicPolicy:
             defence = self._spawner_defence(obs, position, facing, targets, fuses, preferred)
             if defence is not None:
                 return defence
-        action = self._alecto_saw_walk(preferred, obs, position, targets, fuses, takeover=True)
+        action = self._alecto_saw_walk(preferred, obs, position, targets, fuses, takeover=True, threats=ranged)
         # The volley step (145) first, then the beam pass (146), which is final.
         action = self._witch_volley_step(action, obs, position, targets, fuses)
         action = self._witch_bolt_step(action, obs, position, targets, fuses)
+        action = self._butterfly_step(action, obs, position, targets, fuses)
         action = self._off_brimstone(obs, position, action, fuses)
         if action == preferred and self._stone_target is not None:
             self._stone_context = targets, fuses, shield_spins
@@ -12733,7 +12792,68 @@ class HeuristicPolicy:
         self._following_approach = self.approach_pulse = False
         return choice, IDLE, aim
 
-    def _alecto_saw_walk(self, action, obs, position, targets, fuses, *, takeover=False):
+    def _alecto_saw_dash(self, action, obs, position, origin, fuses, threats):
+        """Dash off a saw that rides along with him (handoff 302).
+
+        It flies at 400 units/s against his 540 and reaches 230 units to the
+        side, so walking ahead of it takes four or five hits. After two
+        running he dashes the way the cloud expects the fewest hits, if that
+        is clearly fewer than his own action takes. A landing in anything
+        drawn (`threats`: lightning, her lunge and bolts, Louts) has a price."""
+        saws = self._alecto_saws
+        if not (saws.alive and saws.riding(self._game_now) and self._protective_dash_ready
+                and self._previous_button != DASH):
+            return None
+        (travel, immune), dash = _ALECTO_SAW_DASH, self.config.dash_distance
+
+        def point(move, far):
+            dx, dy = combat_direction(move - 1)
+            return position[0] + dx * far, position[1] + dy * far
+
+        def reach(move, *lengths):
+            return next((far for far in lengths if self._alecto_step_clear(obs, position, move, far, fuses)), 0.0)
+
+        def price(move):
+            ends = [point(move, dash * part) for part in _LANDING_FRACTIONS]
+            if not all(self._lightning_landing_clear(end) for end, part in zip(ends, _LANDING_FRACTIONS) if part <= 1):
+                return None
+            return _ALECTO_SAW_DASH_INTO * any(zone.clearance(end, end) < 1 for zone in threats for end in ends)
+
+        prices = {move: price(move) for move in range(1, AIM_SECTORS + 1)}
+        moves = [move for move in prices if prices[move] is not None]
+        if not moves:
+            return None
+        rest = _HERO_SPEED * (_ALECTO_SAW_LOOK - travel)
+        plans = []
+        for move in moves:
+            legs = [(travel, point(move, dash))]
+            on = reach(move, dash + rest, dash + rest / 2) - dash  # he walks on as far as the floor lets him
+            if on > 0:
+                legs.append((on / _HERO_SPEED, point(move, dash + on)))
+            plans.append((legs, immune))
+        move, button, aim = action
+        walk = reach(move, _HERO_SPEED * _ALECTO_SAW_LOOK, _HERO_SPEED * _ALECTO_SAW_LOOK / 2) if move and button == IDLE else 0.0
+        own = [(walk / _HERO_SPEED, point(move, walk))] if walk else ()
+        stay, *hits = saws.landing([(own, 0.0), *plans], _ALECTO_SAW_LOOK)
+        hits = {choice: value + prices[choice] for choice, value in zip(moves, hits)
+                if stay - value - prices[choice] > _ALECTO_SAW_DASH_GAIN}
+
+        def rank(choice):
+            if choice not in hits:
+                return math.inf
+            return hits[choice] + _ALECTO_SAW_STRAY * max(0.0, math.dist(origin, point(choice, dash)) - _ALECTO_SAW_RELEASE) / 100
+
+        move = self._safe_dash(obs, position, rank)
+        if move not in hits:
+            return None
+        self.reflex_movement = True
+        self._spawn_walks = None
+        self._island_repositioning = False
+        self._following_approach = self.approach_pulse = False
+        self._combat_approach.interrupt()
+        return move, DASH, aim
+
+    def _alecto_saw_walk(self, action, obs, position, targets, fuses, *, takeover=False, threats=()):
         """Keep walking round Alecto while a thrown saw may be alive.
 
         The saw is invisible once thrown, so for _ALECTO_SAW_WINDOW after
@@ -12801,6 +12921,10 @@ class HeuristicPolicy:
 
         planted = not move and button != DASH
         swing = button in (ATTACK, SPECIAL) and distance < self.config.attack_range
+        if saws.ready and button != DASH:
+            off = self._alecto_saw_dash(action, obs, position, origin, fuses, threats)
+            if off is not None:
+                return off  # also instead of a walk out of something else's way
         # A drawn throw without a cloud keeps the orbit below, as before 154.
         if saws.ready and not saws.uncovered(self._game_now, _ALECTO_SAW_WINDOW):
             if button == DASH or not (takeover or planted or swing):

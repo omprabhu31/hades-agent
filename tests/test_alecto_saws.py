@@ -600,3 +600,212 @@ def test_a_dash_chosen_by_a_reflex_is_kept(monkeypatch):
     targets = [(400.0, 0, None, obs["enemies"][0])]
     action = 3, DASH, 0
     assert policy._alecto_saw_walk(action, obs, fight.hero, targets, [], takeover=True) == action
+
+
+def ridden(losses, hero=(4500.0, 4500.0), boss=BOSS):
+    """Well after the throw, the saw sits on him; `losses` is the HP he loses before each decision."""
+    fight = Fight(hero, facing=180.0, boss=boss)
+    fight.throw()
+    for _ in range(65):
+        fight.act()
+    actions = []
+    for lost in losses:
+        place(fight, fight.hero[0] + 60, fight.hero[1], math.pi)
+        fight.hp -= lost
+        actions.append(fight.act())
+    return fight, actions
+
+
+def test_he_dashes_off_a_saw_that_hits_twice_running():
+    _, actions = ridden([7, 0, 7])
+    assert [button == DASH for _, button, _ in actions] == [False, False, True]
+
+
+@pytest.mark.parametrize("losses", [
+    [7, 0, 0, 0, 0, 7],  # two saws, or one that came back: 0.5 s apart
+    [4, 0, 4],           # the size of a bolt or beam
+    [7, 0, 0, 0],
+])
+def test_other_losses_spend_no_dash(losses):
+    _, actions = ridden(losses)
+    assert all(button != DASH for _, button, _ in actions)
+
+
+def test_the_dash_waits_for_its_recharge():
+    fight, actions = ridden([7, 0, 7])
+    assert actions[-1][1] == DASH
+    for _ in range(3):  # 0.3 s after it, the saw still on him
+        place(fight, fight.hero[0] + 60, fight.hero[1], math.pi)
+        fight.hp -= 7
+        assert fight.act()[1] != DASH
+
+
+class Disc:
+    """A drawn danger: clearance 1 at its edge, as the policy's own zones."""
+
+    def __init__(self, x, y, radius):
+        self.at, self.radius = (x, y), radius
+
+    def clearance(self, start, end):
+        return min(math.dist(self.at, start), math.dist(self.at, end)) / self.radius
+
+
+def dashes(threats=(), hero=(4500.0, 4500.0), boss=BOSS, saw=(60.0, 0.0), heading=math.pi, action=(0, IDLE, 0)):
+    """What the saw walk makes of `action` once a saw at `saw` from him has hit twice."""
+    fight, _ = ridden([7, 0], hero, boss)
+    policy, obs = fight.policy, fight.obs()
+    place(fight, hero[0] + saw[0], hero[1] + saw[1], heading)
+    policy._alecto_saws._struck = policy._game_now - 0.2, policy._game_now
+    policy._previous_button = IDLE
+    return policy, policy._alecto_saw_walk(action, obs, hero, [(500.0, 0, None, obs["enemies"][0])], [], threats=threats)
+
+
+def landing(hero, move, far=300.0):
+    dx, dy = combat_direction(move - 1)
+    return hero[0] + dx * far, hero[1] + dy * far
+
+
+def test_the_dash_does_not_go_the_saws_way():
+    policy, (move, button, _) = dashes()
+    assert button == DASH
+    saws = policy._alecto_saws
+    chosen = saws.landing([([(0.2, landing((4500.0, 4500.0), move))], 0.24)], 0.6)[0]
+    along = saws.landing([([(0.2, (4200.0, 4500.0))], 0.24)], 0.6)[0]
+    assert chosen < along - 0.3
+
+
+def test_a_landing_in_something_drawn_has_a_price():
+    hero = 4500.0, 4500.0
+    _, (move, button, _) = dashes()
+    assert button == DASH
+    drawn = Disc(*landing(hero, move), 150.0)
+    _, (other, button, _) = dashes([drawn])
+    assert button != DASH or all(drawn.clearance(end, end) >= 1 for end in (
+        landing(hero, other, 300 * part) for part in (0.75, 1.0, 1.3)))
+
+
+def test_a_way_out_into_something_drawn_must_be_worth_it(monkeypatch):
+    drawn = [Disc(4500.0, 4500.0, 1000.0)]  # every way out ends in it
+    monkeypatch.setattr(SawCloud, "landing", lambda self, plans, look: [1.6, *[0.0] * (len(plans) - 1)])
+    assert dashes()[1][1] == DASH and dashes(drawn)[1][1] != DASH
+    monkeypatch.setattr(SawCloud, "landing", lambda self, plans, look: [1.7, *[0.0] * (len(plans) - 1)])
+    assert dashes(drawn)[1][1] == DASH
+
+
+def test_a_saw_far_away_spends_no_dash():
+    assert dashes(saw=(1500.0, 0.0), heading=0.0)[1][1] != DASH
+
+
+class Right:
+    """Everything to the right of a line is dangerous."""
+
+    def __init__(self, x):
+        self.x = x
+
+    def clearance(self, start, end):
+        return 0.0 if end[0] > self.x else 2.0
+
+
+def test_no_dash_into_a_wall():
+    # Only the way left is free of what is drawn; beside the left wall he does not take it.
+    _, (move, button, _) = dashes([Right(4350.0)])
+    assert button == DASH and combat_direction(move - 1)[0] < -0.4
+    _, (move, button, _) = dashes([Right(3470.0)], hero=(3620.0, 4500.0), boss=(4100.0, 4500.0))
+    assert button != DASH or combat_direction(move - 1)[0] > -0.4
+
+
+def test_one_loss_counts_once_while_time_stands_still(arena):
+    cloud, _ = launched(arena)
+    obs = {"hero": {"x": 4300.0, "y": 4500.0, "hp": 200, "maxHp": 200}}
+    start = cloud._seen + 0.1
+    for at, hp in ((start, 200), (start + 0.1, 193), (start + 0.1, 193), (start + 0.1, 193)):
+        obs["hero"]["hp"] = hp
+        cloud.observe(cloud._visit, at, obs, None, arena, True, cloud._mirror, True)
+    assert not cloud.riding(start + 0.1)
+    obs["hero"]["hp"] = 186
+    cloud.observe(cloud._visit, start + 0.3, obs, None, arena, True, cloud._mirror, True)
+    assert cloud.riding(start + 0.3)
+    obs["hud"] = False  # the bar is gone: he cannot tell any more
+    cloud.observe(cloud._visit, start + 0.35, obs, None, arena, True, cloud._mirror, True)
+    assert not cloud.riding(start + 0.35)
+
+
+def test_a_new_visit_forgets_the_hits():
+    cloud = SawCloud()
+    cloud._struck = 1.0, 1.2
+    assert cloud.riding(1.25) and not cloud.riding(1.5)
+    cloud.reset()
+    assert not cloud.riding(1.25)
+
+
+def test_he_dashes_also_instead_of_a_walk_out_of_something_else(monkeypatch):
+    fight, _ = ridden([7, 0])
+    policy, obs = fight.policy, fight.obs()
+    policy._alecto_saws._struck = policy._game_now - 0.2, policy._game_now
+    targets = [(500.0, 0, None, obs["enemies"][0])]
+    assert policy._alecto_saw_walk((7, IDLE, 0), obs, fight.hero, targets, [])[1] == DASH
+    # The hold in her rage keeps priority.
+    policy._alecto_rage_until = policy._game_now + 1
+    assert policy._alecto_saw_walk((7, IDLE, 0), obs, fight.hero, targets, []) == (7, IDLE, 0)
+
+
+@pytest.mark.parametrize("circle", [(4500.0, 4500.0), (4800.0, 4650.0)])
+def test_the_dash_is_told_what_is_drawn(monkeypatch, circle):
+    # A circle on him makes the reflex walk, one beside him leaves the choice to the combat chooser.
+    told = []
+    monkeypatch.setattr(HeuristicPolicy, "_alecto_saw_dash", lambda self, *args: told.append(args[-1]))
+    fight, _ = ridden([0])
+    told.clear()
+    obs = fight.obs()
+    obs["groundWarnings"] = [{"kind": "HarpyLightningAlecto", "x": circle[0], "y": circle[1], "age": 0.1}]
+    fight.policy.act(obs)
+    assert told and all(any(zone.clearance(circle, circle) < 1 for zone in threats) for threats in told)
+
+
+@pytest.mark.parametrize("part", [0.75, 1.0, 1.3])
+def test_every_landing_counts(monkeypatch, part):
+    monkeypatch.setattr(SawCloud, "landing", lambda self, plans, look: [1.6, *[0.0] * (len(plans) - 1)])
+    hero = 4500.0, 4500.0
+
+    class Spot:
+        def clearance(self, start, end):
+            return 0.0 if abs(math.dist(hero, end) - 300 * part) < 5 else 2.0
+
+    assert dashes([Spot()])[1][1] != DASH
+
+
+def test_no_landing_where_an_unseen_circle_could_strike(monkeypatch):
+    monkeypatch.setattr(HeuristicPolicy, "_lightning_landing_clear",
+                        lambda self, end: abs(math.dist((4500.0, 4500.0), end) - 300) > 5)
+    assert dashes()[1][1] != DASH
+
+
+def test_both_walks_are_scored_as_far_as_the_floor_goes(monkeypatch):
+    scored = []
+    landing_of = SawCloud.landing
+    monkeypatch.setattr(SawCloud, "landing", lambda self, plans, look: scored.append(plans) or landing_of(self, plans, look))
+    left = next(move for move in range(1, 9) if combat_direction(move - 1)[0] < -0.99)
+    hero = 3960.0, 4500.0  # the wall's edge is 460 units to the left
+    dashes(hero=hero, boss=(4300.0, 4500.0), action=(left, IDLE, 0))
+    (own, _), *plans = scored[-1]
+    assert own and own[-1][1][0] < hero[0] - 100 and own[-1][1][0] > 3500
+    assert all(3500 < x < 6500 and 3500 < y < 5500 for legs, _ in plans for _, (x, y) in legs)
+    assert {immune for _, immune in plans} == {0.24}
+    dashes(hero=hero, boss=(4300.0, 4500.0), action=(left, ATTACK, 0))
+    assert not scored[-1][0][0]  # a swing keeps him where he is
+
+
+def test_a_second_reading_of_a_moment_is_no_second_hit(arena):
+    cloud, _ = launched(arena)
+    at = cloud._seen + 0.1
+    for hp in (193, 186, 179):
+        cloud.observe(cloud._visit, at, {"hero": {"x": 4300.0, "y": 4500.0, "hp": hp, "maxHp": 200}}, None, arena, True,
+                      cloud._mirror, True)
+    assert not cloud.riding(at)
+
+
+def test_losing_the_saws_forgets_the_hits(arena):
+    cloud, _ = launched(arena)
+    cloud._struck = 1.0, 1.2
+    cloud._lose()
+    assert not cloud.riding(1.25)

@@ -4,26 +4,38 @@ import math
 import pytest
 
 from agent.env.actions import ATTACK, DASH, IDLE
+from agent.env.lightning import visible_lightning
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
-from agent.policy.pest_bombs import AIMED, HALF_X, HALF_Y, PestBombs, flight
+from agent.policy.pest_bombs import AIMED, BARREL, HALF_X, HALF_Y, LATEST, SOONEST, PestBombs, flight
 
 VISIT = ("D_Nowhere", 46)
 
 
-def thrown(ago=0.1, distance=625.0, **kwargs):
+def still(at):
+    return 0.0, 0.0
+
+
+def everywhere(place):
+    return True
+
+
+def thrown(ago=0.1, distance=625.0):
+    """A bomb thrown from the right at 0.9 s, seen at 1.0; it comes down at (-55, 0)."""
     bombs = PestBombs()
-    bombs.observe(VISIT, 1.0, lambda at: (0.0, 0.0), [(5, (distance, 0.0), ago)], **kwargs)
+    bombs.observe(VISIT, 1.0, still, [(5, (distance, 0.0), ago)], (), everywhere)
     return bombs
 
 
-def test_it_comes_down_where_he_stood():
+def test_it_comes_down_the_barrel_beyond_where_he_stood():
     bombs = thrown()
     lands = -0.1 + flight(625)  # 1.4 s from now
-    assert bombs.strikes(1.0, lambda at: (0.0, 0.0), lands + 0.01) == 1
-    assert bombs.strikes(1.0, lambda at: (0.0, 0.0), lands - 0.01) == 0
-    assert bombs.strikes(1.0, lambda at: (HALF_X + 1, 0.0), 2) == bombs.strikes(1.0, lambda at: (0.0, HALF_Y + 1), 2) == 0
-    assert bombs.strikes(1.0, lambda at: (0.0, 0.0), 2, (lands - 0.1, lands + 0.1)) == 0
+    assert bombs.strikes(1.0, still, lands + 0.01) == 1
+    assert bombs.strikes(1.0, still, lands - 0.01) == 0
+    for x, y, hit in ((-BARREL - HALF_X + 1, 0, 1), (-BARREL - HALF_X - 1, 0, 0), (-BARREL + HALF_X - 1, 0, 1),
+                      (-BARREL + HALF_X + 1, 0, 0), (-BARREL, HALF_Y - 1, 1), (-BARREL, HALF_Y + 1, 0)):
+        assert bombs.strikes(1.0, lambda at: (x, y), 2) == hit
+    assert bombs.strikes(1.0, still, 2, (lands - 0.1, lands + 0.1)) == 0
     assert bombs.live(1.0 + lands - 0.01) and not bombs.live(1.0 + lands + 0.01)
 
 
@@ -34,27 +46,294 @@ def test_the_flight_of_the_recorded_hits():
         assert flight(distance) == pytest.approx(seconds, abs=0.031)
 
 
+def test_the_places_where_recorded_bombs_came_down():
+    """Live123: the Pest, the hero at the throw and 0.2 s before, and the end of the bomb, seen from the hero."""
+    for origin, before, end in (((456.0, -724.0), (0.0, 0.0), (-30.0, 48.5)), ((-1126.0, 377.0), (-65.0, -20.0), (55.0, -18.0))):
+        bombs = PestBombs()
+        bombs.observe(VISIT, 1.0, lambda at: before if at < 0.8 else (0.0, 0.0), [(5, origin, 0.1)])
+        if before == (0.0, 0.0):
+            assert math.dist(bombs._bombs[0].place, end) < 5
+        # Aimed at where he was, as far as he is.
+        away = math.dist(origin, bombs._bombs[0].place)
+        assert away == pytest.approx(math.dist(origin, (0.0, 0.0)) + BARREL)
+
+
 def test_it_is_aimed_at_where_he_was_a_little_before_the_throw():
     bombs = PestBombs()
-    bombs.observe(VISIT, 1.0, lambda at: (540.0 * at, 0.0), [(5, (900.0, 600.0), 0.1)])
-    there = 540.0 * (0.9 - AIMED)
-    assert bombs.strikes(1.0, lambda at: (there + HALF_X - 1, 0.0), 2) == 1
-    assert bombs.strikes(1.0, lambda at: (there + HALF_X + 1, 0.0), 2) == 0
+    bombs.observe(VISIT, 1.0, lambda at: (540.0 * at, 0.0), [(5, (0.0, 9000.0), 0.1)])
+    there = 540.0 * (0.9 - AIMED)  # from so far away the line of the throw is nearly upright
+    x, y = bombs._bombs[0].place
+    assert x == pytest.approx(there, abs=5) and y == pytest.approx(-BARREL, abs=25)
 
 
 def test_one_throw_is_one_bomb_and_a_pair_is_two():
     bombs = thrown()
-    bombs.observe(VISIT, 1.1, lambda at: (0.0, 0.0), [(5, (600.0, 0.0), 0.2)])
-    assert bombs.strikes(1.1, lambda at: (0.0, 0.0), 2) == 1
-    bombs.observe(VISIT, 1.2, lambda at: (0.0, 0.0), [(5, (600.0, 0.0), 0.05)])
-    assert bombs.strikes(1.2, lambda at: (0.0, 0.0), 2) == 2
+    bombs.observe(VISIT, 1.1, still, [(5, (600.0, 0.0), 0.2)])
+    assert bombs.strikes(1.1, still, 2) == 1
+    bombs.observe(VISIT, 1.2, still, [(5, (600.0, 0.0), 0.05)])
+    assert bombs.strikes(1.2, still, 2) == 2
 
 
 def test_an_old_shot_a_missing_one_and_another_room_give_none():
     assert not thrown(ago=0.6).live(1.0) and not thrown(ago=None).live(1.0)
     bombs = thrown()
-    bombs.observe(("D_Elsewhere", 47), 1.1, lambda at: (0.0, 0.0), [])
+    bombs.observe(("D_Elsewhere", 47), 1.1, still, [])
     assert not bombs.live(1.1)
+
+
+def ring(place, thrown_at, now):
+    return place, round(now - thrown_at, 2)
+
+
+def seen(bombs, now, *rings, shows=everywhere, throwers=()):
+    """A look at `now` at rings (place, when thrown)."""
+    bombs.observe(VISIT, now, still, throwers, [ring(place, at, now) for place, at in rings if round(now - at, 2) >= 0.2], shows)
+
+
+def test_a_ring_without_a_throw_may_come_down_at_any_time_of_the_window():
+    bombs = PestBombs()
+    seen(bombs, 0.9)
+    seen(bombs, 1.0, ((50.0, 0.0), 0.8))
+    assert bombs.strikes(1.0, still, SOONEST - 0.21) == 0 and bombs.strikes(1.0, still, SOONEST - 0.19) == 1
+
+    def leaves(when):
+        return lambda at: (0.0, 0.0) if at < when else (0.0, HALF_Y + 1)
+
+    assert bombs.strikes(1.0, leaves(SOONEST - 0.21), 3) == 0 and bombs.strikes(1.0, leaves(SOONEST - 0.19), 3) == 1
+    assert bombs.strikes(1.0, lambda at: (0.0, HALF_Y + 1) if at < LATEST - 0.21 else (0.0, 0.0), 3) == 1
+    # A dash's immunity covers a part of the window only.
+    assert bombs.strikes(1.0, still, 3, (SOONEST - 0.2, SOONEST + 0.04)) == 1
+    assert bombs.strikes(1.0, still, 3, (0.0, 3.0)) == 0
+    assert bombs.live(1.0 + LATEST - 0.21) and not bombs.live(1.0 + LATEST - 0.19)
+
+
+def test_the_window_holds_every_recorded_bomb_of_a_throw_he_did_not_see():
+    """26 recorded ones came down 1.52 to 2.08 s after the throw; the nearest edge of the picture gives 1.2."""
+    assert (SOONEST, LATEST) == (1.2, 2.1)
+
+
+def test_a_bomb_whose_ring_he_can_no_longer_see_stays_until_its_latest_time():
+    bombs = PestBombs()
+    seen(bombs, 0.9)
+    seen(bombs, 1.0, ((0.0, 0.0), 0.8))
+    for k in range(1, 19):
+        seen(bombs, 1.0 + 0.1 * k, shows=lambda place: False)
+        assert bombs.live(1.0 + 0.1 * k)
+    assert bombs.strikes(2.8, still, 1) == 1 and not bombs.live(2.91)
+
+
+def test_a_ring_of_another_throw_is_another_bomb():
+    """The ring came 0.15 s before that of the throw he saw could: another Pest's, near the same place."""
+    bombs = PestBombs()
+    seen(bombs, 0.9)
+    seen(bombs, 1.0, ((-55.0, 0.0), 0.75), throwers=[(5, (625.0, 0.0), 0.1)])
+    assert bombs.strikes(1.0, still, 3) == 2
+
+
+def test_a_ring_that_came_into_view_before_its_thrower_is_one_bomb():
+    bombs, there = PestBombs(), ((-55.0, 0.0), 0.7)
+    seen(bombs, 0.9)
+    seen(bombs, 1.0)
+    seen(bombs, 1.05, there)
+    seen(bombs, 1.1, there, throwers=[(5, (625.0, 0.0), 0.4)])
+    bomb, = bombs._bombs
+    assert bomb.thrown is None and bomb.latest > 0.7 + flight(625)  # its time stays open
+    # A throw after that ring was drawn is another bomb, and so is one at another place.
+    for place, ago in (((625.0, 0.0), 0.1), ((625.0, 900.0), 0.4)):
+        bombs = PestBombs()
+        seen(bombs, 1.0)
+        seen(bombs, 1.05, there if ago == 0.1 else ((400.0, 0.0), 0.7))
+        seen(bombs, 1.1, there if ago == 0.1 else ((400.0, 0.0), 0.7), throwers=[(5, place, ago)])
+        assert len(bombs._bombs) == 2
+
+
+def test_a_ring_at_a_place_he_could_not_see_before_has_no_known_time():
+    """At the same two looks its age, 0.2 or 0.31 s, makes no difference."""
+    def after(age, shows):
+        bombs = PestBombs()
+        seen(bombs, 0.6, shows=shows)
+        seen(bombs, 1.0, ((0.0, 0.0), 1.0 - age))
+        return [(bomb.soonest, bomb.latest, bomb.thrown) for bomb in bombs._bombs]
+
+    hidden = after(0.2, lambda place: False)
+    assert hidden == after(0.31, lambda place: False) and hidden[0][2] is None
+    assert after(0.2, everywhere) != after(0.31, everywhere)
+
+
+def test_an_older_ring_is_not_taken_for_a_throw_whose_own_is_not_drawn_yet():
+    bombs, there = PestBombs(), ((-55.0, 0.0), 0.3)
+    seen(bombs, 0.9, shows=lambda place: False)
+    seen(bombs, 1.0, there, throwers=[(5, (625.0, 0.0), 0.05)])
+    seen(bombs, 1.2, there, ((-50.0, 0.0), 0.95), throwers=[(5, (625.0, 0.0), 0.25)])
+    old, new = sorted(bombs._bombs, key=lambda bomb: bomb.place)
+    assert old.origin is None and old.soonest == 1.0
+    assert new.origin is not None and new.latest == pytest.approx(0.95 + flight(620))
+
+
+@pytest.mark.parametrize("rings", [1, 2])
+def test_older_rings_near_a_throw_he_saw_keep_an_open_time(rings):
+    """He cannot say whether one of them is that throw's, and it may come down at once."""
+    bombs = thrown(ago=0.3)  # at 0.7 s, its ring not in the picture
+    seen(bombs, 1.05, shows=lambda place: False)
+    seen(bombs, 1.1, *[((-55.0, 0.0), 0.5), ((-20.0, 0.0), 0.7)][:rings])
+    assert len(bombs._bombs) == rings and all(bomb.soonest == 1.1 for bomb in bombs._bombs)
+    seen(bombs, 1.14, *[((-55.0, 0.0), 0.5), ((-20.0, 0.0), 0.7)][:rings], throwers=[(5, (625.0, 0.0), 0.44)])
+    assert len(bombs._bombs) == rings and bombs.strikes(1.14, still, 0.1) == rings
+
+
+def test_an_older_ring_that_stands_for_a_throw_does_not_hide_the_next_one():
+    bombs, there = thrown(ago=0.3), ((-55.0, 0.0), 0.5)
+    seen(bombs, 1.05, shows=lambda place: False)
+    seen(bombs, 1.1, there)
+    seen(bombs, 1.12, there, throwers=[(6, (640.0, 0.0), 0.42)])
+    assert len(bombs._bombs) == 2
+
+
+def test_an_older_ring_does_not_take_the_place_of_one_whose_time_fits():
+    bombs = PestBombs()
+    seen(bombs, 1.0, shows=lambda place: place[0] < 0)  # the floor at the right is not in the picture yet
+    throw = [(5, (625.0, 0.0), 0.25)]  # should come down at (-55, 0)
+    seen(bombs, 1.1, ((-80.0, 0.0), 0.85), ((-55.0 + 60.0, 0.0), -0.4), throwers=throw)
+    own, = [bomb for bomb in bombs._bombs if bomb.origin is not None]
+    assert own.place == (-80.0, 0.0) and len(bombs._bombs) == 2
+    # Nearer to the expected place than its own ring, and about to land.
+    bombs = PestBombs()
+    seen(bombs, 1.0, shows=lambda place: place[0] < -60)
+    seen(bombs, 1.1, ((-80.0, 0.0), 0.85), ((-50.0, 0.0), -0.4), throwers=throw)
+    assert len(bombs._bombs) == 2 and bombs.strikes(1.1, still, 0.2) == 1
+    # One of another time drawn just now is another bomb.
+    bombs = PestBombs()
+    seen(bombs, 0.9)
+    seen(bombs, 1.1, ((-55.0, 0.0), 0.8), throwers=[(5, (625.0, 0.0), 0.4)])
+    assert len(bombs._bombs) == 2
+
+
+def test_an_older_ring_stands_for_one_throw_only():
+    bombs, there = PestBombs(), ((-55.0, 0.0), 0.7)
+    seen(bombs, 1.0)
+    seen(bombs, 1.05, there)
+    throwers = [(5, (625.0, 0.0), 0.4), (6, (640.0, 0.0), 0.38)]
+    seen(bombs, 1.1, there, throwers=throwers)
+    assert len(bombs._bombs) == 2
+    seen(bombs, 1.14, there, throwers=[(ident, at, ago + 0.04) for ident, at, ago in throwers])
+    assert len(bombs._bombs) == 2
+
+
+def test_one_ring_belongs_to_one_throw():
+    bombs = PestBombs()
+    seen(bombs, 0.85)
+    seen(bombs, 1.0, ((-55.0, 0.0), 0.7), throwers=[(5, (600.0, 0.0), 0.3), (6, (610.0, 0.0), 0.29)])
+    assert len(bombs._bombs) == 2 and sum(bomb.ring is not None for bomb in bombs._bombs) == 1
+
+
+def test_a_bomb_whose_ring_is_still_drawn_has_not_come_down():
+    lands = 0.9 + flight(625)
+    bombs = thrown()
+    for now in (1.1, lands - 0.05, lands + 0.02):
+        seen(bombs, now, ((-55.0, 0.0), 0.9))
+    assert bombs.live(lands + 0.02) and bombs.strikes(lands + 0.02, still, 1) == 1
+    seen(bombs, lands + 0.1)
+    assert not bombs._bombs
+    bombs = PestBombs()  # first seen after the longest time expected, at a slow look
+    seen(bombs, 0.0)
+    seen(bombs, 2.13, ((0.0, 0.0), 0.0))
+    assert bombs.live(2.13) and bombs.strikes(2.13, still, 1) == 1
+
+
+def test_at_its_last_moment_it_is_over_for_both_questions():
+    bombs = thrown()
+    at = bombs._bombs[0].latest
+    assert not bombs.live(at) and bombs.strikes(at, still, 1) == 0
+
+
+def test_a_ring_at_the_first_look_has_no_known_time():
+    bombs = PestBombs()
+    seen(bombs, 1.0, ((0.0, 0.0), -0.5))
+    bomb, = bombs._bombs
+    assert bomb.thrown is None and (bomb.soonest, bomb.latest) == (1.0, pytest.approx(1.0 - 0.2 + LATEST))
+
+
+def test_the_bomb_has_come_down_when_its_ring_is_gone_and_not_before():
+    there = (0.0, 0.0), 0.8
+    for shows, over in ((everywhere, True), (lambda place: False, False)):
+        bombs = PestBombs()
+        seen(bombs, 0.9)
+        for k in range(24):
+            seen(bombs, 1.0 + 0.1 * k, there)
+            assert bombs.live(1.0 + 0.1 * k)  # also after the longest time expected
+        bombs = PestBombs()
+        seen(bombs, 0.9)
+        seen(bombs, 1.0, there)
+        seen(bombs, 1.1, shows=shows)
+        assert bombs.live(1.1) is not over
+
+
+def test_a_ring_that_was_there_before_it_came_into_view_has_no_known_time():
+    """Its age is no use to him: at the same looks a younger and an older one are the same."""
+    def after(at):
+        bombs = PestBombs()
+        for now in (1.0, 1.1, 1.2):
+            seen(bombs, now)
+        seen(bombs, 1.3, ((0.0, 0.0), at))
+        return [(bomb.place, bomb.soonest, bomb.latest, bomb.thrown) for bomb in bombs._bombs]
+
+    assert after(0.2) == after(0.8) == [((0.0, 0.0), 1.3, pytest.approx(1.3 - 0.2 + LATEST), None)]
+    assert after(1.09) == [((0.0, 0.0), pytest.approx(1.09 + SOONEST), pytest.approx(1.09 + LATEST), pytest.approx(1.09))]
+
+
+def test_a_ring_puts_the_throw_he_saw_in_its_place_and_time():
+    bombs = thrown()
+    for now in (1.1, 1.2):
+        seen(bombs, now, ((-155.0, 20.0), 0.9), throwers=[(5, (625.0, 0.0), now - 0.9)])
+    lands = 0.9 + flight(math.dist((625.0, 0.0), (-155.0, 20.0)) - BARREL)
+    assert len(bombs._bombs) == 1
+    assert bombs.strikes(1.2, still, lands - 1.2 - 0.01) == 0 and bombs.strikes(1.2, still, lands - 1.2 + 0.01) == 1
+    assert bombs.strikes(1.2, lambda at: (-155.0 + HALF_X - 1, 20.0), 2) == 1
+    assert bombs.strikes(1.2, lambda at: (-155.0 + HALF_X + 1, 20.0), 2) == 0
+
+
+def test_a_ring_seen_before_its_throw_is_one_bomb():
+    bombs = PestBombs()
+    seen(bombs, 0.95)
+    seen(bombs, 1.1, ((-55.0, 0.0), 0.9))
+    seen(bombs, 1.2, ((-55.0, 0.0), 0.9), throwers=[(5, (625.0, 0.0), 0.3)])
+    bomb, = bombs._bombs
+    assert bomb.soonest == bomb.latest == pytest.approx(0.9 + flight(625))
+
+
+@pytest.mark.parametrize("every", [0.05, 0.1, 0.2, 0.3])
+def test_every_ring_is_one_bomb_at_any_pace(every):
+    """Live123 at 3737 s: two Pests out of sight throw a pair each, two of the four 0.04 s apart."""
+    rings = [((20.0, 50.0), 0.61), ((-10.0, 55.0), 0.77), ((20.0, 50.0), 0.81), ((-10.0, 55.0), 0.97)]
+    bombs, now = PestBombs(), 0.6
+    while now < 1.8:
+        seen(bombs, now, *rings)
+        assert len(bombs._bombs) == sum(round(now - at, 2) >= 0.2 for _, at in rings)
+        now += every
+    assert bombs.strikes(now, still, 3) == 4
+
+
+def test_two_throws_at_once_and_their_rings_stay_two_bombs():
+    bombs, throws = PestBombs(), [(5, (600.0, 0.0), 0.3), (6, (-900.0, 0.0), 0.27)]
+    seen(bombs, 0.85)
+    rings = [((-55.0, 0.0), 0.7), ((55.0, 0.0), 0.73)]
+    seen(bombs, 1.0, *rings, throwers=throws)
+    assert sorted((bomb.thrower, bomb.place) for bomb in bombs._bombs) == [(5, (-55.0, 0.0)), (6, (55.0, 0.0))]
+    seen(bombs, 1.1, *rings, ((9.0, 0.0), 0.9))
+    assert bombs.strikes(1.1, still, 3) == 3
+
+
+def test_the_marker_reaches_the_policy_once_drawn_and_on_the_screen():
+    hero, view = {"x": 0.0, "y": 0.0}, {"x": 0.0, "y": 0.0, "halfWidth": 1129.0, "halfHeight": 635.0}
+
+    def passed(age, x=0.0):
+        rows = [{"kind": "GrenadierWeapon", "x": x, "y": 0.0, "age": age, "thrower": 5}]
+        return visible_lightning(rows, hero, view)
+
+    assert passed(0.21) == [{"kind": "GrenadierWeapon", "x": 0.0, "y": 0.0, "age": 0.21}]
+    assert passed(2.45) and not passed(0.19) and not passed(2.6)
+    assert passed(0.5, 1020.0) and not passed(0.5, 1040.0)
+    assert not visible_lightning([{"kind": "HarpyLightning", "x": 0.0, "y": 0.0, "age": 0.8}], hero, view)
 
 
 def frame(t, x, y, name, **pest):
@@ -66,17 +345,20 @@ def frame(t, x, y, name, **pest):
             "view": {"x": x, "y": y, "halfWidth": 1066, "halfHeight": 600}, "camera": {"time": t}}
 
 
-def fight(name):
+def fight(name, marker=False):
     """Whether the bomb thrown at 0.2 s finds him, and what he did."""
     policy, x, y, buttons, place = HeuristicPolicy(), 0.0, 0.0, [], None
     for k in range(18):
         t = 0.1 * k
         if k == 0:
-            place = x, y
+            place = x - BARREL, y  # thrown from the right
         shot = {"firedAgo": round(t - 0.2, 2)} if k >= 2 else {}
         if t >= 0.2 + flight(500):
             break
-        move, button, _ = map(int, policy.act(frame(t, x, y, name, **shot)))
+        obs = frame(t, x, y, name, **shot)
+        if marker and k >= 4:
+            obs["groundWarnings"] = [{"kind": "GrenadierWeapon", "x": place[0], "y": place[1], "age": round(t - 0.2, 2)}]
+        move, button, _ = map(int, policy.act(obs))
         policy.note_applied_movement(move)
         policy.note_applied_button(button)
         buttons.append(button)
@@ -91,3 +373,21 @@ def test_he_is_gone_when_it_comes_down_and_swings_until_then():
     hit, buttons = fight("ThiefImpulseMineLayer")
     assert not hit and ATTACK in buttons
     assert fight("SomeoneElse")[0]
+
+
+def test_the_marker_alone_moves_him_out():
+    hit, buttons = fight("SomeoneElse", marker=True)
+    assert not hit and ATTACK in buttons
+
+
+def test_without_the_picture_a_ring_that_is_not_sent_is_not_gone():
+    for pictured in (True, False):
+        policy, ring = HeuristicPolicy(), {"kind": "GrenadierWeapon", "x": 0.0, "y": 0.0}
+        for k in range(1, 5):
+            obs = frame(0.1 * k, 0.0, 0.0, "SomeoneElse")
+            if k == 3:
+                obs["groundWarnings"] = [{**ring, "age": 0.21}]
+            if k == 4 and not pictured:
+                del obs["view"]
+            policy.act(obs)
+        assert policy._pest_bombs.live(0.4) is not pictured

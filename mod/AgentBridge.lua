@@ -295,9 +295,12 @@ local GroundWarningWeapons = {
 -- The three lightning types and the Hydra's rocks have a visible floor graphic
 -- from spawn, stationary and with the same fuse (EnemyProjectiles.sjson:6983-7093, 1469).
 local GroundWarningFuse = 0.75
--- Bound a missing death event for the Bother's moving projectile. This is
--- a logging timeout, not the fuse or a measured reticle lifetime.
-local BotherWarningTimeout = 2.0
+-- The Bother's bomb (handoff 306). Its marker lies where the lob comes down: on
+-- the line of the launch, the barrel's length beyond the distance to the target
+-- (EnemyWeapons.sjson, GrenadierWeapon). All 69 recorded bombs ended within 14
+-- units of that. The row goes with the bomb's end; should that event be missed,
+-- the time of the lob ends it (60 degrees from 101 up, gravity 1000).
+local BotherBarrel, BotherEndSlack, BotherTimeSlack, BotherNotice = 55, 40, 0.04, 0.06
 local GroundWarningQueueLimit = 8
 -- Kept on AB so handlers always use the current room's queues.
 local function resetGroundWarnings(room)
@@ -333,13 +336,13 @@ local function groundWarnings()
   local rows, keep = {}, {}
   for _, warning in ipairs(state.drawn) do
     local age = time - warning.drawn
-    local timeout = warning.kind == "GrenadierWeapon" and BotherWarningTimeout or GroundWarningFuse
+    local timeout = warning.lasts or GroundWarningFuse
     if age >= 0 and age < timeout then
       keep[#keep + 1] = warning
       -- No radii: the drawn decal's on-screen size is not yet mapped to the
       -- damage footprint, so it counts as hidden until the live check (rule 5).
       if warning.published then
-        rows[#rows + 1] = { kind = warning.kind, x = round1(warning.x), y = round1(warning.y),
+        rows[#rows + 1] = { kind = warning.kind, x = round1(warning.ringX or warning.x), y = round1(warning.ringY or warning.y),
                             age = math.floor(age * 100 + 0.5) / 100 }
       end
     end
@@ -389,17 +392,31 @@ end
 -- near the hero and inside the last picture known in this room.
 -- agent/macro/styx.py has the same two numbers (PICTURE_HALF).
 local PictureHalfWidth, PictureHalfHeight = 800, 400
+-- Launches checked against recorded footage (handoff 304). Other cues,
+-- including the Splitters' pops, use the original inset.
+local WideLaunchUnits = { SplitShotUnit = true, SplitShotUnitElite = true }
 local function inPicture(x, y, view)
   return math.abs(x - view.x) <= math.min(PictureHalfWidth, view.halfWidth - 100)
     and math.abs(y - view.y) <= math.min(PictureHalfHeight, view.halfHeight - 115)
 end
 
-local function cueOnScreen(x, y)
+local function inLaunchPicture(x, y, view)
+  -- Same HUD insets and upper limit as the Splitters' wind-up in Python.
+  local wide, high = view.halfWidth, view.halfHeight
+  local dx, dy = x - view.x, y - view.y
+  return dx >= -wide + math.max(100, 2 * wide * (160 / 1920)) and dx <= wide - 100
+    and dy >= -math.min(450, high - 115) and dy <= high - math.max(115, 2 * high * (110 / 1080))
+end
+
+local function cueOnScreen(x, y, launchUnit)
   local run = CurrentRun
   local hero = run and run.Hero
   if hero == nil or type(x) ~= "number" or type(y) ~= "number" then return false end
   local known, view = pcall(cameraView, run)
-  if known and view then return inPicture(x, y, view) end
+  if known and view then
+    if WideLaunchUnits[launchUnit] then return inLaunchPicture(x, y, view) end
+    return inPicture(x, y, view)
+  end
   local hx, hy = loc(hero.ObjectId)
   if hx == nil or hy == nil or math.abs(x - hx) > PictureHalfWidth or math.abs(y - hy) > PictureHalfHeight then return false end
   local trace = AB.CameraTrace
@@ -1031,7 +1048,10 @@ function Sections.screens(obs, info, run)
     obs.boonMenu = { subject = screen.SubjectName, options = options }
     local reroll = comps.RerollPanel
     local label = reroll and liveId(reroll.Id) and AB.RerollLabels[reroll.Id]
-    if label then obs.boonMenu.reroll = { cost = label.amount, usable = label.affordable } end
+    if label then
+      local x, y = loc(reroll.Id)
+      obs.boonMenu.reroll = { cost = label.amount, usable = label.affordable, x = round1(x), y = round1(y) }
+    end
   end
 end
 
@@ -1581,7 +1601,7 @@ AB.SplitShotEvents = {}
 local function noteSplitShot(row)
   local room = CurrentRun and CurrentRun.CurrentRoom
   if not (room and room.Encounter and room.Encounter.InProgress
-      and GetTopScreenName({}) == "InGameUI" and cueOnScreen(row.x, row.y)) then return end
+      and GetTopScreenName({}) == "InGameUI" and cueOnScreen(row.x, row.y, row.launchUnit)) then return end
   row.time, row.room = now(), room
   local events = AB.SplitShotEvents
   events[#events + 1] = row
@@ -1643,7 +1663,8 @@ function AB.Snapshot()
   for _, cue in ipairs(AB.SplitShotEvents) do
     if cue.room == run.CurrentRoom and now() - cue.time <= 0.30 then
       recent[#recent + 1] = cue
-      if obs.screen == "InGameUI" and (obs.room or {}).combat and cueOnScreen(cue.x, cue.y) then
+      if obs.screen == "InGameUI" and (obs.room or {}).combat
+          and cueOnScreen(cue.x, cue.y, cue.launchUnit) then
         obs.splitShotEvents = obs.splitShotEvents or {}
         local rows = obs.splitShotEvents
         rows[#rows + 1] = { kind = cue.kind, x = cue.x, y = cue.y,
@@ -2523,6 +2544,12 @@ local function warningSource(owner, weapon)
   return owner .. ":" .. weapon
 end
 
+local function throwerPose(id)
+  local x, y = loc(id)
+  local ok, degrees = pcall(GetAngle, { Id = id })
+  if type(x) == "number" and type(y) == "number" and ok and type(degrees) == "number" then return x, y, degrees end
+end
+
 local function stageGroundWarning(args, kind)
   if not args.Id then return end
   local state = groundWarningState()
@@ -2554,10 +2581,30 @@ local function stageGroundWarning(args, kind)
   local request = { state = state, source = source, kind = kind, owner = args.Id,
                     weapon = args.Weapon, before = before, expected = expected, x = x, y = y,
                     firstEquip = firstEquip,
-                    readable = before ~= nil or args.AutoEquip == true }
+                    readable = before ~= nil or args.AutoEquip == true, staged = now() }
+  if kind == "GrenadierWeapon" then
+    local fromX, fromY, degrees = throwerPose(args.Id)
+    request.pose = degrees and { x = fromX, y = fromY, degrees = degrees }
+  end
   queue[#queue + 1] = request
   countGroundWarning(state, source, "queued")
   return request
+end
+
+local function placeBotherRing(request)
+  -- Where the Bother's marker is drawn and until when. The thrower stands still
+  -- and does not turn from 0.05 s before a launch to 0.05 s after it (54
+  -- recorded ones). A notice that comes later, or finds it otherwise, says
+  -- neither when the bomb was thrown nor whereto: no row then.
+  local pose, x, y, degrees = request.pose, throwerPose(request.owner)
+  if not pose or not degrees or now() - request.staged > BotherNotice or math.abs(x - pose.x) > 1
+    or math.abs(y - pose.y) > 1 or math.abs((degrees - pose.degrees + 180) % 360 - 180) > 1 then return false end
+  local reach = math.sqrt((request.x - x) ^ 2 + (request.y - y) ^ 2)
+  request.ringX = x + math.cos(math.rad(degrees)) * (reach + BotherBarrel)
+  request.ringY = y - math.sin(math.rad(degrees)) * (reach + BotherBarrel)
+  -- Counted from the request: the notice may be some frames behind the launch.
+  request.lasts = request.staged - now() + math.sqrt(2 * (reach * math.sqrt(3) + 101) / 1000) + BotherTimeSlack
+  return true
 end
 
 local function publishGroundWarning(request)
@@ -2618,6 +2665,8 @@ local function confirmGroundWarning(owner, weapon, kind, args)
     or not volleyMatches or (hasTarget and not targetMatches) then
     queue.desynchronised = true
     countGroundWarning(state, source, "desync")
+  elseif kind == "GrenadierWeapon" and not placeBotherRing(request) then
+    countGroundWarning(state, source, "noRing")
   elseif not request.dead then
     request.volley = volley
     request.drawn = now()
@@ -2851,7 +2900,8 @@ OnWeaponFired{ function(triggerArgs)
       local bearing = angle(owner.ObjectId)
       if bearing ~= nil then
         noteSplitShot({ kind = "launch", x = x, y = y,
-                        bearing = bearing, elite = enemy.Name == "SplitShotUnitElite" })
+                        bearing = bearing, elite = enemy.Name == "SplitShotUnitElite",
+                        launchUnit = enemy.Name })
       end
     end
     if triggerArgs.ProjectileName ~= nil then
@@ -2910,6 +2960,23 @@ if OnProjectileDeath ~= nil and not AB.GroundWarningDeathHook then
       local state = groundWarningState()
       local drawn = state.drawn
       local volley = args.ProjectileVolley
+      if args.name == "GrenadierWeapon" then
+        -- This event has no volley number (-1). Of that thrower's markers that
+        -- lie where the bomb ended, the one whose time is up goes: a later
+        -- throw from nearer can land first.
+        local ended, off
+        for i, warning in ipairs(drawn) do
+          if warning.owner == owner and warning.ringX and math.abs(warning.ringX - args.LocationX) < BotherEndSlack
+            and math.abs(warning.ringY - args.LocationY) < BotherEndSlack then
+            local late = math.abs(now() - warning.drawn - (warning.lasts - BotherTimeSlack))
+            if not off or late < off then ended, off = i, late end
+          end
+        end
+        if ended then
+          countGroundWarning(state, table.remove(drawn, ended).source, "projectileDeath")
+        end
+        return
+      end
       local function matches(warning)
         return warning.owner == owner and warning.kind == args.name and warning.x
           and (args.WeaponName == nil or args.WeaponName == warning.weapon)

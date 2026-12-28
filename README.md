@@ -4,7 +4,7 @@ An agent that learns to play [Hades](https://www.supergiantgames.com/games/hades
 
 This is a hobby project. It is not affiliated with or endorsed by Supergiant Games, and it needs your own copy of the game.
 
-## Status (27 December 2026)
+## Status (28 December 2026)
 
 **On 27 December 2026 the agent beat the game for the first time: it defeated Hades at Heat 0, without God Mode, at normal speed, on what a player can see on screen.** That was one win in one session, so the aim now is to do it reliably.
 
@@ -22,12 +22,22 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Buy from Charon's shop | Done (verified in the game) |
 | Record every run (parameters, metrics, clips) | Done |
 | Clear Tartarus, beat Megaera | Done (live116: 1 of 1; live118: 2 of 2; live120: 1 of 1) |
-| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107 to live109: 1 of 1 each; live110: Alecto 1 of 1; live111: 2 of 2 and 1 of 1; live112: 1 of 1 each; live113 and live114: Alecto 1 of 1, Tisiphone 2 of 2 each; live115: 1 of 1 each; live116: Tisiphone 2 of 2; live117: Alecto 2 of 2, Tisiphone 1 of 1; live118: Alecto 2 of 2; live119: Alecto 1 of 1, Tisiphone 1 of 1; live120: Alecto 2 of 2, Tisiphone 1 of 1; live121: 1 of 1 each; live122: Alecto 1 of 1; live123: Alecto 2 of 2) |
-| Clear Asphodel, Elysium and the Styx | Asphodel cleared forty-two times, the last in live123; Elysium cleared eight times in fourteen tries at its bosses (live114, live116 to live121, live123); the Temple of Styx crossed twice, with the sack for Cerberus (live119, live121) |
+| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107 to live109: 1 of 1 each; live110: Alecto 1 of 1; live111: 2 of 2 and 1 of 1; live112: 1 of 1 each; live113 and live114: Alecto 1 of 1, Tisiphone 2 of 2 each; live115: 1 of 1 each; live116: Tisiphone 2 of 2; live117: Alecto 2 of 2, Tisiphone 1 of 1; live118: Alecto 2 of 2; live119: Alecto 1 of 1, Tisiphone 1 of 1; live120: Alecto 2 of 2, Tisiphone 1 of 1; live121: 1 of 1 each; live122: Alecto 1 of 1; live123: Alecto 2 of 2; live124: Megaera 1 of 1, Alecto 2 of 2) |
+| Clear Asphodel, Elysium and the Styx | Asphodel cleared forty-four times, the last in live124; Elysium cleared nine times in sixteen tries at its bosses (live114, live116 to live121, live123, live124); the Temple of Styx crossed three times, with the sack for Cerberus (live119, live121, live124) |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet. The policies trained so far saw attack cues from off screen, so they are retired and need retraining |
-| Beat Hades at Heat 0 | **Done on 27 December 2026 (live121)**, in the second fight against him; not yet reliably. The first (live119) was lost with 16% of the first of his two health bars left |
+| Beat Hades at Heat 0 | **Done on 27 December 2026 (live121)**, in the second fight against him; not yet reliably. The first (live119) was lost with 16% of the first of his two health bars left, the third (live124) after the agent had come to him on low health |
 
-### Latest session: 27 December 2026 (live123)
+### Latest session: 28 December 2026 (live124), the Adamant Rail for a whole session
+
+One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 105 minutes, the first with the changes 299, 301, 302, 304, 305 and 306.
+
+| Rooms played | Cleared | Deaths | Fury fights won | Hydra fights won | Theseus and Asterius | Hades | Deepest |
+|---:|---:|---:|---|---|---|---|---:|
+| 84 | 80 | 3 | 3 of 3 (Alecto twice, Megaera) | 2 of 2 | 1 of 2 | 0 of 1 | 50 (Hades) |
+
+The first attempt went from the House to Hades and lost to him. Over the whole session the Rail did clearly more damage than the sword only against the Furies, so the sword stays the usual weapon. In one Tartarus room the agent stood for two and a half minutes firing at a Witch its shots never hurt, until the room's time was up; that is in work. Merged for the next session: it buys Fated Persuasion from the Mirror and rerolls weak boon offers (308), steps out of the way of the Soul Catchers' butterflies (307), and treats a healing pool as ready or used up only as it last saw it (312).
+
+### 27 December 2026 (live123)
 
 One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 66 minutes, the first with the changes 286, 288 to 291, 293, 294, 297, 298 and 300.
 
@@ -35,7 +45,7 @@ One batch with the hand-written policy (normal speed, Heat 0, no God Mode), 66 m
 |---:|---:|---:|---|---|---|---:|
 | 53 | 52 | 1 | 2 of 2 (Alecto) | 2 of 2 | 1 of 1 | 47 (the Temple of Styx) |
 
-The first attempt died in an Elysium mini-boss room it entered with 8 health. The second beat Theseus and Asterius and was still alive in the Temple of Styx when the time was up. Alecto's thrown saws cost the most. The agent now keeps clear of them better than it used to (12.5 health a throw since live112, 24 before), but one that comes from behind can fly along with it and hit again and again; a dash out of that is in review (302). Merged since, for the next session: Snakestones' beams that it feels but did not see fired (299), and going for the enemies Hades calls up before Hades himself (301).
+The first attempt died in an Elysium mini-boss room it entered with 8 health. The second beat Theseus and Asterius and was still alive in the Temple of Styx when the time was up. Alecto's thrown saws cost the most. The agent now keeps clear of them better than it used to (12.5 health a throw since live112, 24 before), but one that comes from behind can fly along with it and hit again and again; it now dashes out of that (302, not yet tried live). Also merged since, for the next session: Snakestones' beams that it feels but did not see fired (299), going for the enemies Hades calls up before Hades himself (301), noticing the Splitters' shots being fired up to near the edge of the picture (304), and stepping out of the landing rings of the armoured Pests' bombs in the Temple, also when the Pest that threw them is out of view (306).
 
 ### 27 December 2026 (live122), a trial of the Adamant Rail
 

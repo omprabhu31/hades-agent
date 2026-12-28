@@ -1,11 +1,13 @@
 """Run mod/AgentBridge.lua in a stock Lua (lupa) with stubbed game functions."""
 import json
+import math
 from pathlib import Path
 
 import pytest
 
 lupa52 = pytest.importorskip("lupa.lua52")  # the game runs Lua 5.2
 from agent.bridge import lua_literal, parse_line
+from agent.policy.pest_bombs import flight
 
 MOD = Path(__file__).resolve().parents[1] / "mod" / "AgentBridge.lua"
 
@@ -1918,7 +1920,7 @@ def test_boon_details_come_from_drawn_cards_and_reroll_label(lua):
     lua.execute("""
       ActiveScreens.BoonMenu = true
       locs[40] = { X = 800, Y = 300 }; locs[41] = { X = 800, Y = 400 }
-      liveIds[42] = true; liveIds[43] = true; liveIds[44] = true; liveIds[45] = true
+      liveIds[42] = true; liveIds[43] = true; liveIds[44] = true; locs[45] = { X = 960, Y = 950 }
       local comps = {
         PurchaseButton1 = { Id = 40, Type = "Trait", Data = { Name = "DuoBoon", Rarity = "Legendary",
           TraitToReplace = "ExistingBoon", OldRarity = "Rare" } },
@@ -1937,7 +1939,7 @@ def test_boon_details_come_from_drawn_cards_and_reroll_label(lua):
     assert obs.boonMenu.options[1].duo is True
     assert dict(obs.boonMenu.options[1].replaces) == {"name": "ExistingBoon", "rarity": "Rare"}
     assert obs.boonMenu.options[2].name == "Curse" and obs.boonMenu.options[2].blessing == "Blessing"
-    assert dict(obs.boonMenu.reroll) == {"cost": 2, "usable": False}
+    assert dict(obs.boonMenu.reroll) == {"cost": 2, "usable": False, "x": 960, "y": 950}
     lua.execute("""
       SetAnimation({ DestinationId = 42, Name = "Frame_Boon_Menu_Legendary" })
       Destroy({ Ids = { 43, 45 } })
@@ -2722,12 +2724,21 @@ def test_ground_warning_tracks_one_confirmed_bother_lob(lua, delivery):
     lua.execute("local o, i = AgentBridge.Snapshot(); AgentBridge.Emit('obs', { obs = o, info = i })")
     data = messages(lua)[-1].data
     assert "groundWarnings" not in data["obs"]
-    assert data["info"]["groundWarnings"] == [{"kind": "GrenadierWeapon", "x": 13, "y": 23, "age": 0}]
-    lua.execute("""
+    x, y = lua.eval("locs[7].X"), lua.eval("locs[7].Y")
+    # On the line of the launch (straight up in these stubs), the barrel beyond the distance to the target.
+    assert data["info"]["groundWarnings"] == [
+        {"kind": "GrenadierWeapon", "x": x, "y": pytest.approx(y - math.dist((x, y), (13, 23)) - 55, abs=0.06), "age": 0}]
+    lua.globals().ringY = y - math.dist((x, y), (13, 23)) - 55
+    end = """
       for _, hook in ipairs(projectileDeathHooks) do
-        hook({ name = "GrenadierWeapon", AttackerTable = fireEnemy, LocationX = 13, LocationY = 23 })
+        hook({ name = "GrenadierWeapon", AttackerTable = %s, ProjectileVolley = -1,
+               LocationX = locs[7].X + %d, LocationY = ringY - 14 })
       end
-    """)
+    """
+    for owner, off in (("fireEnemy", 60), ("{ ObjectId = 8 }", 0)):  # another place, another thrower
+        lua.execute(end % (owner, off))
+        assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 1
+    lua.execute(end % ("fireEnemy", 14))
     assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0
 
 
@@ -2747,25 +2758,114 @@ def test_ground_warning_never_guesses_a_bomb_spread_or_an_undrawn_reticle(lua):
     assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0
 
 
-def test_bother_warning_with_shifted_impact_expires_from_launch_time(lua):
+def test_bother_marker_whose_end_is_missed_goes_when_the_lob_is_over(lua):
     lua.globals().fireDelivery = "deferred"
     lua.execute("""
       _worldTime = 10
       local owner = ActiveEnemies[7]
       owner.ObjectId = 7
-      locs[51] = { X = 13, Y = 23 }
-      FireWeaponFromUnit({ Weapon = "GrenadierWeapon", Id = 7, DestinationId = 51 })
-      _worldTime = 10.25
+      locs[7], locs[51] = { X = 0, Y = 0 }, { X = 600, Y = 0 }
+      FireWeaponFromUnit({ Weapon = "GrenadierWeapon", Id = 7, DestinationId = 51, Projectile = "GrenadierWeapon" })
+      _worldTime = 10.05
       FireEvent(owner, "GrenadierWeapon", 1, "GrenadierWeapon")
-      for _, hook in ipairs(projectileDeathHooks) do
-        hook({ name = "GrenadierWeapon", AttackerTable = owner, LocationX = 13, LocationY = 24 })
+    """)
+    lasts = flight(600) + 0.04  # from the request, not from the notice
+    lua.globals()._worldTime = 10 + lasts - 0.01
+    row, = lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings").values()
+    assert (row.kind, row.x, row.y) == ("GrenadierWeapon", 0, -655)
+    lua.globals()._worldTime = 10 + lasts + 0.01
+    assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0
+
+
+def test_two_bother_markers_of_one_thrower_go_one_by_one_the_older_first(lua):
+    lua.globals().fireDelivery = "inline"
+    lua.execute("""
+      local owner = ActiveEnemies[7]
+      owner.ObjectId = 7
+      locs[7], locs[51] = { X = 0, Y = 0 }, { X = 600, Y = 0 }
+      for shot = 1, 2 do
+        _worldTime = 10 + 0.2 * shot
+        FireWeaponFromUnit({ Weapon = "GrenadierWeapon", Id = 7, DestinationId = 51, Projectile = "GrenadierWeapon" })
       end
-      _worldTime = 12.24
+      _worldTime = 11.7
+      for _, hook in ipairs(projectileDeathHooks) do
+        hook({ name = "GrenadierWeapon", AttackerTable = owner, ProjectileVolley = -1, LocationX = 3, LocationY = -650 })
+      end
     """)
     row, = lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings").values()
-    assert (row.kind, row.x, row.y, row.age) == ("GrenadierWeapon", 13, 23, 1.99)
-    lua.execute("_worldTime = 12.25")
+    assert row.age == pytest.approx(1.3)
+
+
+@pytest.mark.parametrize("change", ["GetAngle = function() return 0 end", "locs[7] = { X = 5, Y = 0 }"])
+def test_no_bother_marker_if_its_thrower_is_no_longer_as_it_was(lua, change):
+    lua.globals().fireDelivery = "deferred"
+    lua.execute("""
+      _worldTime = 10
+      ActiveEnemies[7].ObjectId = 7
+      locs[7], locs[51] = { X = 0, Y = 0 }, { X = 0, Y = -600 }
+      FireWeaponFromUnit({ Weapon = "GrenadierWeapon", Id = 7, DestinationId = 51, Projectile = "GrenadierWeapon" })
+      _worldTime = 10.02
+      %s
+      FireEvent(ActiveEnemies[7], "GrenadierWeapon", 1, "GrenadierWeapon")
+    """ % change)
     assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0
+    assert lua.eval('AgentBridge.GroundWarnings.diagnostics["7:GrenadierWeapon"].noRing') == 1
+
+
+def test_a_late_launch_notice_gives_no_bother_marker(lua):
+    """The bomb may have come down, or its thrower turned, before the notice came."""
+    lua.globals().fireDelivery = "deferred"
+    lua.execute("""
+      _worldTime = 10
+      local owner = ActiveEnemies[7]
+      owner.ObjectId = 7
+      locs[7], locs[51] = { X = 0, Y = 0 }, { X = 0, Y = -100 }
+      FireWeaponFromUnit({ Weapon = "GrenadierWeapon", Id = 7, DestinationId = 51, Projectile = "GrenadierWeapon" })
+      _worldTime = 10.8
+      for _, hook in ipairs(projectileDeathHooks) do
+        hook({ name = "GrenadierWeapon", AttackerTable = owner, ProjectileVolley = -1, LocationX = 0, LocationY = -155 })
+      end
+      FireEvent(owner, "GrenadierWeapon", 1, "GrenadierWeapon")
+    """)
+    assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0
+    assert lua.eval('AgentBridge.GroundWarnings.diagnostics["7:GrenadierWeapon"].noRing') == 1
+
+
+def test_the_bother_marker_whose_time_is_up_goes_first(lua):
+    """Two throws to one place, the second from nearer: it lands first."""
+    lua.globals().fireDelivery = "inline"
+    lua.execute("""
+      local owner = ActiveEnemies[7]
+      owner.ObjectId = 7
+      locs[51] = { X = 0, Y = -1000 }
+      _worldTime = 10
+      locs[7] = { X = 0, Y = 0 }
+      FireWeaponFromUnit({ Weapon = "GrenadierWeapon", Id = 7, DestinationId = 51, Projectile = "GrenadierWeapon" })
+      _worldTime = 10.2
+      locs[7] = { X = 0, Y = -700 }
+      FireWeaponFromUnit({ Weapon = "GrenadierWeapon", Id = 7, DestinationId = 51, Projectile = "GrenadierWeapon" })
+    """)
+    assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 2
+    lua.globals()._worldTime = 10.2 + flight(300)
+    lua.execute("""
+      for _, hook in ipairs(projectileDeathHooks) do
+        hook({ name = "GrenadierWeapon", AttackerTable = ActiveEnemies[7], ProjectileVolley = -1, LocationX = 0, LocationY = -1055 })
+      end
+    """)
+    row, = lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings").values()
+    assert row.age == pytest.approx(0.2 + flight(300), abs=0.01)
+
+
+def test_no_bother_marker_without_the_line_of_the_launch(lua):
+    lua.globals().fireDelivery = "inline"
+    lua.execute("""
+      ActiveEnemies[7].ObjectId = 7
+      locs[51] = { X = 13, Y = 23 }
+      GetAngle = function() error("gone") end
+      FireWeaponFromUnit({ Weapon = "GrenadierWeapon", Id = 7, DestinationId = 51, Projectile = "GrenadierWeapon" })
+    """)
+    assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0
+    assert lua.eval('AgentBridge.GroundWarnings.diagnostics["7:GrenadierWeapon"].noRing') == 1
 
 
 def _rows(table):
@@ -3273,6 +3373,115 @@ def test_bridge_cue_gate_follows_the_picture(lua):
     # Nothing known in this room yet: the hero alone.
     lua.execute("AgentBridge.CameraTrace = nil; locs[20] = { X = 1800, Y = 0 }")
     assert facing() == (True, False)
+
+
+@pytest.mark.parametrize("name", ["SplitShotUnit", "SplitShotUnitElite"])
+def test_splitter_launch_uses_the_wider_known_picture_only(lua, name):
+    follow_hero(lua, CLAMPS["rectangle"], 0, zoom=0.8)
+    lua.globals().splitterName = name
+    lua.execute("""
+      CurrentRun.CurrentRoom.Name = "C_Combat14"
+      CurrentRun.CurrentRoom.Encounter = { InProgress = true }
+      splitter = { ObjectId = 30, Name = splitterName, Health = 100, MaxHealth = 100 }
+      ActiveEnemies[30] = splitter
+      function launch(x, y)
+        locs[30] = { X = x, Y = y }
+        FireEvent(splitter, "SplitShotWeapon", 1, "SplitShotWeapon")
+      end
+      launch(1000, 0)
+      launch(-950, 0)
+      launch(0, -440)
+      launch(0, 530)
+      launch(1101, 0)
+      launch(-1005, 0)
+      launch(0, -451)
+      launch(0, 540)
+      for _, hook in ipairs(projectileDeathHooks) do
+        hook({ name = "SplitShotWeapon", AttackerTable = splitter, LocationX = 1000, LocationY = 0 })
+      end
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert [(row.x, row.y) for row in obs.splitShotEvents.values()] == [
+        (1000, 0), (-950, 0), (0, -440), (0, 530),
+    ]
+    assert all(row.kind == "launch" and row.launchUnit is None for row in obs.splitShotEvents.values())
+
+    lua.execute("""
+      PanCamera({ Id = 1, Duration = 5 })
+      assert(AgentBridge.Snapshot().splitShotEvents == nil)
+      _worldTime = 8.4
+      launch(1000, 0)
+      launch(600, 0)
+      _worldTime = 8.5
+      LockCamera({ Id = 1, Duration = 0 })
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert [row.x for row in obs.splitShotEvents.values()] == [600]
+
+
+@pytest.mark.parametrize("name", ["SplitShotUnit", "SplitShotUnitElite"])
+def test_splitter_launch_keeps_its_least_clearances_when_zoomed_in(lua, name):
+    # Half sizes 564.5 by 317.4: here the fixed 100 and 115 are the larger insets.
+    follow_hero(lua, CLAMPS["rectangle"], 0, zoom=1.7)
+    lua.globals().splitterName = name
+    lua.execute("""
+      CurrentRun.CurrentRoom.Name = "C_Combat14"
+      CurrentRun.CurrentRoom.Encounter = { InProgress = true }
+      splitter = { ObjectId = 30, Name = splitterName, Health = 100, MaxHealth = 100 }
+      ActiveEnemies[30] = splitter
+      for _, at in ipairs({ { 463, 0 }, { -463, 0 }, { 0, -201 }, { 0, 201 },
+                            { 466, 0 }, { -466, 0 }, { 0, -204 }, { 0, 204 } }) do
+        locs[30] = { X = at[1], Y = at[2] }
+        FireEvent(splitter, "SplitShotWeapon", 1, "SplitShotWeapon")
+      end
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert [(row.x, row.y) for row in obs.splitShotEvents.values()] == [(463, 0), (-463, 0), (0, -201), (0, 201)]
+
+
+def test_a_launch_during_a_pan_is_held_to_the_old_part_of_the_last_picture(lua):
+    follow_hero(lua, CLAMPS["rectangle"], 0, zoom=0.8)
+    lua.execute("""
+      CurrentRun.CurrentRoom.Name = "C_Combat14"
+      CurrentRun.CurrentRoom.Encounter = { InProgress = true }
+      splitter = { ObjectId = 30, Name = "SplitShotUnit", Health = 100, MaxHealth = 100 }
+      ActiveEnemies[30] = splitter
+      assert(AgentBridge.Snapshot().view.x == 0)
+      PanCamera({ Id = 1, Duration = 5 })
+      -- Near the hero now, but only the wider area of the last picture holds 1000.
+      locs[1] = { X = 400, Y = 0 }
+      for _, x in ipairs({ 1000, 700 }) do
+        locs[30] = { X = x, Y = 0 }
+        FireEvent(splitter, "SplitShotWeapon", 1, "SplitShotWeapon")
+      end
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert obs.view is None
+    assert [row.x for row in obs.splitShotEvents.values()] == [700]
+
+
+def test_other_cues_keep_the_old_area_in_a_wide_picture(lua):
+    follow_hero(lua, CLAMPS["rectangle"], 0, zoom=0.8)
+    lua.execute("""
+      CurrentRun.CurrentRoom.Encounter = { InProgress = true }
+      brimstone = { ObjectId = 7, Name = "HeavyRanged", Health = 100, MaxHealth = 100 }
+      ActiveEnemies[7] = brimstone
+      ActiveEnemies[20] = { ObjectId = 20, Name = "ArcherTrap", ToggleTrap = true }
+      function cues(x)
+        locs[7], locs[20] = { X = x, Y = 0 }, { X = x, Y = 0 }
+        FireEvent(brimstone, "HeavyRangedWeapon", 1, "HeavyRangedWeapon")
+        for _, hook in ipairs(projectileDeathHooks) do
+          hook({ name = "LavaSplash", LocationX = x, LocationY = 0 })
+        end
+        return AgentBridge.Snapshot()
+      end
+    """)
+    for x, seen in ((1000, False), (700, True)):
+        obs, _ = lua.eval(f"cues({x})")
+        trap = next(row for row in obs.traps.values() if row.id == 20)
+        assert (trap.angle is not None) is seen
+        assert (obs.beams is not None) is seen
+        assert (obs.magmaLandings is not None) is seen
 
 
 def test_weapon_kits_export_drawn_prices_and_live_prompts_only():

@@ -106,8 +106,9 @@ CIRCLE = {
 }
 # The Hydra's aimed dart follows the hero. It passed the live check on 111 darts
 # of six sessions and the clip check on three fights (handoff 196). Her fanned
-# HydraDartVolley is another weapon, was never logged, and is left out.
-DARTS = {"HydraDart": Weapon(150, 550, 1600, 2.9, (0,), DART, turn=90)}
+# HydraDartVolley is another weapon, was never logged, and is left out. Those that
+# flew for over 2.05 s were up to 1,355 units off (handoff 305): no row from 2 s on.
+DARTS = {"HydraDart": Weapon(150, 550, 1600, 2.9, (0,), DART, turn=90, trusted=2.0)}
 # The Dracons' dart (handoff 200): its own magenta sprite, BoneDraconDartWeapon,
 # and the same flight as the Hydra's. An elite fires three of them. The few that
 # flew for over 2 s were up to 537 units off, so those lose their row at 2 s.
