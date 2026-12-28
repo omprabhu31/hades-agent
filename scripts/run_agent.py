@@ -396,6 +396,11 @@ def _house_log(rec, runs_started, **fields) -> None:
     _run_log(rec, "house", runs_started=runs_started, **fields)
 
 
+def _boon_menu_closed(obs: dict) -> bool:
+    return (bool(obs) and obs.get("screen") != "PauseScreen" and not obs.get("boonMenu")
+            and "BoonMenu" not in (obs.get("screens") or ()))
+
+
 def _run_log(rec, name, **fields) -> None:
     with open(rec.dir / f"{name}.jsonl", "a") as f:
         f.write(json.dumps({"time": datetime.now(timezone.utc).isoformat(), **fields}, default=list) + "\n")
@@ -719,6 +724,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
         walking["macro"] = macro
         stall_place, stall_since = None, time.monotonic()
         dialog_clicks = 0
+        boon_pending = False
+        boon_redraw_pending = False
         last_stands = None  # Death Defiance pips as last drawn
         gift_settles = None  # when the hero can move again after giving Nectar
         closed_at = None  # bridge frame of the last Esc on a shop screen
@@ -1370,7 +1377,12 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         break
                     stall_since = time.monotonic()  # the watchdog times the room after the fight (review)
                     continue
+                if boon_pending and _boon_menu_closed(o):
+                    macro.boon_menu_closed()
+                    boon_pending = False
+                    boon_redraw_pending = False
                 if o.get("boonMenu"):
+                    boon_pending = True
                     menu_started = time.monotonic()
                     print("boon menu", o["boonMenu"], flush=True)
                     time.sleep(0.8)  # the menu ignores input for its first 0.5 s
@@ -1386,12 +1398,18 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                      subject=o["boonMenu"].get("subject"), choice=picked,
                                      **({"reroll": reroll} if reroll else {}))
                     print("picked", picked, flush=True)
-                    if picked is None and (bridge.policy_obs() or {}).get("boonMenu"):
+                    if picked is None:
+                        current = (bridge.policy_obs() or {}).get("boonMenu") or {}
+                        boon_redraw_pending = boon_redraw_pending or bool(reroll)
+                        if boon_redraw_pending or not current.get("options"):
+                            macro.pause_shop_budget(time.monotonic() - menu_started)
+                            continue
                         print("no eligible boon card;",
                               "giving up the escape" if styx.on_route(room.get("name")) else "stopping", flush=True)
                         if give_up_styx(room.get("name"), "boon_menu"):
                             continue
                         break
+                    boon_redraw_pending = False
                     # The menu takes a moment to close after a pick; only click
                     # again if it is still open after that (seen as double picks).
                     t0 = time.monotonic()
@@ -1399,7 +1417,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         try:
                             # A frozen game would keep showing the old menu.
                             pause.check_observations(bridge.latest_obs)
-                            if not (bridge.policy_obs() or {}).get("boonMenu"):
+                            if _boon_menu_closed(bridge.policy_obs() or {}):
                                 break
                         except ObservationStalled as error:
                             seconds = pause_for_override(error, room=room.get("name"))
@@ -1407,8 +1425,9 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             menu_started += seconds
                             continue
                         time.sleep(0.2)
-                    if not (bridge.policy_obs() or {}).get("boonMenu"):
+                    if _boon_menu_closed(bridge.policy_obs() or {}):
                         macro.boon_menu_closed()
+                        boon_pending = False
                     macro.pause_shop_budget(time.monotonic() - menu_started)
                     continue
                 if (o.get("hero") or {}).get("lastStands") is not None:

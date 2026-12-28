@@ -19,6 +19,7 @@ class Courtyard(SpeedBridge):
         self.weapon, self.keys, self.kits, self.locked = weapon, keys, kits, locked
         self.log = []
         self.left = False
+        self.reroll_presses = 6
 
     def policy_obs(self):
         if self.left:
@@ -69,7 +70,7 @@ def play(rig, monkeypatch, tmp_path):
         monkeypatch.setattr(run_agent, "restore_sword", restore_sword)
         monkeypatch.setattr(run_agent, "restore_weapon", restore_weapon)
         monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
-            new_visit=lambda: None, reset_boon_rerolls=lambda: None, pause_shop_budget=lambda _: None, hero_xy=lambda: (0, 0),
+            new_visit=lambda: None, reset_boon_rerolls=lambda: setattr(game, "reroll_presses", 0), pause_shop_budget=lambda _: None, hero_xy=lambda: (0, 0),
             walk_with_detours=lambda *a, **k: game.log.append("exit walk") or True, interact=press))
         rec = SimpleNamespace(dir=tmp_path, start_capture=lambda: None, poll=lambda: None,
                               start_visit=lambda _: None, end_visit=lambda: None,
@@ -87,6 +88,7 @@ def play(rig, monkeypatch, tmp_path):
                                   Courtyard(keys=None)], ids=["old mod", "no keys", "all owned", "keys unseen"])
 def test_with_nothing_to_buy_he_walks_straight_out(play, game):
     assert play(game)[0] == ["exit walk", ("press", SWORD)]
+    assert game.reroll_presses == 0
 
 
 def test_one_unlock_a_visit_and_never_out_with_the_new_weapon(play):

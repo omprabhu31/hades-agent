@@ -422,7 +422,8 @@ def test_fated_persuasion_waits_for_family_favourite(rank):
     assert mirror.choose_mirror_swap(menu) is None
 
 
-def test_fated_persuasion_restores_authority_if_the_saved_rank_costs_more(clock):
+@pytest.mark.parametrize("saved_rank,darkness", [(0, 900), (2, 1500)])
+def test_fated_persuasion_restores_authority_only_at_rank_zero(clock, saved_rank, darkness):
     visible_rank = None
     opened = True
     bridge, macro = Mock(), Mock()
@@ -430,22 +431,29 @@ def test_fated_persuasion_restores_authority_if_the_saved_rank_costs_more(clock)
     def observe():
         if not opened:
             return BEDROOM
-        menu = persuasion_menu(1500, visible_rank)
+        # Simulate the balance changing between the swap and the redraw at rank zero.
+        menu = persuasion_menu(1000 if visible_rank is None and saved_rank == 0 else darkness, visible_rank)
         menu["upgrades"][-1]["swap"] = {"x": 650, "y": 930}
         return {**BEDROOM, "screens": ["MetaUpgrade"], "mirror": menu}
 
     def click(x, y):
         nonlocal visible_rank, opened
         if (x, y) == (650, 930):
-            visible_rank = 2 if visible_rank is None else None
+            visible_rank = saved_rank if visible_rank is None else None
         else:
             assert (x, y) == (CLOSE["x"], CLOSE["y"])
             opened = False
 
     bridge.policy_obs.side_effect = observe
     macro.click_ui.side_effect = click
-    assert spend_darkness(macro, bridge) == [
-        {"name": "RerollPanelMetaUpgrade", "swapped_from": "RerollMetaUpgrade"},
-        {"name": "RerollMetaUpgrade", "swapped_from": "RerollPanelMetaUpgrade"},
-    ]
-    assert visible_rank is None
+    expected = [{"name": "RerollPanelMetaUpgrade", "swapped_from": "RerollMetaUpgrade"}]
+    if saved_rank == 0:
+        expected.append({"name": "RerollMetaUpgrade", "swapped_from": "RerollPanelMetaUpgrade"})
+    assert spend_darkness(macro, bridge) == expected
+    assert visible_rank == (saved_rank or None)
+
+
+def test_locked_rows_do_not_complete_the_mirror_plan():
+    menu = persuasion_menu(10000)
+    menu["upgrades"][0]["locked"] = True
+    assert mirror.choose_mirror_swap(menu) is None

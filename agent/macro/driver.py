@@ -86,9 +86,12 @@ MAX_PICKUP_RESTARTS = 3  # rounds of tries on a visit's rewards after the first
 # _press_pickup: longest wait, in game seconds, for a pressed pickup to vanish
 # or open its menu; a god boon's presentation took 1.87 s at 1x in live069.
 PICKUP_CONFIRM_S = 2.6
-# The reroll animation alone waits 0.8 game seconds (EventPresentation.lua).
+# The input block includes 0.3 + 0.8 game seconds of presentation
+# (RoomPresentation.lua and EventPresentation.lua).
 _BOON_REROLL_TIMEOUT = 2.5
-_MAX_BOON_REROLLS = 4
+_BOON_REDRAW_TIMEOUT = 10.0
+_BOON_REDRAW_SETTLE = 0.4
+_MAX_BOON_REROLLS = 6
 BLOCKING_PICKUP_RING_RADIUS = 100
 BLOCKING_PICKUP_RING_POINTS = 8
 MAX_BLOCKING_PICKUP_TRIES = 1 + BLOCKING_PICKUP_RING_POINTS
@@ -1563,7 +1566,7 @@ class Macro:
         if deadline is not None:
             self._shop_deadline = deadline + seconds
 
-    def _reroll_boon(self, obs: dict, log: dict) -> dict:
+    def _reroll_boon(self, obs: dict, log: dict) -> dict | None:
         menu = obs.get("boonMenu") or {}
         subject = menu.get("subject")
         visit = self._geometry_visit(obs)
@@ -1589,33 +1592,48 @@ class Macro:
         if not self.click_ui(button["x"], button["y"],
                              ready=lambda seen: same_menu(seen) and seen.get("boonMenu") == menu):
             self._boon_reroll_presses = presses
+            self._rerolled_menu = None
             log.clear()
             return self.obs()
 
-        deadline = time.monotonic() + _BOON_REROLL_TIMEOUT
+        started = time.monotonic()
+        deadline = started + _BOON_REDRAW_TIMEOUT
+        settle_until = None
+        saw_redraw = False
         while True:
             self._ensure_safe()
             obs = self.obs()
             if not same_menu(obs):
-                # A pause or another room can hide the menu. Do not click it.
                 log["outcome"] = "menu_unavailable"
-                return {**obs, "boonMenu": None}
+                return None
             after = obs["boonMenu"]
-            after_button = after.get("reroll") or {}
             cards = after.get("options") or ()
-            cards_changed = bool(cards and cards != menu["options"])
-            cost_changed = after_button.get("cost") not in (None, button["cost"])
-            timed_out = time.monotonic() >= deadline
-            # A changed label on its own can precede the cards. Wait for the
-            # new offer, using the current visible cards at the deadline.
-            if (cards_changed and after_button) or timed_out:
-                log.update(after=after, outcome="confirmed" if cards_changed or cost_changed else "unconfirmed")
-                return obs
-            time.sleep(0.05)
+            now = time.monotonic()
+            if cards:
+                if not saw_redraw and cards != menu["options"]:
+                    saw_redraw = True
+                    settle_until = now + _BOON_REDRAW_SETTLE
+                price = (after.get("reroll") or {}).get("cost")
+                confirmed = saw_redraw or price not in (None, button["cost"])
+                # Price alone can change while the old cards are still drawn.
+                if saw_redraw or now - started >= _BOON_REROLL_TIMEOUT:
+                    log.update(after=after, outcome="confirmed" if confirmed else "unconfirmed")
+                    if not confirmed or (settle_until is not None and now >= settle_until):
+                        return obs
+                    if settle_until is None:
+                        settle_until = now + _BOON_REDRAW_SETTLE
+            else:
+                settle_until = None
+            if now >= deadline:
+                log.update(after=after, outcome="redraw_pending")
+                return None
+            time.sleep(min(0.05, deadline - now))
 
     def pick_boon(self, *, reroll_log: dict | None = None) -> dict | None:
-        obs = self.obs()
-        obs = self._reroll_boon(obs, reroll_log if reroll_log is not None else {})
+        reroll = reroll_log if reroll_log is not None else {}
+        obs = self._reroll_boon(self.obs(), reroll)
+        if obs is None:
+            return None
         hero = obs.get("hero") or {}
         menu = obs.get("boonMenu")
         # Live033: the game refused every click on one hammer card (Double
@@ -1654,7 +1672,17 @@ class Macro:
         if choice is None or choice.get("x") is None or choice.get("y") is None:
             self._refused_picks = refused
             return None
-        self.click_ui(choice["x"], choice["y"])
+        if reroll:
+            # A late redraw during cursor movement can put another card at
+            # the same coordinates. Only count a pick if the click was sent.
+            def ready(seen):
+                return (self._geometry_visit(seen) == options[0]
+                        and seen.get("boonMenu") == obs.get("boonMenu"))
+
+            if not self.click_ui(choice["x"], choice["y"], ready=ready):
+                return None
+        else:
+            self.click_ui(choice["x"], choice["y"])
         self._last_pick = options, choice.get("name")
         self._refused_picks = refused
         return {**choice, "band": band, "rarity_first": baseline, "forced": forced}

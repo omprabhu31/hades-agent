@@ -279,7 +279,7 @@ def spend_darkness(macro, bridge, max_purchases: int = 100, survey: dict | None 
                     button = other_row.get("swap")
                     # The inactive side may have saved ranks. Its next price
                     # is only visible once it is face up.
-                    if (next_cost is not None and darkness is not None and next_cost > darkness
+                    if (other_row["rank"] == 0 and next_cost is not None and darkness is not None and next_cost > darkness
                             and button and button.get("x") is not None and button.get("y") is not None):
                         macro.click_ui(button["x"], button["y"])
                         obs = _wait_for(bridge, lambda obs: not _mirror_open(obs) or _row_shown(obs, _AUTHORITY),
