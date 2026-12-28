@@ -35,10 +35,13 @@ The values were chosen on other seeds (200 to 259, 400 to 449). A lower bar for 
 `runtime/analysis/307/replay.py` (recorded looks through the policy, his way as it was, so nothing on HP): in live123's four rooms with Catchers it changes 287 of 2,133 decisions (166 of 399 in `C_MiniBoss02`), gives up 17 swings and adds 6 dashes. Decision time at the 99th percentile 9.1 ms in the mini-boss room (4.5 before), 2.6 to 4.8 elsewhere; the longest 9.7 ms. These counts are with a bar of 0.8 for a swing and 0.3 for progress; with the final values fewer swings are given up.
 
 ## Limits
-- Of 89 recorded casts by ordinary Catchers 28 came from outside the picture; their butterflies stay unknown to him, also once they fly into the picture, where a player would see them. In live120's C_Combat11 that was all of them. The mini-boss's casts were nearly all seen (52 of 53).
+- Of 89 recorded casts by ordinary Catchers 28 came from outside the picture; their butterflies stay unknown to him, also once they fly into the picture, where a player would see them. In live120's C_Combat11 that was three of four. The mini-boss's casts were nearly all seen (52 of 53).
 - The swarm is a reckoning: with no walls in it, and three points for a butterfly that is in one place.
 - The model has sword Shades only, and an open floor.
 - Still open in `C_Combat06`: he threw Bloodstones for five seconds at a Shade behind something the line of sight does not show (live123, 53 s after the start). Rare elsewhere (4 to 14 s a session, `dud.py`).
 
 ## Live check
 HP lost to butterflies a visit (`runtime/analysis/288/catch.py LIVE`): base 47 HP a visit with ordinary Catchers (16 visits, live114 to live120), 81 in `C_MiniBoss02` (ten visits, live112 to live123). After eight ordinary visits pass at 25 or less, revert at 45 or more; after four visits to the mini-boss pass at 45 or less, revert at 80 or more, or if its fights get longer by a third.
+
+## Checks
+`tests/test_butterflies.py` (19 tests); 19 faults put in on purpose, each caught. Suite: see below.

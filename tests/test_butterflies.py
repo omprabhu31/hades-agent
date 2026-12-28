@@ -78,15 +78,21 @@ def test_they_die_with_their_catcher_and_of_age():
 
 
 def test_one_that_touched_him_is_spent_unless_he_dashed():
-    def left(pace):
-        swarm = cast(place=(150.0, 0.0), after=0.4)
-        before = len(swarm._at)
-        swarm.advance(10.4 + 150.0 / pace, (150.0, 0.0))
-        return before, len(swarm._at)
+    def left(seconds):
+        swarm = cast(place=(3000.0, 0.0), after=0.0)
+        swarm._casts.clear()  # only the first one, about 60 units from him
+        swarm._at = np.full_like(swarm._at, 60.0) * (1.0, 0.0)
+        swarm.advance(10.0 + seconds, (120.0, 0.0))
+        return len(swarm._at)
 
-    walked, dashed = left(500.0), left(1500.0)
-    assert walked[1] < walked[0] + 2 * module._PARTS
-    assert dashed[1] >= dashed[0]
+    assert left(0.25) == 0                # he walked 120 units right through it
+    assert left(0.1) == module._PARTS     # he dashed
+
+
+def test_a_cast_upwards_flies_upwards(monkeypatch):
+    monkeypatch.setattr(module, "TURN", 0.0)
+    swarm = cast(place=(0.0, 3000.0), him=(0.0, 0.0), after=5.0)  # it stands below him; y grows downwards
+    assert (swarm._way[:, 1] < 0.1).all() and swarm._at[:, 1].max() <= 3000.0
 
 
 def test_he_leaves_a_swarm_that_comes_at_him():
@@ -102,6 +108,12 @@ def test_no_step_without_a_swarm_near_or_for_little():
     swarm = cast(place=(500.0, 0.0), after=2.2)
     away = min(WAYS, key=lambda choice: WAYS[choice][0])
     assert swarm.step((0.0, 0.0), WAYS, away, False, WAYS[away], open_way, None) is None
+
+
+def test_his_goal_alone_is_no_reason_for_another_step():
+    swarm = cast(place=(900.0, 0.0), after=2.2)
+    assert 0.0 < float(swarm.expected([np.zeros((9, 2)) + (-150.0, 0.0)])[0]) + 0.01 < module.GAIN
+    assert swarm.step((-150.0, 0.0), WAYS, 0, False, (0.0, -1.0), open_way, None) is None
 
 
 def test_a_closed_way_is_not_taken():
@@ -161,6 +173,13 @@ def test_the_policy_forgets_them_when_the_catcher_falls():
     shade = lambda when: {"id": 1, "name": "ShadeSwordUnit", "x": -900.0, "y": 0.0, "angle": 0.0, "los": True, "hpFrac": 1.0}
     assert policy_after([catcher(), shade])[0]._butterflies.near((0.0, 0.0))
     assert not policy_after([catcher(until=2.0), shade])[0]._butterflies.near((0.0, 0.0))
+
+
+def test_the_mini_boss_casts_faster():
+    ordinary, elite = catcher(), catcher(name="FlurrySpawnerElite")
+    # Far off, so that none has touched him yet.
+    far = lambda row: lambda when: {**row(when), "x": 1000.0}
+    assert len(policy_after([far(elite)], looks=9)[0]._butterflies._at) > len(policy_after([far(ordinary)], looks=9)[0]._butterflies._at)
 
 
 def test_a_cast_he_did_not_see_brings_no_swarm():
