@@ -1,5 +1,5 @@
 # 310: Theseus and Asterius
-Status: DONE (implementation; two reviews and the live check open)
+Status: DONE (reviewed at 793f02ac, fixed; the live check is open)
 Owner: Claude (subagent); reviewed by two others
 
 ## Goal
@@ -45,37 +45,64 @@ Scripts in `runtime/analysis/310/` (ignored by git); eleven fights of live112 an
   He always goes for Asterius first, and Asterius does most of the damage while both live, so the order was left alone. Three of the eleven fights were lost, all with both still alive. With Theseus alone nearly half of the time near him (0.21 of 0.45) is spent in front of his shield, at 55 damage a second against 188 from the side or back. That is the largest thing left; not tried here. Casts are used (7 to 34 a minute), the Call 0 to 6 times a minute.
 - Not touched, because their checks passed: the axe swings, the thrown spear and its return, the spin, the Wrath.
 
-### Change (`agent/policy/heuristic.py`)
-- `_bull_rush`: the wind-up no longer costs the dash; he walks away. The dash comes when Asterius is about to arrive, and goes through him (`_rush_strip`), because he turns back on a dash to the side. No swing, special or cast that would still hold him then.
-- If the wind-up was too far up or down to be read, two looks in a row at which Asterius comes on at the pace of a charge count as one.
-- `_pair_throw`: once Theseus stands by the crouched Asterius and has turned to the hero, a dash 0.08 s later (a little more from afar), and at the latest at the end of the crouch.
-- Hard rule 5: drawn poses, places, facings and the health bar, only in view (`lost_sight`, or `drawn` where only his place is asked). A charge once seen is remembered for its length.
-- The charge rule also serves C_MiniBoss01 (same enemy); no charge recorded there was checked.
+### Change (`agent/policy/heuristic.py`, as it is after the reviews)
+- `_bull_rush`: he fights on in the wind-up until Asterius may arrive within 0.45 s, then keeps clear, and dashes through him when he is 0.2 s away (`_rush_strip`). If the wind-up could not be read, two looks at which he comes on at the pace of a charge count as one.
+- `_pair_throw`: a dash 0.12 s after Theseus has come to stand by the crouched Asterius, turned to the hero (a little later from afar, or if he turned only after he had stopped), or at the end of the crouch.
+- No special or cast while either is about to arrive, no swing either except with the rail; no weapon at all for 0.25 s after the order of a dash made for one of the two.
+- Hard rule 5: drawn poses, places, facings and the health bar, only in view (`lost_sight`, or `drawn` where only his place is asked). What was seen is remembered for a moment.
+- The charge rule also serves C_MiniBoss01 (same enemy).
 
 ### Checks
-- **Model** (`sim.py`, from 229: open floor, both bosses, 80 s; not evidence), paired seeds not used for tuning:
+- **Replay** (`replay2.py`, open loop, main at a1c1370b against new), a dash 0.05 to 0.29 s before the blow:
 
-| | HP lost before | after | difference | swings landed |
-|---|---|---|---|---|
-| normal (0.105 s a decision), 120 fights | 169.7 | 122.1 | -47.6 +- 5.4 | -0.4 +- 0.5 |
-| slow (0.15 s), 60 fights | 195.2 | 139.2 | -56.0 +- 9.0 | -0.5 +- 0.6 |
+| | main | new |
+|---|---|---|
+| live114 to live123, rams that hit (used for tuning) | 0 of 5 | 3 of 5 |
+| the same, charges with a known end | 0 of 12 | 6 of 12 |
+| the same, throws | 0 of 9 | 6 of 9 |
+| live124, the ram that hit (not used for the charge's rule) | 0 of 1 | 1 of 1 |
+| C_MiniBoss01 in live116, live117, live121, rams that hit | 0 of 3 | 2 of 3 |
 
-  Charges that hit: 245 of 246 to 32 of 247; throws 93 of 93 to 9 of 88. All fights in the model last the full 80 s, so it says nothing about their length. With neither move in the model an earlier version of the change gave the same 30 fights to the last hit.
-- **The model flatters the change:** its charges nearly always hit the old policy, the recorded ones 5 of 15 times. The two moves cost 254 HP in ten visits, 25 a visit, so that is the most that can be won live; about half of it (10 to 15 HP of 273) is my guess.
-- **Replay** (`replay.py`, open loop, ten recorded fights; the timing was fitted to these, so this is not an independent check): a dash in time (0.05 to 0.29 s before the blow) for 5 of the 9 throws, 3 of the 5 rams that hit and 6 of the 12 charges with a known end; before 0, 0 and 0. No dash in a wind-up, before in 10. 336 of 15,785 decisions change; in the three fights looked at, 65 of 68 were in a charge or a crouch.
-- **Decision time** in the replay: median 0.18 ms before and after, 99th percentile 3.12 and 3.01 ms.
-- Tests: `tests/test_bull_charge.py`, 24; 23 fail on the old code. The other (a crouch without Theseus costs no dash) guards the new rule and passes on the old code by its nature.
-- Suite on the final code, in four parts: 5,688 passed, 13 skipped, 1 expected failure, none failed. `pyflakes scripts agent tests/test_bull_charge.py`: clean.
-- One slip: the text of this report was written by a short `python3` call outside the lock, while the suite ran. It touched no game file or log.
+  375 of 15,785 decisions differ in the ten fights, 21 of 2,168 in live124, 61 of 2,171 in the mini-boss rooms. The third ram there (live116) came while the recorded dash of 0.75 s before was still recharging. Of the three throws without a dash one had no crouch in view and two came within 0.2 s of its first look.
+- **False alarms** (`due.py`, the eleven fights): the throw's dash came due in six throws, 0.12 to 0.27 s before each hit, and never otherwise.
+- **Decision time**, 99th percentile, main and new: 3.00 and 3.20 ms in the ten fights, 2.7 ms for new in live124 (main 2.7). Repeated runs of the same code differ by 0.2 ms.
+- **Model** (`sim2.py`; not evidence), corrected as below, 80 s a fight, seeds not used before, a ram counted at a third of its 22 HP so that main loses by charges what was recorded (5 of 15 hit):
+
+| | fights | HP lost, main | new | difference | swings landed |
+|---|---|---|---|---|---|
+| he turns back at once after passing | 200 | 135.6 | 116.4 | -19.2 +- 3.5 | -0.2 +- 0.4 |
+| he does not turn back | 200 | 133.1 | 111.2 | -21.9 +- 3.4 | -2.6 +- 0.5 (4%) |
+| slow decisions (0.15 s), turns back | 120 | 151.0 | 135.7 | -15.3 +- 4.9 | -0.1 +- 0.4 |
+| neither move | 20 | 125.0 | 125.0 | 0 | 0 |
+
+  Charges that touch him: 373 of 376 to 238 of 371, or 336 of 383 to 137 of 380 if he does not turn back; throws 153 of 154 to 46 of 150 (38 of 149). Two earlier seed blocks of 200 gave -12.4 and -15.0 for the same code, so the spread between blocks is larger than one standard error suggests. Fights last the full 80 s, so their length was not measured.
+- **What to expect live:** the two moves cost 25 HP a visit, and that is the ceiling. By the model's shares (charges 36 to 59% fewer, throws about 70% fewer) it would be 14 to 17 HP of 273. This is an inference.
+- Tests: `tests/test_bull_charge.py`, 63. Faults planted (`mutate2.py`, 37 with the control, from both reviewers' lists and for the new parts): all noticed but one, the charge's time limit, which the check for a stop makes superfluous in nearly every case.
+- Suite on the final code, in four parts: 5,811 passed, 13 skipped, 1 expected failure, none failed. `pyflakes scripts agent tests/test_bull_charge.py`: clean.
 
 ### Live check (`310/check.py LIVE..`)
-Base (live114 to live123, ten visits): 5 hits in 15 charges, a hit for each of the 8 throws seen, 273 HP a visit, 13 dashes in the first 0.5 s of a charge.
+Base (live114 to live123, ten visits): 5 hits in 15 charges, a hit for each of the 8 throws seen, 273 HP a visit, 13 dashes in the first 0.5 s of a charge. live124 (one visit): 1 of 1, 0 of 1 (he was out of its reach), 375 HP.
 - 15 charges: pass at 2 hits or fewer, go back at 7 or more.
 - 8 throws: pass at 4 hits or fewer; at 8 of 8 the throw's rule does nothing and goes.
-- Go back also if he loses clearly more HP a visit over five visits with no other cause.
+- Go back also if he loses clearly more HP a visit, or deals a tenth less damage a second to Asterius, over five visits with no other cause.
 
 ### Open
-- Whether a thrown Theseus can still strike after the dash's protection has ended while he passes through the hero: no throw was ever dodged in the logs, so the model's single contact is an assumption.
-- That the hero passes through Asterius with a dash as through others is assumed too; the ram stops at a collision.
-- Two throws came within 0.2 s of the first look at the crouch: nothing in view gives time for these.
-- A second pass within the dash's recharge still hits.
+- No dodge of either move is in the logs. That a dash passes through Asterius is assumed, and so is what he does afterwards: he turned at 6 to 7 rad/s towards a hero in front of him, but in live118 (5031) he ran on for 1.5 s with the hero beside or behind him.
+- The dash's window for a throw is about as long as one decision, so some 30% still hit in the model.
+- Theseus who looks at Asterius with the hero right behind him cannot be told from one who looks at the hero: the dash may then come too early.
+- `MinotaurTheseusSlam` has the same crouch and is aimed at Theseus. No log shows one; the rule would spend a dash on it at most.
+- The rule for the throw rests on nine throws, of which two or three show each way he comes to it.
+
+## Reviews
+Codex and Antigravity at 793f02ac, both "merge after fixes". Tested on `integration` (a1c1370b).
+1. **Gap at the start of a run, late poses: fixed.** Wind-up, run and stop are kept apart (`_Rush`). The launch after the pose gives the start, motion since then shows that he runs, a stop or another pose ends it. A pose he came upon counts as one that may end at any moment.
+2. **Weapon after the dash: fixed,** as in 311 but for these two dashes only. The buttons are tested, also with the cue gone and with the rail.
+3. **False cues: fixed.** A wind-up gone 0.1 s too soon is broken off; one dash a crouch unless he walks up anew; another pose ends the pair; the lanes end with their threat.
+4. **Throw before its time: fixed.** What tells it is that he walks up or turns during the crouch and then stands, or has just thrown his spear. The crouch's age does not (throws came 0.05 to 3 s into it). In both windows named (live119, live124) there is no early dash and the cast is no longer lost.
+5. **Way out that flips: fixed.** The lane lies 40 units to the side he is not walking to, and keeps to it.
+6. **Out of reach, rail: fixed.**
+7. **Reset, empty bar, Slam: fixed or noted above.**
+8. **Model: corrected, with one difference.** Contact goes on while he is immune, and the throw's half-width is 200. The run however still ends at the first touch without a dash, at 110 units and not at the box's 200: in the logs he stops at the hero's body, and the ram leaves at 112 to 50 units (live119 1822.38, live120 3358.66, live123 3426.36), mostly without damage. The old model's -47.6 HP was mostly these faults.
+9. **Tests: done,** see above.
+
+Found on the way: walking away through the whole wind-up cost 1.8 to 4.0 swings a fight in the corrected model (200 fights each), so he now fights on until 0.45 s before.
