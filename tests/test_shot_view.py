@@ -327,9 +327,24 @@ def test_gate_5_no_rows_while_a_boon_may_slow_the_shot(grid, traits):
     assert not any(Game(launch(), traits=traits).until(12).values())
 
 
+CHILL = [{"name": "DemeterSecondaryTrait", "god": "Demeter"}]
+
+
+@pytest.mark.parametrize("weapon,fields", [(WITCH, {}), (SPREADER, {}), ("RangedBurrowerWeapon", {})])
 @pytest.mark.parametrize("name", ["DemeterWeaponTrait", "DemeterRushTrait", "DemeterShoutTrait"])
-def test_gate_5_demeters_chill_hides_no_shot(grid, name):
-    assert Game(launch(), traits=[{"name": name, "god": "Demeter"}]).until(10.5)[10.5]
+def test_gate_5_demeters_chill_hides_no_checked_shot(grid, name, weapon, fields):
+    game = Game({**launch(weapon=weapon), **fields}, traits=[{"name": name, "god": "Demeter"}])
+    assert game.until(10.5)[10.5]
+
+
+@pytest.mark.parametrize("weapon,projectile", [("ArcherTrapWeapon", "ArcherTrapWeapon"), ("HydraDart", "HydraDart"),
+                                               ("RangedBurrowerWeaponElite", "RangedBurrowerWeapon"),
+                                               ("SawTrapWeapon", "SawTrapWeapon")])
+def test_gate_5_chill_hides_the_shots_not_checked_with_it(grid, weapon, projectile):
+    fired = {**launch(weapon=weapon, x=-700), "projectile": projectile}
+    assert any(Game(fired).until(11).values())
+    for traits in (CHILL, [{"name": "DemeterRushTrait"}], [{"name": "Any", "god": "Demeter"}]):
+        assert not any(Game(fired, traits=traits).until(11).values())
 
 
 @pytest.mark.parametrize("gap", ["frames", "lost", "error", "absent"])
