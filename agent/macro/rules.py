@@ -134,11 +134,12 @@ def _hp_fraction(hero: dict) -> float | None:
 
 _FOOD = "RoomRewardHealDrop"
 _HEART = "RoomRewardMaxHealthDrop"
-_RUN_UPGRADES = {
+_GOD_BOON_MENUS = {
     "AphroditeUpgrade", "AresUpgrade", "ArtemisUpgrade", "AthenaUpgrade",
     "DemeterUpgrade", "DionysusUpgrade", "HermesUpgrade", "PoseidonUpgrade",
-    "ZeusUpgrade", "TrialUpgrade", "StackUpgrade", "WeaponUpgrade",
+    "ZeusUpgrade",
 }
+_RUN_UPGRADES = _GOD_BOON_MENUS | {"TrialUpgrade", "StackUpgrade", "WeaponUpgrade"}
 
 
 def preboss_shop(name: str | None) -> bool:
@@ -602,6 +603,35 @@ def boon_decision(menu: dict | None, tray=None, *, hero: dict | None = None,
         return None, None, baseline
     band, card = best
     return card, band, baseline
+
+
+def should_reroll_boon(menu: dict, hero: dict, *, biome: str | None,
+                     use_special: bool = False) -> bool:
+    """Spend one die on a weak god offer. Save it for another menu if the price rises."""
+    button = menu.get("reroll") or {}
+    if (menu.get("subject") not in _GOD_BOON_MENUS or button.get("cost") != 1
+            or button.get("usable") is not True or button.get("x") is None or button.get("y") is None):
+        return False
+    options = [card for card in menu.get("options") or () if not card.get("locked")]
+    if not options:
+        return False
+    for card in options:
+        name = card.get("name")
+        if name == _DIVINE_DASH:
+            return False
+        if (card.get("duo") or card.get("rarity") == "Legendary") and not (
+                menu["subject"] == "PoseidonUpgrade" and name == "FishingTrait"):
+            return False
+    traits = _tray_by_name(hero.get("traits"))
+    owned = [*traits, *((card.get("replaces") or {}).get("name") for card in options)]
+    # An exchange can reveal an occupied slot when the tray is hidden.
+    occupied = {_slot(name, traits) for name in owned}
+    if "Melee" not in occupied and any(_slot(card.get("name"), traits) == "Melee" for card in options):
+        return False
+    if "Rush" not in occupied and any(card.get("name") == "AphroditeRushTrait" for card in options):
+        return False
+    _, band, _ = boon_decision(menu, hero.get("traits"), hero=hero, biome=biome, use_special=use_special)
+    return band is None or band < 40
 
 
 # Least harmful first, for a menu whose every card the rules refuse (a boon

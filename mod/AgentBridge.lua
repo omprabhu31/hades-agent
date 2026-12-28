@@ -1048,7 +1048,10 @@ function Sections.screens(obs, info, run)
     obs.boonMenu = { subject = screen.SubjectName, options = options }
     local reroll = comps.RerollPanel
     local label = reroll and liveId(reroll.Id) and AB.RerollLabels[reroll.Id]
-    if label then obs.boonMenu.reroll = { cost = label.amount, usable = label.affordable } end
+    if label then
+      local x, y = loc(reroll.Id)
+      obs.boonMenu.reroll = { cost = label.amount, usable = label.affordable, x = round1(x), y = round1(y) }
+    end
   end
 end
 

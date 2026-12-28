@@ -13,7 +13,8 @@ from agent.input.controller import InputOverride, InputStopped
 
 from . import planner, styx, walkgraph
 from .rules import _SECTORS, boon_decision, choose_door, forced_choice, door_score, last_styx_door, detour_points, door_route, ui_to_window, \
-    preboss_shop, ware_approach_order, ware_is_food, ware_meal_candidate, ware_room, ware_wanted, world_dir_to_movement
+    preboss_shop, ware_approach_order, ware_is_food, ware_meal_candidate, ware_room, ware_wanted, world_dir_to_movement, \
+    should_reroll_boon
 
 
 def allows_geometry_gap_dash(biome):
@@ -85,6 +86,12 @@ MAX_PICKUP_RESTARTS = 3  # rounds of tries on a visit's rewards after the first
 # _press_pickup: longest wait, in game seconds, for a pressed pickup to vanish
 # or open its menu; a god boon's presentation took 1.87 s at 1x in live069.
 PICKUP_CONFIRM_S = 2.6
+# The input block includes 0.3 + 0.8 game seconds of presentation
+# (RoomPresentation.lua and EventPresentation.lua).
+_BOON_REROLL_TIMEOUT = 2.5
+_BOON_REDRAW_TIMEOUT = 10.0
+_BOON_REDRAW_SETTLE = 0.4
+_MAX_BOON_REROLLS = 6
 BLOCKING_PICKUP_RING_RADIUS = 100
 BLOCKING_PICKUP_RING_POINTS = 8
 MAX_BLOCKING_PICKUP_TRIES = 1 + BLOCKING_PICKUP_RING_POINTS
@@ -1530,6 +1537,12 @@ class Macro:
         clean, even with the same cards (review of 19d3dd9)."""
         self._last_pick = None
         self._refused_picks = {}
+        self._rerolled_menu = None
+
+    def reset_boon_rerolls(self) -> None:
+        """The House ends the press budget for the previous escape attempt."""
+        self._boon_reroll_presses = 0
+        self.boon_menu_closed()
 
     def nonware_pickup_seconds(self) -> float:
         """Time the last collect_pickups call spent on ordinary pickups, which
@@ -1553,8 +1566,74 @@ class Macro:
         if deadline is not None:
             self._shop_deadline = deadline + seconds
 
-    def pick_boon(self) -> dict | None:
-        obs = self.obs()
+    def _reroll_boon(self, obs: dict, log: dict) -> dict | None:
+        menu = obs.get("boonMenu") or {}
+        subject = menu.get("subject")
+        visit = self._geometry_visit(obs)
+        key = visit, subject
+        presses = getattr(self, "_boon_reroll_presses", 0)
+        if (presses >= _MAX_BOON_REROLLS or getattr(self, "_rerolled_menu", None) == key
+                or getattr(self, "_last_pick", None) is not None
+                or not should_reroll_boon(menu, obs.get("hero") or {},
+                                         biome=(obs.get("room") or {}).get("biome"),
+                                         use_special=self.use_special)):
+            return obs
+
+        def same_menu(seen):
+            current = seen.get("boonMenu") or {}
+            return self._geometry_visit(seen) == visit and current.get("subject") == subject
+
+        button = menu["reroll"]
+        self._rerolled_menu = key  # One attempt even if a later pick is refused or input is interrupted.
+        # An interruption can arrive after mouse-down, so reserve the press
+        # before touching input. The label shows price and affordability.
+        self._boon_reroll_presses = presses + 1
+        log.update(before=menu, after=None, dice_left=None, outcome="interrupted")
+        if not self.click_ui(button["x"], button["y"],
+                             ready=lambda seen: same_menu(seen) and seen.get("boonMenu") == menu):
+            self._boon_reroll_presses = presses
+            self._rerolled_menu = None
+            log.clear()
+            return self.obs()
+
+        started = time.monotonic()
+        deadline = started + _BOON_REDRAW_TIMEOUT
+        settle_until = None
+        saw_redraw = False
+        while True:
+            self._ensure_safe()
+            obs = self.obs()
+            if not same_menu(obs):
+                log["outcome"] = "menu_unavailable"
+                return None
+            after = obs["boonMenu"]
+            cards = after.get("options") or ()
+            now = time.monotonic()
+            if cards:
+                if not saw_redraw and cards != menu["options"]:
+                    saw_redraw = True
+                    settle_until = now + _BOON_REDRAW_SETTLE
+                price = (after.get("reroll") or {}).get("cost")
+                confirmed = saw_redraw or price not in (None, button["cost"])
+                # Price alone can change while the old cards are still drawn.
+                if saw_redraw or now - started >= _BOON_REROLL_TIMEOUT:
+                    log.update(after=after, outcome="confirmed" if confirmed else "unconfirmed")
+                    if not confirmed or (settle_until is not None and now >= settle_until):
+                        return obs
+                    if settle_until is None:
+                        settle_until = now + _BOON_REDRAW_SETTLE
+            else:
+                settle_until = None
+            if now >= deadline:
+                log.update(after=after, outcome="redraw_pending")
+                return None
+            time.sleep(min(0.05, deadline - now))
+
+    def pick_boon(self, *, reroll_log: dict | None = None) -> dict | None:
+        reroll = reroll_log if reroll_log is not None else {}
+        obs = self._reroll_boon(self.obs(), reroll)
+        if obs is None:
+            return None
         hero = obs.get("hero") or {}
         menu = obs.get("boonMenu")
         # Live033: the game refused every click on one hammer card (Double
@@ -1593,7 +1672,17 @@ class Macro:
         if choice is None or choice.get("x") is None or choice.get("y") is None:
             self._refused_picks = refused
             return None
-        self.click_ui(choice["x"], choice["y"])
+        if reroll:
+            # A late redraw during cursor movement can put another card at
+            # the same coordinates. Only count a pick if the click was sent.
+            def ready(seen):
+                return (self._geometry_visit(seen) == options[0]
+                        and seen.get("boonMenu") == obs.get("boonMenu"))
+
+            if not self.click_ui(choice["x"], choice["y"], ready=ready):
+                return None
+        else:
+            self.click_ui(choice["x"], choice["y"])
         self._last_pick = options, choice.get("name")
         self._refused_picks = refused
         return {**choice, "band": band, "rarity_first": baseline, "forced": forced}
