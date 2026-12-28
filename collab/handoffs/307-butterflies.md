@@ -1,5 +1,5 @@
 # 307: the Soul Catchers' butterflies
-Status: IN REVIEW
+Status: DONE (merged 28 December 2026; the live check is open)
 Owner: Claude (lead)
 
 ## Goal
