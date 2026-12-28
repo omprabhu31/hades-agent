@@ -617,7 +617,8 @@ def test_house_dialogue_is_clicked_although_the_hero_counts_as_dead(rig, monkeyp
     monkeypatch.setattr(run_agent.subprocess, "run", lambda *args, **kwargs: None)
     monkeypatch.setattr(run_agent, "HadesCombatEnv", lambda *args, **kwargs: None)
     monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
-        new_visit=lambda: None, pause_shop_budget=lambda _: None, click_ui=lambda *at: clicks.append(at)))
+        new_visit=lambda: None, reset_boon_rerolls=lambda: None,
+        pause_shop_budget=lambda _: None, click_ui=lambda *at: clicks.append(at)))
     rec = SimpleNamespace(dir=tmp_path, start_capture=lambda: None, poll=lambda: None, start_visit=lambda _: None,
                           end_visit=lambda: None)
     vars(rig.args).update(max_minutes=1, max_episodes=0, rooms=1, runs=1, seed=0)
@@ -656,7 +657,8 @@ def test_a_hud_hidden_for_good_does_not_hold_the_hero_in_the_bedroom(rig, monkey
     monkeypatch.setattr(run_agent, "_house_log",
                         lambda *args, **kwargs: logged.append(kwargs["hud"]) if "hud" in kwargs else None)
     monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
-        new_visit=lambda: None, pause_shop_budget=lambda _: None, wake_hud=wakes.append,
+        new_visit=lambda: None, reset_boon_rerolls=lambda: None,
+        pause_shop_budget=lambda _: None, wake_hud=wakes.append,
         hero_xy=lambda: (6033.0, 5010.0), interact=lambda: presses.append(1),
         walk_with_detours=lambda x, y, **kwargs: walks.append((x, y)) or True))
     rec = SimpleNamespace(dir=tmp_path, start_capture=lambda: None, poll=lambda: None, start_visit=lambda _: None,
@@ -716,7 +718,8 @@ def test_no_press_when_the_door_opened_during_the_walk(rig, monkeypatch, tmp_pat
     monkeypatch.setattr(run_agent, "buy_work_orders", lambda *args: {"status": "no_affordable_order"})
     monkeypatch.setattr(run_agent, "_house_log", lambda *args, **kwargs: None)
     monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
-        new_visit=lambda: None, pause_shop_budget=lambda _: None, hero_xy=lambda: (1915.0, 5293.0),
+        new_visit=lambda: None, reset_boon_rerolls=lambda: None,
+        pause_shop_budget=lambda _: None, hero_xy=lambda: (1915.0, 5293.0),
         interact=press, walk_with_detours=walk))
     rec = SimpleNamespace(dir=tmp_path, start_capture=lambda: None, poll=lambda: None, start_visit=lambda _: None,
                           end_visit=lambda: None)
@@ -772,7 +775,8 @@ def test_he_talks_to_nyx_once_a_visit_until_the_mirror_can_be_turned(rig, monkey
     monkeypatch.setattr(run_agent, "buy_work_orders", lambda *args: {"status": "no_affordable_order"})
     monkeypatch.setattr(run_agent, "_house_log", lambda *args, **kwargs: None)
     monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
-        new_visit=lambda: None, pause_shop_budget=lambda _: None, hero_xy=lambda: (0.0, 0.0),
+        new_visit=lambda: None, reset_boon_rerolls=lambda: None,
+        pause_shop_budget=lambda _: None, hero_xy=lambda: (0.0, 0.0),
         interact=press, walk_with_detours=lambda *args, **kwargs: True))
     rec = SimpleNamespace(dir=tmp_path, start_capture=lambda: None, poll=lambda: None, start_visit=lambda _: None,
                           end_visit=lambda: None)

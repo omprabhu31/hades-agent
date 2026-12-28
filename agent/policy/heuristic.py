@@ -32,6 +32,7 @@ from agent.policy import petrify_shots
 from agent.policy import snakestones
 from agent.policy import pits
 from agent.policy import styx
+from agent.policy.butterflies import Butterflies
 from agent.policy.elysium_splitter import SplitterThreat
 from agent.policy.fetch_stones import PICKUP_REACH, StoneFetch, detour_budget
 from agent.policy.pest_bombs import MARKER, THROWERS, PestBombs
@@ -1198,6 +1199,7 @@ _CATCHER_PAUSE = 60  # decisions that he leaves one alone after no way to it was
 # it is dead (EncounterData.lua, CancelSpawnsOnKillAll), so nothing else there
 # is worth a pursuit (handoff 255).
 _ENDLESS_SPAWNER = "FlurrySpawnerElite"
+_CATCHERS = {_CATCHER, _ENDLESS_SPAWNER}
 _ISLAND_SPAWNERS = {"LightSpawner", "FlurrySpawner"}
 # A live080 bank pose took 599 decisions to reach a swing in offline play.
 _SPAWNER_STALL_DECISIONS = 400
@@ -3043,6 +3045,7 @@ class HeuristicPolicy:
         self._witch_ages: dict[tuple, float] = {}
         self._witch_bolts: list[tuple[_RangedZone, float]] = []
         self._witch_flight = WitchBolts()  # outside the Furies' rooms
+        self._butterflies = Butterflies()  # of the Soul Catchers whose cast he saw
         self.witch_volley_steps = True  # handoff 145; off only for replay baselines
         # Per elite Witch: [charge start, latest release since, Witch position, aim point].
         self._witch_volleys: dict[tuple, list] = {}
@@ -3179,6 +3182,7 @@ class HeuristicPolicy:
             self._witch_ages.clear()
             self._witch_bolts.clear()
             self._witch_flight.reset()
+            self._butterflies.reset()
             self._witch_volleys.clear()
             self._lob_zones.clear()
             self._dive_charges.clear()
@@ -9286,16 +9290,8 @@ class HeuristicPolicy:
     def _fury_room(self) -> bool:
         return (self._frame_room[0] or "").startswith("A_Boss")
 
-    def _witch_bolt_step(self, action, obs, position, targets, fuses, *, dodging=False):
-        """Another step if it meets clearly fewer bolts of elite Witches (handoff 294).
-
-        Not in the Furies' rooms, whose rules reckon with the lanes above.
-        Casts, dashes and Calls are kept. If he is `dodging` another shot, he
-        does not stop for a bolt, and his way out changes only for much."""
-        move, button, aim = action
-        bolts = self._witch_flight.flying(self._game_now) if position is not None else []
-        if not bolts or button not in (IDLE, ATTACK):
-            return action
+    def _open_ways(self, obs, position, fuses):
+        """`clear(heading, distance, dash)`: whether a way is open and leads into no other threat's lane."""
         check, view, traps = self._ranged_walk_check, self._lava_view, walkgraph.trap_zones(obs)
         excluded = self._failed_moves - self._unknown_terrain_failures
         guard = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds + COMBAT_GUARD_STEP - _RANGED_WALK_STRIDE)
@@ -9325,6 +9321,11 @@ class HeuristicPolicy:
                     and (view is None or not view.intervals(position, last))
                     and (check is None or check(choice)))
 
+        return clear
+
+    def _step_goal(self, action, obs, position, targets):
+        """(unit vector he wants to go, whether he fires the Rail)."""
+        move, button, _ = action
         place = unit_position(targets[0][3]) if targets else None
         firing = button == ATTACK and rail.held(obs.get("hero") or {})  # breaking off costs him a round, not a swing
         if move and button == IDLE:
@@ -9336,17 +9337,52 @@ class HeuristicPolicy:
             goal = (place[0] - position[0]) / gap, (place[1] - position[1]) / gap
         else:
             goal = 0.0, 0.0
+        return goal, firing
+
+    def _butterfly_step(self, action, obs, position, targets, fuses):
+        """Another step if it meets clearly fewer of a Soul Catcher's butterflies (handoff 307).
+
+        Not in place of a dodge: a butterfly costs less than most of what he dodges,
+        and where he stands still for a dodge he does so on purpose."""
+        move, button, aim = action
+        if button not in (IDLE, ATTACK) or not self._butterflies.near(position):
+            return action
+        goal, firing = self._step_goal(action, obs, position, targets)
+        ready = self._protective_dash_ready and self._previous_button != DASH
+        found = self._butterflies.step(
+            position, {choice: combat_direction(choice - 1) for choice in range(1, AIM_SECTORS + 1)},
+            move, button == ATTACK and not firing, goal, self._open_ways(obs, position, fuses),
+            self.config.dash_distance if ready else None, firing)
+        if found is None:
+            return action
+        return self._shot_step(found, aim)
+
+    def _shot_step(self, found, aim):
+        self.reflex_movement = self._ranged_walk = True
+        self._spawn_walks = None
+        self._island_repositioning = False
+        self._following_approach = self.approach_pulse = False
+        return found[0], DASH if found[1] else IDLE, aim
+
+    def _witch_bolt_step(self, action, obs, position, targets, fuses, *, dodging=False):
+        """Another step if it meets clearly fewer bolts of elite Witches (handoff 294).
+
+        Not in the Furies' rooms, whose rules reckon with the lanes above.
+        Casts, dashes and Calls are kept. If he is `dodging` another shot, he
+        does not stop for a bolt, and his way out changes only for much."""
+        move, button, aim = action
+        bolts = self._witch_flight.flying(self._game_now) if position is not None else []
+        if not bolts or button not in (IDLE, ATTACK):
+            return action
+        clear = self._open_ways(obs, position, fuses)
+        goal, firing = self._step_goal(action, obs, position, targets)
         ready = self._protective_dash_ready and self._previous_button != DASH
         found = self._witch_flight.step(
             bolts, position, {choice: combat_direction(choice - 1) for choice in range(1, AIM_SECTORS + 1)},
             move, button == ATTACK and not firing, goal, clear, self.config.dash_distance if ready else None, dodging)
         if found is None:
             return action
-        self.reflex_movement = self._ranged_walk = True
-        self._spawn_walks = None
-        self._island_repositioning = False
-        self._following_approach = self.approach_pulse = False
-        return found[0], DASH if found[1] else IDLE, aim
+        return self._shot_step(found, aim)
 
     def _ranged_threats(self, position, facing, targets):
         """Track visible poses and generic fire cues independently of movement."""
@@ -9369,7 +9405,13 @@ class HeuristicPolicy:
             age = enemy.get("firedAgo")
             if age is None:
                 age = math.inf
-            if name == "LightRangedElite":
+            if name in _CATCHERS:
+                if origin is not None and not enemy.get("lastSeen") and self._cue_view.launch_seen(origin):
+                    self._butterflies.observe(
+                        key, self._game_now, origin,
+                        math.radians(enemy["angle"]) if enemy.get("angle") is not None else _bearing(row, facing) + math.pi,
+                        age if math.isfinite(age) else None, name != _CATCHER)
+            elif name == "LightRangedElite":
                 pose = enemy.get("windup") or {}
                 charging = pose.get("name") == _ELITE_WITCH_CHARGE
                 previous_age = self._witch_ages.get(key, math.inf)
@@ -9503,6 +9545,11 @@ class HeuristicPolicy:
             if key not in witch_ages and key[0] not in self._cue_view.lost:
                 self._witch_flight.dead(key, self._game_now)
         witch_bolts = self._witch_flight.active(self._game_now)
+        catchers = {(row[3].get("id"), row[3].get("name")) for row in targets}
+        for key in self._butterflies.keys():
+            if key not in catchers and key[0] not in self._cue_view.lost:
+                self._butterflies.dead(key)
+        self._butterflies.advance(self._game_now, position)
         # A bolt is still in flight after its caster moves or dies. Keep the
         # early volley guard, then guard only the part the bolt can still reach
         # on the next few decisions. The visible release supplied its axis.
@@ -12606,6 +12653,7 @@ class HeuristicPolicy:
         # The volley step (145) first, then the beam pass (146), which is final.
         action = self._witch_volley_step(action, obs, position, targets, fuses)
         action = self._witch_bolt_step(action, obs, position, targets, fuses)
+        action = self._butterfly_step(action, obs, position, targets, fuses)
         action = self._off_brimstone(obs, position, action, fuses)
         if action == preferred and self._stone_target is not None:
             self._stone_context = targets, fuses, shield_spins

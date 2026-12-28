@@ -1,18 +1,18 @@
-# 309: the elite Witches' shots
+# 309: the Rat Thugs' poison
 Status: IN PROGRESS
 Owner: Grok; reviewed by two others
 
 ## Goal
-Elite Witches (`LightRangedElite`, weapon `LightRangedWeaponElite`) cost him clearly less HP, without longer fights.
+The Rat Thugs of the Temple of Styx (`RatThug`, `RatThugElite`, weapon `RatPoisonShake`) cost him clearly less HP, without longer fights, so that he reaches Hades with more left.
 
 ## Context
-- 881 HP in eleven sessions (live112 to live121, live123), the fourth most of all attacks. Every hit is listed in `runtime/analysis/307/hits/LIVE.jsonl` (room, depth, time, weapon, attacker, HP).
-- What exists: handoffs 294 (timing of a dash by the launch he saw), 163 and 168 (rows for the shots, `obs.shots`, behind six gates), 288, 304; the policy in `agent/policy/heuristic.py` and `agent/policy/*.py`; the export in `mod/AgentBridge.lua`. Read what is done for the ordinary Witches (`LightRanged`) first and find out why the elite ones still hit: other speed, number of shots, salvo, range, launches out of sight, or a rule that names only the ordinary kind.
-- Tools: `runtime/analysis/294/check.py`, `runtime/analysis/regions.py`, `runtime/analysis/hitsum.py LIVE ROOM[:DEPTH] -v`. Logs: `runtime/logs/LIVE.jsonl`, rows {"t","k":"obs","f","d":{"obs","info"}} about 0.05 s apart; game time `info.camera.time`; his decisions in `runs/*LIVE/inputs.jsonl`.
+- 655 HP in the last six full sessions (400 by the elites), though he reached the Temple in only some of them: with the archers and saws there the reason why attempts end in `D_Mini..` and `D_Combat..` rooms. Every hit of eleven sessions is listed in `runtime/analysis/307/hits/LIVE.jsonl` (room, depth, time, weapon, attacker, HP).
+- What exists: 279 and 280 (poison puddles and gas traps of the floor), 278, 287 (crowded Temple rooms: tried and dropped), `agent/policy/styx.py`. Find out first what the attack is (wind-up pose, reach, how long the cloud or puddle lasts, whether the HP go by the blow itself or by the poison afterwards, and what the cure at the basins does for it), what of it is drawn on the screen and known to the policy, and what he does while it is on: swings on, stands in it, or walks back into it.
+- Tools: `runtime/analysis/regions.py`, `runtime/analysis/hitsum.py LIVE ROOM[:DEPTH] -v`, `runtime/analysis/280/*`. Logs: `runtime/logs/LIVE.jsonl` (live114, 116 to 121 and 123 reach the Temple), rows {"t","k":"obs","f","d":{"obs","info"}} about 0.05 s apart; game time `info.camera.time`; his decisions in `runs/*LIVE/inputs.jsonl`.
 - Game data (read only): `~/Library/Application Support/Steam/steamapps/common/Hades/Game.macOS.app/Contents/Resources/Content/{Scripts/*.lua,Game/Weapons/*.sjson,Game/Projectiles/*.sjson}`.
 
 ## Scope
-Work only in `~/projects/hades-309` (branch `fix/309-elite-witches`); own folder `runtime/analysis/309/`.
+Work only in `~/projects/hades-309` (branch `fix/309-rat-poison`); own folder `runtime/analysis/309/`.
 
 ## Hard rules
 - Visible information only: the policy reads `obs`, never `info` or anything a person cannot see on the screen (`AGENTS.md`, rule 5 and the user instructions on estimated shots and on launches seen). When unsure, treat a value as hidden and say so. No precision or foresight well beyond a person's.
