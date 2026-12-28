@@ -18,10 +18,15 @@ def cast(place=(600.0, 0.0), him=(0.0, 0.0), after=2.0, elite=False, step=0.1):
     """The swarm `after` seconds from a cast at `place` that faces him, who stands at `him`."""
     swarm = Butterflies()
     swarm.advance(10.0, him)
-    swarm.observe(KEY, 10.0, place, math.atan2(place[1] - him[1], him[0] - place[0]), 0.0, elite)
     for index in range(round(after / step) + 1):
-        swarm.advance(10.0 + index * step, him)
+        look(swarm, index * step, place, him, elite)
     return swarm
+
+
+def look(swarm, when, place=(3000.0, 0.0), him=(0.0, 0.0), elite=False, key=KEY):
+    """One look at a Catcher that let go at 10.0."""
+    swarm.observe(key, 10.0 + when, place, math.atan2(place[1] - him[1], him[0] - place[0]), when if when < 2 else None, elite)
+    swarm.advance(10.0 + when, him)
 
 
 def open_way(choice, far, dash):
@@ -60,9 +65,56 @@ def test_a_second_look_at_one_cast_is_no_second_cast():
     swarm.observe(KEY, 11.0, (3000.0, 0.0), 0.0, 1.0, False)
     swarm.advance(11.0, (0.0, 0.0))
     assert len(swarm._at) == 5 * module._PARTS
+    swarm.observe(KEY, 11.1, (3000.0, 0.0), math.pi, None, False)
+    swarm.advance(11.1, (0.0, 0.0))
     swarm.observe(KEY, 17.0, (3000.0, 0.0), math.pi, 0.02, False)
     swarm.advance(17.0, (0.0, 0.0))
     assert len(swarm._at) == 6 * module._PARTS  # the last cast had stopped at the fifth
+
+
+def test_only_what_it_lets_go_before_his_eyes():
+    swarm = Butterflies()
+    swarm.advance(10.0, (0.0, 0.0))
+    look(swarm, 1.6)  # he turns to a Catcher that let go a while ago
+    look(swarm, 1.7)
+    assert not len(swarm._at)
+    swarm = cast(place=(3000.0, 0.0), after=1.0)
+    for index in range(11, 21):
+        swarm.advance(10.0 + index * 0.1, (0.0, 0.0))  # it is out of the picture
+    assert len(swarm._at) == 5 * module._PARTS
+    look(swarm, 2.1)
+    look(swarm, 2.3)
+    assert len(swarm._at) == 6 * module._PARTS
+
+
+def test_each_catcher_has_its_own():
+    swarm, other = cast(place=(3000.0, 0.0), after=1.0), (8, "FlurrySpawner")
+    swarm.observe(other, 11.0, (0.0, 3000.0), 0.0, 0.0, False)
+    swarm.observe(KEY, 11.0, (3000.0, 0.0), 0.0, None, False)
+    swarm.advance(11.0, (0.0, 0.0))
+    swarm.dead(KEY)
+    assert len(swarm._at) == module._PARTS and swarm.keys() == {other}
+
+
+def test_how_far_they_fly_and_how_long():
+    for elite, speed in ((False, 200.0), (True, 250.0)):
+        first = cast(place=(3000.0, 0.0), after=0.0, elite=elite)
+        second = cast(place=(3000.0, 0.0), after=1.0, elite=elite)
+        gone = np.hypot(*(second._at[:module._PARTS] - first._at[:module._PARTS]).T)
+        assert 0.95 * speed < gone.max() <= speed + 0.1
+    swarm = cast(place=(9000.0, 0.0), after=0.0)
+    for when in (0.1, 14.9):
+        swarm.advance(10.0 + when, (0.0, 0.0))
+        assert len(swarm._at)
+    swarm.advance(25.1, (0.0, 0.0))
+    assert not len(swarm._at)
+
+
+def test_those_about_to_end_are_let_be():
+    swarm = cast(place=(500.0, 0.0), after=2.2)
+    assert float(swarm.expected([np.zeros((9, 2))])[0]) > module.GAIN
+    swarm._dies[:] = swarm._now + 0.01
+    assert float(swarm.expected([np.zeros((9, 2))])[0]) == 0
 
 
 def test_they_die_with_their_catcher_and_of_age():
@@ -70,7 +122,7 @@ def test_they_die_with_their_catcher_and_of_age():
     assert swarm.near((0.0, 0.0))
     swarm.dead(KEY)
     assert not swarm.near((0.0, 0.0)) and not swarm.keys()
-    swarm = cast(place=(9000.0, 0.0), after=5.0)
+    swarm = cast(place=(9000.0, 0.0), after=5.5)
     swarm.advance(15.9, (0.0, 0.0))
     assert len(swarm._at) == 18 * module._PARTS
     swarm.advance(26.0, (0.0, 0.0))
@@ -114,6 +166,43 @@ def test_his_goal_alone_is_no_reason_for_another_step():
     swarm = cast(place=(900.0, 0.0), after=2.2)
     assert 0.0 < float(swarm.expected([np.zeros((9, 2)) + (-150.0, 0.0)])[0]) + 0.01 < module.GAIN
     assert swarm.step((-150.0, 0.0), WAYS, 0, False, (0.0, -1.0), open_way, None) is None
+
+
+def test_a_way_to_his_goal_must_save_as_much_as_any(monkeypatch):
+    swarm = cast(place=(500.0, 0.0), after=2.2)
+    towards = min(WAYS, key=lambda choice: -WAYS[choice][0])
+    only = lambda choice, far, dash: choice == towards  # into the swarm, where he wants to go
+    assert swarm.step((0.0, 0.0), WAYS, 0, False, (1.0, 0.0), only, None) is None
+    # Of those that do, the one nearer his goal.
+    up = swarm.step((0.0, 0.0), WAYS, 0, False, (0.0, -1.0), open_way, None)[0]
+    down = swarm.step((0.0, 0.0), WAYS, 0, False, (0.0, 1.0), open_way, None)[0]
+    assert WAYS[up][1] < 0 < WAYS[down][1]
+
+
+def test_a_dash_breaks_a_swing_only_for_as_much_as_a_walk(monkeypatch):
+    swarm = cast(place=(500.0, 0.0), after=2.2)
+    alone = float(swarm.expected([np.zeros((9, 2))])[0])
+    share = np.clip((module._TIMES - module._LATENCY) / module._DASH_TIME, 0, 1)[:, None]
+    after = {choice: float(swarm.expected([share * 300.0 * np.asarray(way)], since=module._DASH_SAFE)[0])
+             for choice, way in WAYS.items()}
+    choice = min((choice for choice in WAYS if after[choice] > 0.05), key=after.get)
+    saved = alone - after[choice]
+    assert saved > 0.2
+    this = lambda way, far, dash: dash and way == choice
+    monkeypatch.setattr(module, "DASH_FROM", alone / 2)
+    monkeypatch.setattr(module, "DASH_GAIN", 0.1)
+    monkeypatch.setattr(module, "SWING_GAIN", saved - 0.01)
+    assert swarm.step((0.0, 0.0), WAYS, 0, True, (0.0, 0.0), this, 300.0) == (choice, True)
+    monkeypatch.setattr(module, "SWING_GAIN", saved + 0.01)
+    assert swarm.step((0.0, 0.0), WAYS, 0, True, (0.0, 0.0), this, 300.0) is None
+
+
+def test_the_rail_is_let_go_for_more_than_a_walk_is_changed(monkeypatch):
+    swarm = cast(place=(500.0, 0.0), after=2.2)
+    alone = float(swarm.expected([np.zeros((9, 2))])[0])
+    monkeypatch.setattr(module, "FIRING_GAIN", alone + 0.01)
+    assert swarm.step((0.0, 0.0), WAYS, 0, False, (0.0, 0.0), open_way, None, True) is None
+    assert swarm.step((0.0, 0.0), WAYS, 0, False, (0.0, 0.0), open_way, None, False) is not None
 
 
 def test_a_closed_way_is_not_taken():
@@ -178,13 +267,34 @@ def test_the_policy_forgets_them_when_the_catcher_falls():
 def test_the_mini_boss_casts_faster():
     ordinary, elite = catcher(), catcher(name="FlurrySpawnerElite")
     # Far off, so that none has touched him yet.
-    far = lambda row: lambda when: {**row(when), "x": 1000.0}
+    far = lambda row: lambda when: {**row(when), "x": 790.0}
     assert len(policy_after([far(elite)], looks=9)[0]._butterflies._at) > len(policy_after([far(ordinary)], looks=9)[0]._butterflies._at)
 
 
 def test_a_cast_he_did_not_see_brings_no_swarm():
-    policy, _ = policy_after([catcher(lastSeen=0.5)])
-    assert not policy._butterflies.near((0.0, 0.0))
+    for more in ({"lastSeen": 0.5}, {"x": 820.0}, {"y": 420.0}):
+        policy, _ = policy_after([catcher(**more)])
+        assert not policy._butterflies.keys(), more
+    assert policy_after([catcher(x=790.0)])[0]._butterflies.keys()
+
+
+def test_before_the_first_picture_he_knows_of_no_cast(monkeypatch):
+    from agent.env import camera_view
+    monkeypatch.setattr(camera_view, "picture", lambda view: None)
+    assert not policy_after([catcher()])[0]._butterflies.keys()
+
+
+def test_a_dodge_goes_before_the_butterflies(monkeypatch):
+    policy, _ = policy_after([catcher()])
+    policy._shot_zones = []
+    monkeypatch.setattr(policy, "_evade_ranged", lambda *args, **kwargs: (0, IDLE, 1), raising=True)
+    asked = []
+    monkeypatch.setattr(policy, "_butterfly_step", lambda action, *args: asked.append(action) or action)
+    row = catcher()(1.0)
+    policy.act({"room": {"name": "C_Combat06", "depth": 30, "combat": True}, "enemies": [row],
+                "hero": {"x": 0.0, "y": 0.0, "angle": 0, "hp": 200, "maxHp": 200, "traits": [], "weapon": "SwordWeapon"},
+                "view": {"x": 0.0, "y": 0.0, "halfWidth": 1199, "halfHeight": 674}, "elapsed_frames": 6, "pickups": []})
+    assert not asked
 
 
 def test_a_cast_of_his_own_is_kept():

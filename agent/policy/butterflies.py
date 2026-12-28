@@ -25,6 +25,7 @@ ELITE_SPEED, ELITE_BETWEEN = 250.0, 0.1
 _PARTS = 3                                 # fainter ones for each butterfly
 _TOUCH = 35.0                              # his shape and theirs, by the recorded hits
 _COSTS = 0.42                              # so many of the touches reckoned cost HP in seven sessions
+_AT_ONCE = 0.15                            # a look so soon after the release still saw it
 _NEXT_CAST = 2.5                           # a release sooner after the last cast's start is the same cast
 _DASH_PACE = 900.0                         # units a second: faster than any walk, so he was not to be hurt
 _GOLDEN = 0.6180339887498949               # even spread over the fan, the same in every run
@@ -38,8 +39,9 @@ _WALKS = (0.2, 0.45, 0.8)
 _ROOT = 0.3                                # a swing holds him so long
 _DASH_TIME, _DASH_SAFE = 0.24, 0.29
 GAIN = 0.25                                # touches a walk must save over the step he wants
-SWING_GAIN = 2.0                           # and over a swing, or a dodge that is already on
-PROGRESS = 0.5                             # touches that a step straight towards his goal is worth
+SWING_GAIN = 2.0                           # and over a swing
+FIRING_GAIN = 0.5                          # and over the Rail's fire, which breaking off costs a moment
+PROGRESS = 0.5                             # touches a step straight towards his goal is worth, among those that save enough
 DASH_FROM = 1.2                            # a dash is for more touches than this
 DASH_GAIN = 0.8                            # and must save so many
 
@@ -47,6 +49,8 @@ DASH_GAIN = 0.8                            # and must save so many
 class Butterflies:
     def __init__(self) -> None:
         self._casts: dict = {}   # Catcher -> [start, shots gone, place, facing, elite]
+        self._since: dict = {}   # Catcher in plain view -> since when, without a break
+        self._shown: set = set()  # those in plain view at this look
         self._serial = 0
         self._now = None
         self._position = None
@@ -62,9 +66,11 @@ class Butterflies:
         self.__init__()
 
     def observe(self, key, now, place, facing, fired_age, elite) -> None:
-        """A Catcher he sees; `fired_age` if he has just seen it let go."""
+        """A Catcher in plain view; `fired_age` since it let go, which counts only if he saw it do so."""
+        since = self._since.setdefault(key, now)
+        self._shown.add(key)
         cast = self._casts.get(key)
-        if fired_age is not None and (cast is None or now - fired_age > cast[0] + _NEXT_CAST):
+        if fired_age is not None and now - fired_age >= since - _AT_ONCE and (cast is None or now - fired_age > cast[0] + _NEXT_CAST):
             cast = self._casts[key] = [now - fired_age, 0, place, facing, elite]
         if cast is not None and place is not None:
             cast[2] = place
@@ -83,6 +89,8 @@ class Butterflies:
 
     def advance(self, now, position) -> None:
         """Fly them all on to now, after him along the way he went."""
+        self._since = {key: since for key, since in self._since.items() if key in self._shown}
+        shown, self._shown = self._shown, set()
         before, start = self._now, self._position
         self._now, self._position = now, position
         if before is None or position is None:
@@ -103,7 +111,8 @@ class Butterflies:
             between = ELITE_BETWEEN if cast[4] else BETWEEN
             fresh = []
             while cast[1] < SHOTS and cast[0] + cast[1] * between <= now:
-                for part in range(_PARTS):
+                # Of those it lets go out of his sight he knows nothing.
+                for part in range(_PARTS if key in shown else 0):
                     self._serial += 1
                     spread = 2 * ((self._serial * _GOLDEN) % 1.0) - 1
                     angle = cast[3] + FAN * spread
@@ -137,22 +146,24 @@ class Butterflies:
         close = np.hypot(*(self._at - paths[0, 0]).T) <= (_HERO_SPEED + ELITE_SPEED) * HORIZON + _TOUCH + 100
         at = np.repeat(self._at[close][None], len(paths), axis=0)
         way = np.repeat(self._way[close][None], len(paths), axis=0)
-        pace, total = self._pace[close], np.zeros(len(paths))
+        pace, dies, total = self._pace[close], self._dies[close] - (self._now or 0.0), np.zeros(len(paths))
         there = np.ones(at.shape[:2])
         for index, when in enumerate(_TIMES):
             at, way, gap = _fly(at, way, pace, paths[:, index, None], _STEP)
             if when < since:
                 continue
             # Softer than the shape itself: the parts stand for places in between.
-            touch = np.clip((_TOUCH + 40 - gap) / 50, 0.0, 1.0) * there
+            touch = np.clip((_TOUCH + 40 - gap) / 50, 0.0, 1.0) * there * (dies > when)
             total += touch.sum(axis=1) * (1.0 if when <= 0.45 else 0.6)
             there = there - touch
         return total * _COSTS / _PARTS
 
-    def step(self, position, ways, move, swing, goal, clear, dash, dodging=False):
+    def step(self, position, ways, move, swing, goal, clear, dash, firing=False):
         """(heading, whether to dash) that meets clearly fewer than his own action, or None.
 
-        The arguments are those of `WitchBolts.step`."""
+        The arguments are those of `WitchBolts.step`; `firing` the Adamant Rail."""
+        gain = SWING_GAIN if swing else FIRING_GAIN if firing else GAIN
+
         def progress(choice):
             return PROGRESS * (ways[choice][0] * goal[0] + ways[choice][1] * goal[1])
 
@@ -162,7 +173,7 @@ class Butterflies:
         still = walk((0.0, 0.0), 0.0)
         own = still if swing or not move else walk(ways[move], HORIZON)
         alone = float(self.expected([own])[0])
-        if alone < (SWING_GAIN if swing or dodging else GAIN):
+        if alone < gain:
             return None
         paths, options = [], []
         for choice, way in ways.items():
@@ -174,10 +185,8 @@ class Butterflies:
                 options.append(choice)
         best, least = None, alone
         if paths:
-            gain = SWING_GAIN if swing or dodging else GAIN
-            mine = progress(move) if move and not swing else 0.0
             for hit, choice in zip(self.expected(paths), options):
-                if alone - hit + progress(choice) - mine >= gain:
+                if alone - hit >= gain:
                     score = hit - progress(choice)
                     if best is None or score < best[0]:
                         best, least = (score, choice), float(hit)
@@ -188,7 +197,7 @@ class Butterflies:
                 rushes = [np.asarray(position) + share * dash * np.asarray(ways[choice]) for choice in open_]
                 dashes = [(float(hit) - progress(choice), choice)
                           for hit, choice in zip(self.expected(rushes, since=_DASH_SAFE), open_)
-                          if least - hit >= DASH_GAIN]
+                          if least - hit >= DASH_GAIN and alone - hit >= gain]
                 if dashes:
                     return min(dashes)[1], True
         return None if best is None else (best[1], False)

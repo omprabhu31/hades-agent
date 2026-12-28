@@ -9207,8 +9207,11 @@ class HeuristicPolicy:
             goal = 0.0, 0.0
         return goal, firing
 
-    def _butterfly_step(self, action, obs, position, targets, fuses, *, dodging=False):
-        """Another step if it meets clearly fewer of a Soul Catcher's butterflies (handoff 307)."""
+    def _butterfly_step(self, action, obs, position, targets, fuses):
+        """Another step if it meets clearly fewer of a Soul Catcher's butterflies (handoff 307).
+
+        Not in place of a dodge: a butterfly costs less than most of what he dodges,
+        and where he stands still for a dodge he does so on purpose."""
         move, button, aim = action
         if button not in (IDLE, ATTACK) or not self._butterflies.near(position):
             return action
@@ -9217,7 +9220,7 @@ class HeuristicPolicy:
         found = self._butterflies.step(
             position, {choice: combat_direction(choice - 1) for choice in range(1, AIM_SECTORS + 1)},
             move, button == ATTACK and not firing, goal, self._open_ways(obs, position, fuses),
-            self.config.dash_distance if ready else None, dodging)
+            self.config.dash_distance if ready else None, firing)
         if found is None:
             return action
         return self._shot_step(found, aim)
@@ -9271,11 +9274,11 @@ class HeuristicPolicy:
             if age is None:
                 age = math.inf
             if name in _CATCHERS:
-                if origin is not None:
+                if origin is not None and not enemy.get("lastSeen") and self._cue_view.launch_seen(origin):
                     self._butterflies.observe(
                         key, self._game_now, origin,
                         math.radians(enemy["angle"]) if enemy.get("angle") is not None else _bearing(row, facing) + math.pi,
-                        age if math.isfinite(age) and not enemy.get("lastSeen") else None, name != _CATCHER)
+                        age if math.isfinite(age) else None, name != _CATCHER)
             elif name == "LightRangedElite":
                 pose = enemy.get("windup") or {}
                 charging = pose.get("name") == _ELITE_WITCH_CHARGE
@@ -12412,8 +12415,7 @@ class HeuristicPolicy:
         dodge = evade(ranged, release_dash, rage_spokes=rage_spokes, reserve_dash=reserve_dash)
         if dodge is not None:
             dodge = self._alecto_saw_walk(dodge, obs, position, targets, fuses, threats=ranged)
-            dodge = self._witch_bolt_step(dodge, obs, position, targets, fuses, dodging=True)
-            return self._butterfly_step(dodge, obs, position, targets, fuses, dodging=True)
+            return self._witch_bolt_step(dodge, obs, position, targets, fuses, dodging=True)
         if shield_spins:
             # Earlier reflexes and released attacks keep their choice. The
             # spin uses the same terrain and landing guards when they clear.
@@ -12490,8 +12492,7 @@ class HeuristicPolicy:
                 self._following_approach = self.approach_pulse = self._strafed = False
                 self._strafe_side, self._strafe_steps, self._strafe_move = strafe
                 dodge = self._alecto_saw_walk(dodge, obs, position, targets, fuses, threats=ranged)
-                dodge = self._witch_bolt_step(dodge, obs, position, targets, fuses, dodging=True)
-                return self._butterfly_step(dodge, obs, position, targets, fuses, dodging=True)
+                return self._witch_bolt_step(dodge, obs, position, targets, fuses, dodging=True)
         if self._wave_lanes or self._wave_commitment is not None:
             wave_dodge = self._wave_sidestep(obs, position, preferred, drawn, fuses)
             if position is not None and any(
