@@ -1,18 +1,18 @@
-# 309: the elite Witches' shots
+# 309: the elite bow Shades' rapid fire
 Status: IN PROGRESS
 Owner: Grok; reviewed by two others
 
 ## Goal
-Elite Witches (`LightRangedElite`, weapon `LightRangedWeaponElite`) cost him clearly less HP, without longer fights.
+Elite bow Shades (`ShadeBowUnitElite`, `ShadeBowRangedRapidFire`) and the ones Hades calls up (`ShadeBowUnitSuperElite`, `ShadeBowRangedRapidSalvo`) cost him clearly less HP, without longer fights.
 
 ## Context
-- 881 HP in eleven sessions (live112 to live121, live123), the fourth most of all attacks. Every hit is listed in `runtime/analysis/307/hits/LIVE.jsonl` (room, depth, time, weapon, attacker, HP).
-- What exists: handoffs 294 (timing of a dash by the launch he saw), 163 and 168 (rows for the shots, `obs.shots`, behind six gates), 288, 304; the policy in `agent/policy/heuristic.py` and `agent/policy/*.py`; the export in `mod/AgentBridge.lua`. Read what is done for the ordinary Witches (`LightRanged`) first and find out why the elite ones still hit: other speed, number of shots, salvo, range, launches out of sight, or a rule that names only the ordinary kind.
-- Tools: `runtime/analysis/294/check.py`, `runtime/analysis/regions.py`, `runtime/analysis/hitsum.py LIVE ROOM[:DEPTH] -v`. Logs: `runtime/logs/LIVE.jsonl`, rows {"t","k":"obs","f","d":{"obs","info"}} about 0.05 s apart; game time `info.camera.time`; his decisions in `runs/*LIVE/inputs.jsonl`.
+- 747 HP in eleven sessions (live112 to live121, live123) by the elites, 387 of it (39 hits) in `C_MiniBoss02` alone, where he died in 4 of 10 visits, and 177 HP (20 hits) by Hades' own in three visits to `D_Boss01`. Every hit is listed in `runtime/analysis/307/hits/LIVE.jsonl` (room, depth, time, weapon, attacker, HP).
+- What exists: handoffs 220 and 235 (the ordinary bow Shades' single arrow: a step across the line; passed live), 286 (helpers in Hades' fight), 255 (in `C_MiniBoss02` he goes for the mini-boss Soul Catcher and leaves the Shades). Find out first whether the volley of the elites is known to the policy at all (its pose, the number of arrows, their pace, whether she turns after him between arrows), and what he does while it is on.
+- Tools: `runtime/analysis/220/*`, `runtime/analysis/286/*`, `runtime/analysis/regions.py`, `runtime/analysis/hitsum.py LIVE ROOM[:DEPTH] -v`. Logs: `runtime/logs/LIVE.jsonl`, rows {"t","k":"obs","f","d":{"obs","info"}} about 0.05 s apart; game time `info.camera.time`; his decisions in `runs/*LIVE/inputs.jsonl`.
 - Game data (read only): `~/Library/Application Support/Steam/steamapps/common/Hades/Game.macOS.app/Contents/Resources/Content/{Scripts/*.lua,Game/Weapons/*.sjson,Game/Projectiles/*.sjson}`.
 
 ## Scope
-Work only in `~/projects/hades-309` (branch `fix/309-elite-witches`); own folder `runtime/analysis/309/`.
+Work only in `~/projects/hades-309` (branch `fix/309-elite-bows`); own folder `runtime/analysis/309/`.
 
 ## Hard rules
 - Visible information only: the policy reads `obs`, never `info` or anything a person cannot see on the screen (`AGENTS.md`, rule 5 and the user instructions on estimated shots and on launches seen). When unsure, treat a value as hidden and say so. No precision or foresight well beyond a person's.
