@@ -37,6 +37,7 @@ The walk uses the ordinary evade check with the dash reserved, including when a 
 - The final model is a 28 s minimum slice of the lower second bar, using the existing `tests/offline_hades_fight.py` with paired seeds 31696–31743. An urn appears 0.45 s before breaking at a simulated offset from the hero. Event spacing is 8–14 s, an approximation from the observed breaks, and the model suppresses movement and attack for one second after a hands hit. The beam uses the barrel offset and map occlusion. Mean hands HP/min was 71 to 46, paired change −24.61 (SE 7.64). All damage was 1,251 to 1,191 HP/min, paired change −64.74 (SE 68.60). Landed swings were 32.2 to 30.7/min, paired change −1.63 (SE 0.87); damage per landed swing was 38.80 to 38.81. Those estimates leave the total damage and offence trade-off uncertain. Beam damage is far greater than in the live sample, urn placement is synthetic, and the model omits the live weapon/boon mix and helper fights.
 - The initial commit's replay changed 0/1,369, 11/1,711, 0/1,000 and 21/2,604 decisions in order of session, with no changed dash. Three idle-to-attack changes came after recorded hits in live125. The replay fed back the live input, so these do not count as attack gains. Five of six recorded hands hits had an earlier altered decision, which does not establish saves.
 - Review revision versus `c755193f`: 0, 9, 0 and 33 changed decisions over the same four visits, with no changed dash. At live125 2778.938 it rejects the inbound south walk at 0.359 and 0.251 s before the hit. The recorded positions lie 475 and 379 scaled units from the urn as the hero approaches. The initial implementation only reacted once he was already inside or near the active front. Six baseline attack inputs become other actions across the replay. Three baseline idle-to-attack changes are also observed, but an open-loop attack input measures neither landed swings nor the effect of avoiding a stun. The model above describes the initial rule, with the opening and blast persistence revised here.
+- Re-ran the 48 paired seeds against the policy before the urn rule, using the full one-second blast in the model and the reviewed urn policy in isolation from part B. Hands damage was 81 to 39 HP/min, paired change −41.76 (SE 8.75). Total damage was 1,276 to 1,218 HP/min, paired change −65.45 (SE 72.91). Landed swings were 31.5 to 31.4/min, paired change −0.15 (SE 0.99). The script is `model-review-A316.py 31696 48 cover`. These figures replace the original model as evidence for the revised urn rule.
 
 ## Live check
 
@@ -48,7 +49,28 @@ The historical near-break sample is six events, with five matched hits for 119 H
 
 Run the local analysis from the worktree under `lockf -k runtime/analysis/one.lock nice -n 19 /opt/miniconda3/envs/hades/bin/python -B`. The scratch directory `runtime/analysis/316/` contains the single-pass boss cuts, `replay316.py live119 live121 live124 live125`, `audit316.py live121 live124 live125`, `metrics316.py live119 live121 live124 live125`, `contact-all316.py live121 live124 live125` and `model-stun316.py 31696 48 cover`. No recordings or raw logs belong in the branch.
 
-`-m pytest -q tests/test_styx_fights.py tests/test_hades_helpers.py` passed 147 tests. With the original Styx policy substituted in the same entry point, the urn regression failed at the movement assertion. It attacked in place where the new policy walked west. `-m pyflakes scripts agent tests/test_styx_fights.py` was clean. The full suite is for the lead.
+`-m pytest -q tests/test_styx_fights.py tests/test_hades_helpers.py` passed 147 tests for the first commit and 154 for the urn review. With the original Styx policy substituted in the same entry point, the urn regression failed at the movement assertion. It attacked in place where the new policy walked west. `-m pyflakes scripts agent tests/test_styx_fights.py` was clean for the first commit. The full suite is for the lead.
+
+## Review follow-up B: dash protection near walls
+
+At live121 4238.394, 0.111 s before the first arc hit, W, NW, SW and S failed the full-length terrain check. The four remaining headings scored below the current clearance, which was 0.813. The best full landing was SE at 0.811. S could advance 60 units and improve clearance to 0.888 before the wall. At live125 2768.765, 0.142 s before the mobility hit, E through W on the north side failed full-length terrain; SW, S and SE made clearance worse. NW could advance 60 units and improve clearance from 0.606 to 0.637. The traces identify terrain and the requirement to improve the landing as the blockers. Neither decision was lost to dash cooldown.
+
+When the normal escape fails, a single due, still-pending Hades melee footprint can now use a dash along an improving short path into a mapped wall. The full heading must stay clear of pits, traps and fuses. The fallback is withheld while a beam, known live ring, imminent visible stone burst, hands or drawn shot can interfere. The wall may stop movement inside the footprint, so the expected benefit comes from pressing in time for protection. The ordinary dash search retains first choice.
+
+Replayed all 6,684 decisions on identical recorded inputs with and without the fallback. It selected S+dash 0.111 s before the first arc and NW+dash 0.142 s before the mobility hit. The original follow-ups were SE+dash 0.008 s before the first arc and SW+dash 0.069 s after the mobility hit. Both of those later presses gave way to the newly earlier dash in the same attack. There were zero dash changes outside those two windows. The replay does not predict whether the earlier landing avoids the second arc or whether the controller preserves protection through the impact.
+
+| Fight | Decisions marked due and ready that returned no dash, before → after | Recorded hits within a nominal dash window, before → after |
+|---|---:|---:|
+| live119 | 11 → 11 | 3 → 3 |
+| live121 | 46 → 45 | 5 → 6 |
+| live124 | 4 → 4 | 2 → 2 |
+| live125 | 50 → 48 | 2 → 3 |
+
+The first column counts decisions across all threats marked due by Styx, including cases ineligible for the wall fallback. The second counts dash orders 0.05–0.29 s before the recorded hit on its original trajectory. The contact and terrain traces are in `trace-short-A.jsonl`. Re-run the comparison with `review-B316.py live119 live121 live124 live125` in the same scratch directory and locked environment.
+
+After both review commits, 157 focused tests passed and Pyflakes was clean. The earlier test attempt used a read-only readiness property as fixture setup. The final fixture establishes readiness through the normal policy state.
+
+For a live pass, log at least five eligible wall-limited melee dodges with an open short path and inspect the corresponding clips. At least four should produce a dash 0.05–0.29 s before contact or clear the blow without needing the protection. Revert after any confirmed fallback into a pit, ring or beam, or if two of the five confirmed timely presses still fail because the wall stops the dash. Compare the same melee windows before and after, including the next hit in a combo.
 
 ## Individual hit audit
 

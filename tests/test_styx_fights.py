@@ -3,6 +3,7 @@ import math
 
 import pytest
 
+import agent.policy.heuristic as heuristic
 from agent.env.actions import ATTACK, DASH, IDLE
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
@@ -591,6 +592,34 @@ def test_a_blocked_urn_retreat_yields_to_a_swing(monkeypatch):
     for _ in range(5):
         act(policy, boss, breakables=[urn])
     assert act(policy, boss, breakables=[])[1] == ATTACK
+
+
+@pytest.mark.parametrize("obstacle, button", [("wall", DASH), ("pit", IDLE), ("other attack", IDLE)])
+def test_wall_stopped_hades_dash_keeps_protection_without_entering_a_pit(monkeypatch, obstacle, button):
+    class Arena:
+        geometry = {"gap_polygons": []}
+
+        def terrain_step_clear(self, start, end, **options):
+            return math.dist(start, end) < 130.0
+
+        def _intersecting_polygons(self, start, end, *, kind):
+            return [object()] if math.dist(start, end) >= 130.0 else []
+
+    policy = HeuristicPolicy(infer_stalls=False)
+    frame = obs()
+    policy.act(frame)
+    assert policy._protective_dash_ready
+    wall = Arena()
+    monkeypatch.setattr(policy._combat_approach, "terrain_view", lambda _: (None, wall, (True, False)))
+    if obstacle == "pit":
+        monkeypatch.setattr(heuristic, "gap_step_clear", lambda *args: False)
+    threat = _RangedZone((-150.0, 0.0), 500.0)
+    threats = [threat]
+    if obstacle == "other attack":
+        threats.append(_StoneRing((150.0, 0.0), 125.0, start=(0.0, 0.0), front=50.0))
+    policy._styx.wall_dash_zone = threat
+    action = policy._evade_ranged(threats, frame, (0.0, 0.0), 0.0, [], [], [], True)
+    assert action[1] == button
 
 
 def test_the_two_skulls_thrown_aside_are_dodged_only_where_they_can_turn_to():

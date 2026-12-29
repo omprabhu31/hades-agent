@@ -10007,6 +10007,29 @@ class HeuristicPolicy:
                 return max(candidates)[1], DASH, aim
             return None
 
+        def wall_dash():
+            """Use the dash's protection if a wall cuts short an improving exit."""
+            if (self._frame_room[0] != styx.HADES_ROOM or self._styx.wall_dash_zone is None
+                    or len(threats) != 1 or threats[0] is not self._styx.wall_dash_zone
+                    or not aligned or terrain_unknown or reserve_dash or not self._protective_dash_ready
+                    or self._previous_button == DASH or self._shot_zones or landings or landing_fuses):
+                return None
+            reach = self.config.dash_distance * _LANDING_FRACTIONS[-1]
+            options = []
+            for move in moves:
+                far = endpoint(move, reach)
+                if (terrain_clear(move, reach) or not no_gap(move, reach)
+                        or not _beam_step_clear(position, far, zones, fuses)
+                        or self._walk_clears_walls(obs, position, move, reach)):
+                    continue
+                rank = walk_score(move, guard=walk_stride)
+                if rank is not None and rank > start:
+                    options.append((heading_rank(move, rank), move))
+            if options:
+                self.reflex_movement = self._ranged_walk = True
+                return max(options)[1], DASH, aim
+            return None
+
         # A hit can expose an inaccurate spoke proxy even in a predicted gap.
         stone_damage = damage and not close_damage and bool(self._splitter_cues)
         bombed = any(isinstance(zone, _BombZone) and gap < 1 for zone, gap in zip(threats, initial))
@@ -10042,6 +10065,8 @@ class HeuristicPolicy:
                     (exposed and damage) or stone_damage or close_damage):
                 dash = escape_dash(prefer_away=bool(close_damage and not exposed), allow_equal=not exposed)
                 if dash is not None:
+                    return dash
+                if exposed and release_dash and (dash := wall_dash()) is not None:
                     return dash
             if not exposed:
                 return None

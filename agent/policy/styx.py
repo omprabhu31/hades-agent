@@ -139,6 +139,7 @@ class StyxFights:
         self._hands: list = []  # (place, when the urn broke on screen)
         self._urns_at = -math.inf
         self.urn_escape: list = []
+        self.wall_dash_zone = None
 
     # What is drawn -------------------------------------------------------
 
@@ -527,6 +528,7 @@ class StyxFights:
         `breakables` list records a view of the floor with no urns left."""
         self.fan, self._now, self.dash_for = None, now, math.inf
         self.urn_escape = []
+        self.wall_dash_zone = None
         if position is None:
             return [], False
         before, self._step_from = self._step_from, (now, position)
@@ -548,15 +550,22 @@ class StyxFights:
                 zones.extend(beams)
                 due |= urgent
             elif not attack.held:
-                blows.extend(self._blows(attack, position, now))
+                melee = attack.name == HADES and attack.kind in ("spin", "arc", "thrust", "combo")
+                blows.extend((blow, melee) for blow in self._blows(attack, position, now))
         self._skulls = [skull for skull in self._skulls if now <= skull.launch + self._lasts(skull)]
         for skull in self._skulls:
-            blows.extend(self._blows(skull, position, now))
+            blows.extend((blow, False) for blow in self._blows(skull, position, now))
         rings, ring_due = self._ring_ways(position, now, step, open_ways, dash_ready_in)
         zones.extend(rings)
         due |= ring_due
         inside_windup = False
-        for blow in blows:
+        # A wall-stopped dash may leave him in melee reach. It is only useful
+        # if there is no persistent hazard waiting for the protection to end.
+        wall_dash_safe = (not self._rings and not self._hands and not rings
+                          and not any(a.kind == "beam" for a in self.attacks.values())
+                          and not any(fresh and since + _AMMO_FUSE <= now + _DASH[1]
+                                      for since, _, _, fresh in self._ammo.values()))
+        for blow, melee in blows:
             if blow.left < -0.05 - blow.lasts:
                 continue
             gap = blow.zone.clearance(position, position)
@@ -565,6 +574,8 @@ class StyxFights:
             latest = self._latest(blow.lasts, step)
             urgent = inside and blow.left <= latest + blow.early
             due |= urgent
+            if wall_dash_safe and melee and urgent and blow.left >= 0:
+                self.wall_dash_zone = blow.zone
             if inside and (blow.follows or walk >= blow.left - step):
                 self.dash_for = min(self.dash_for, blow.left)
             # Too deep to walk out: the dash is for the blow. Until then he fights on.
