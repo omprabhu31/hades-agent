@@ -66,7 +66,7 @@ VISIBLE_AGE = {
 }
 FUSE = 0.75  # HarpyLightning Fuse, Game/Projectiles/EnemyProjectiles.sjson
 # A thrown bomb's marker stays until it lands; the bridge takes the row away then.
-FUSES = {"GrenadierWeapon": 2.6}  # the longest flight, from 1,700 units: 2.5 s
+FUSES = {"GrenadierWeapon": 3.2}  # the longest recorded flight, from 2,240 units: 2.86 s
 # Half view about 1066 by 600 units, less a 150-unit camera margin.
 CAMERA_HALF_WIDTH = 910.0
 CAMERA_HALF_HEIGHT = 450.0
