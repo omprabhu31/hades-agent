@@ -126,6 +126,23 @@ def test_after_a_gap_in_view_he_does_not_dash_before_he_knows_which_pair_it_is()
     assert policy._bull_pair.strikes == _BULL_LATE_PAIR and not policy._bull_pair.unsure
 
 
+@pytest.mark.parametrize("out", [False, True])
+def test_a_gap_too_short_for_a_leap_leaves_him_sure_of_the_pair(out):
+    """A slow decision, or Asterius at the picture's edge for a moment (handoff 341)."""
+    policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(16):
+        act(policy, pair(tick / 10, x=700.0), view=0)
+    act(policy, bull(x=700.0, pose=LEAP, ago=0.1), view=0)
+    if out:
+        for _ in range(3):
+            act(policy, bull(x=700.0), view=-1000)
+        act(policy, bull(x=300.0), view=0)
+    else:
+        policy._game_now += 0.35  # nothing came from the game for so long
+    buttons = [act(policy, bull(x=150.0, pose=SWING, ago=ago), view=0)[1] for ago in (0.05, 0.15, 0.25, 0.33)]
+    assert not policy._bull_pair.unsure and policy._bull_pair.strikes == _BULL_LATE_PAIR and DASH in buttons
+
+
 def test_a_lunge_out_of_the_picture_is_no_fall():
     policy = HeuristicPolicy(infer_stalls=False)
     for tick in range(9):

@@ -2011,7 +2011,10 @@ _POOL_REPLAN = 1.0
 _POOL_PATIENCE = 1.5  # without getting nearer, or at the prompt without a cure
 _POOL_REST = 1.0  # then he leaves that pool alone for so long
 _POOL_BODY = 90.0
-_BULL_GAP = 0.3  # out of view for longer, he may have leapt (a leap's wind-up is drawn for 0.41 s)
+_BULL_GAP = 0.3  # not seen for longer, his rush, throw or walk is not followed on
+# Not seen for longer, he may have leapt: 0.41 s of wind-up and 0.26 s in the air,
+# never under 0.66 s in 285 recorded leaps (handoff 341).
+_BULL_UNSEEN = 0.6
 _BULL_COMBO = 6.0  # no combo lasts longer
 _BULL_HITS = 0.2
 _BULL_REACH = 390.0
@@ -7668,7 +7671,7 @@ class HeuristicPolicy:
             pose, fired = bull.get("windup") or {}, bull.get("firedAgo")
             cue, began = pose.get("name"), now - (pose.get("ago") or 0.0)
             last, gap = self._bull_watched
-            self._bull_watched = now, now if -math.inf < last < now - _BULL_GAP else gap
+            self._bull_watched = now, now if -math.inf < last < now - _BULL_UNSEEN else gap
             if cue == _BULL_CRESCENT:
                 self._bull_leaps = None  # that combo ends here
             if cue in (_BULL_SWING, _BULL_LEAP):
