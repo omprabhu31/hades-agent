@@ -35,7 +35,7 @@ One batch with the hand-written policy and the sword (normal speed, Heat 0, no G
 |---:|---:|---:|---|---|---|---|
 | 81 | 79 | 2 | 3 of 3 (Megaera 1, Alecto 2) | 2 of 3 | 2 of 2 | not reached |
 
-The first attempt died at depth 55 in the Temple of Styx, shortly before Hades, mostly to bombs thrown by the armoured Pests (325 is about these); the second died to the Hydra; the third had just beaten Theseus and Asterius when the time was up. Merged since: poisoned by the Temple's rats, it now dashes across a pit to a cure pool on the other side, and waits there until the puddles it knows of have dried (324).
+The first attempt died at depth 55 in the Temple of Styx, shortly before Hades, mostly to bombs thrown by the armoured Pests (325 is about these); the second died to the Hydra; the third had just beaten Theseus and Asterius when the time was up. Merged since: poisoned by the Temple's rats, it now dashes across a pit to a cure pool on the other side, and waits there until the puddles it knows of have dried (324). Against the mini-boss Soul Catcher in Elysium it now dashes over the pits of the room instead of running round them (322).
 
 ### 29 December 2026 (live126)
 
