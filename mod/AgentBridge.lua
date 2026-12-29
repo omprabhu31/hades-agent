@@ -338,6 +338,7 @@ local function groundWarningState()
   local room = CurrentRun and CurrentRun.CurrentRoom
   local state = AB.GroundWarnings
   if not state or state.room ~= room then return resetGroundWarnings(room) end
+  state.impacts = state.impacts or {}  -- a table left by an older bridge
   return state
 end
 
@@ -2693,7 +2694,10 @@ local function confirmGroundWarning(owner, weapon, kind, args)
     local current = weaponVolley({ Id = owner, Weapon = weapon })
     volleyMatches = volleyMatches and (current == volley or (current == nil and volley == 1))
   end
-  -- A matched target can identify a slot even before the rest of a salvo drains.
+  if god and hasTarget then countGroundWarning(state, source, "eventTarget") end
+  -- With requests still waiting, only an event that names its target proves
+  -- that it is the oldest one's. Without (as documented above) a salvo whose
+  -- events come late publishes nothing; the live check counts how often.
   if queue.suppression or queue.desynchronised or (#queue > 0 and not (god and targetMatches))
     or not request.readable or not request.x
     or not volleyMatches or (hasTarget and not targetMatches) then

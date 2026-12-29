@@ -2315,6 +2315,39 @@ def test_passive_salvo_can_queue_all_seventeen_distinct_slots(lua):
     assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0
 
 
+
+@pytest.mark.parametrize("late", [True, False])
+def test_passive_salvo_without_event_targets_needs_prompt_events(lua, late):
+    """The engine is known to pass a zero target: late events prove nothing, prompt ones do."""
+    lua.globals().fireDelivery = "deferred"
+    lua.globals().late = late
+    lua.execute("""
+      _worldTime = 12
+      fireEnemy = ActiveEnemies[7]
+      fireEnemy.ObjectId = 7
+      passive = "TheseusAthenaUpgradePassive"
+      volleys[passive] = 0
+      local function event(i)
+        FireEvent(fireEnemy, passive, queuedFires[i].volley, "TheseusAthenaBolt", 0, 0)
+      end
+      for i = 1, 5 do
+        locs[51] = { X = 100 + i, Y = 456 }
+        FireWeaponFromUnit({ Weapon = passive, Id = 7, DestinationId = 51 })
+        Destroy({ Id = 51 })
+        if not late then event(i) end
+      end
+      if late then for i = 1, 5 do event(i) end end
+    """)
+    info = lua.eval("select(2, AgentBridge.Snapshot())")
+    assert [row.x for row in info.groundWarnings.values()] == ([] if late else [101, 102, 103, 104, 105])
+    counts = info.groundWarningDiagnostics["7:TheseusAthenaUpgradePassive"]
+    assert counts.eventTarget is None and counts.desync == (5 if late else None)
+
+
+def test_a_state_left_by_an_older_bridge_does_not_break_the_snapshot(lua):
+    lua.execute("AgentBridge.Snapshot(); AgentBridge.GroundWarnings.impacts = nil")
+    assert lua.eval("select(2, AgentBridge.Snapshot())").groundWarningImpacts is None
+
 def test_ground_warning_omits_unfired_slots_and_unmatched_launches(lua):
     lua.execute("""
       fireEnemy = ActiveEnemies[7]

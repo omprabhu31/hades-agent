@@ -69,3 +69,9 @@ After enabling verified kinds, compare comparable phase-two fights and report ea
 - From the old logs (`runtime/analysis/342/review-claude/`): launches and deaths are equal in number for every god in eight cuts, with median delays of 0.75, 0.99 and 1.49 s. Athena's 17 and Artemis' 42 slots strike the same places in every salvo (spread 0.0); Poseidon's first slot lies 0 to 13.5 units from the hero at the launch.
 - Artemis' rows depend on a prompt launch callback (all lost as `desync` at 30 ms in the reviewer's simulation, none at 8 ms): compare `published` with `request` in `groundWarningDiagnostics` after a session.
 - Before opening Artemis, measure the planner: 5 to 8 ms a decision with 42 marks beside a running game.
+
+## Second review (Antigravity, 29 December): fix first; done by the lead
+
+- A salvo whose launch callbacks come only after several requests publishes nothing for any god if the event's target is zero, as documented for `FireWeaponFromUnit`. It fails closed and `info.probe163` still holds the launches and strikes, so it does not stop the logging. `groundWarningDiagnostics` now counts `eventTarget`; after the session read `request`, `published`, `desync` and `eventTarget`. If salvos are lost, pair by volley or use the fixed slots before opening a god.
+- A state table left by an older bridge in the same room no longer breaks the snapshot. `GodMarks` skips a kind that is not a string.
+- **Condition for opening any god:** the dodge's dash is checked against walls, traps and shots, but `check_walk` vets only a short walk. The reviewer's cases dashed across a spear lane at 250 units and through Asterius 240 units away (`runtime/analysis/342/review-antigravity/check_harm.py`). The landing and the way of a dash need a check against the spear, the bull, the spin and both bodies first, with tests in which both stand near.

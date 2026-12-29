@@ -12,7 +12,7 @@ class GodMarks:
         self.near = False
         for row in rows:
             kind = row.get("kind")
-            if kind not in THESEUS_STRIKES or kind not in VISIBLE_AGE:
+            if not isinstance(kind, str) or kind not in THESEUS_STRIKES or kind not in VISIBLE_AGE:
                 continue
             fuse, rx, ry = THESEUS_STRIKES[kind]
             age, centre = row.get("age"), unit_position(row)
