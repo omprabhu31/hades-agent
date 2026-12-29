@@ -14,6 +14,8 @@ MAX_DETOUR = 500
 CLOSE_SECONDS = 3.5
 STILL = 12  # a button may still be settling; its height is about ten times this
 
+FOOD_PRICE = 36  # the dearest of nine recorded offers; it gives back about 30% of his health
+
 TONICS = (
     "TemporaryBonusDamageTrait",
     "TemporaryImprovedWeaponTrait",
@@ -28,6 +30,11 @@ TONICS = (
 def shop_reserve(room):
     """One ordinary boon and a meal, or a boon and a Pom in Styx."""
     return 250 if room == "C_PostBoss01" or room.startswith("D_") else 200
+
+
+def _hurt(hero):
+    hp, maximum = hero.get("hp"), hero.get("maxHp")
+    return hero.get("lastStands") == 0 or bool(maximum) and hp is not None and hp <= maximum * 0.6
 
 
 def may_visit(obs, door):
@@ -47,7 +54,9 @@ def may_visit(obs, door):
     # takes precedence over the reserve once one of the three is spent: it gives
     # back half of his health, more than any shop sells for that (handoff 333).
     return money is not None and (money >= shop_reserve(name) + 20
-                                  or hero.get("lastStands") in (0, 1, 2) and money >= 200)
+                                  or hero.get("lastStands") in (0, 1, 2) and money >= 200
+                                  or money >= FOOD_PRICE and _hurt(hero) and hero.get("maxHp")
+                                  and hero.get("hp") is not None and hero["hp"] <= hero["maxHp"] * 0.75)
 
 
 def well_target(obs, door):
@@ -86,7 +95,6 @@ def choose_offer(obs, *, special=False, fights_ahead=True):
     reserve = shop_reserve(room)
     hp, maximum = hero.get("hp"), hero.get("maxHp")
     missing = maximum - hp if hp is not None and maximum else 0
-    hurt = hero.get("lastStands") == 0 or bool(maximum) and hp is not None and hp <= maximum * 0.6
     priority = []
     if menu.get("spentDefiance"):
         priority.append("LastStandDrop")
@@ -100,7 +108,7 @@ def choose_offer(obs, *, special=False, fights_ahead=True):
         if name in active:
             continue
         # A refill, and food for the hurt (about 30 Obols), before next region's boons.
-        floor = 0 if name == "LastStandDrop" or name == "HealDropRange" and hurt else reserve
+        floor = 0 if name == "LastStandDrop" or name == "HealDropRange" and _hurt(hero) else reserve
         for row in menu.get("rows") or ():
             if (row.get("name") != name or row.get("greyed") or row.get("soldOut")
                     or row.get("currency") != "obols" or row.get("cost") is None

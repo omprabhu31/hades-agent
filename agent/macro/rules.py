@@ -249,6 +249,9 @@ def last_styx_door(door: dict, obs: dict) -> bool:
     return door.get("id") == LAST_DOOR and (obs.get("room") or {}).get("name") == HUB
 
 
+PREBOSS_EXITS = (12, 22, 34)  # their doors lead to the room before the boss
+
+
 def _reward_score(door: dict, obs: dict) -> int:
     reward = door.get("reward")
     reward = _RUN_PROGRESS_REWARDS.get(reward, reward)
@@ -289,15 +292,15 @@ def _reward_score(door: dict, obs: dict) -> int:
             return 99
         if money >= 200 and low:
             return 96
-        # The gaps of that rule, live112 to live129 (handoff 333): 27 doors
-        # to a shop left for a fight. A room with a fight cost 44 HP in
-        # Asphodel and 79 in Elysium, but 10 in Tartarus; shops had food or a
-        # Heart in 20 of 28 visits. 92 beats a boon for an empty slot (88),
-        # not a Heart for the hurt (98); 76 beats what is only nice to have.
+        # The gaps of that rule (handoff 333). 92 beats a boon for an empty
+        # slot (88), not a Heart for the hurt (98).
         if money >= 50 and low:
             return 92
         if money >= 200 and hp <= 0.60 and biome in ("Asphodel", "Elysium"):
-            return 76
+            # A room with a fight cost 44 HP in Asphodel and 79 in Elysium, but
+            # 10 in Tartarus. Before the boss both doors lead to a quiet room,
+            # so there a Heart (74) and Hermes (73) are worth more.
+            return 72 if (obs.get("room") or {}).get("depth") in PREBOSS_EXITS else 76
     if reward == "Devotion":
         # The spurned god alone took 110 to 163 HP in four of the five Trials
         # there from live110 to live116, for one boon more: below a shop, gold

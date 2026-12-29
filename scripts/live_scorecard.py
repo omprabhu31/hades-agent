@@ -24,7 +24,7 @@ import tarfile
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from agent.macro.rules import choose_door, door_score
+from agent.macro.rules import PREBOSS_EXITS, choose_door, door_score
 from scripts.megagorgon_metrics import fights as megagorgon_fights
 from scripts.megagorgon_metrics import verdict as megagorgon_verdict
 from scripts.sword_combat_metrics import observations
@@ -261,7 +261,7 @@ def _shop_bonus(obs) -> int:
     if money >= 50 and fraction <= 0.45:
         return 92 - OLD_SHOP_SCORE
     if money >= 200 and fraction <= 0.60 and (obs.get("room") or {}).get("biome") in ("Asphodel", "Elysium"):
-        return 76 - OLD_SHOP_SCORE
+        return (72 if (obs.get("room") or {}).get("depth") in PREBOSS_EXITS else 76) - OLD_SHOP_SCORE
     return 0
 
 

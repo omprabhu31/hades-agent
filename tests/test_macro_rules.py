@@ -292,6 +292,19 @@ def test_the_gaps_of_the_shop_rule(hp, money, biome, other, taken):
                      {"id": 2, "x": 500, "y": 0, "lit": True, "reward": "Shop"}]}
     assert choose_door(obs)["reward"] == taken
 
+@pytest.mark.parametrize("depth, other, taken", [
+    (29, {"reward": "RoomRewardMaxHealthDrop"}, "Shop"),  # live115: a fight for the Heart
+    (34, {"reward": "RoomRewardMaxHealthDrop"}, "RoomRewardMaxHealthDrop"),  # quiet either way
+    (34, {"reward": "StackUpgrade"}, "Shop"), (34, {"reward": "HermesUpgrade"}, "HermesUpgrade"),
+])
+def test_before_a_boss_a_shop_saves_no_fight(depth, other, taken):
+    obs = {"hero": {"x": 0, "y": 0, "hp": 110, "maxHp": 200, "money": 283, "lastStands": 2,
+                    "traits": [{"name": "ZeusWeaponTrait"}, {"name": "BonusDashTrait"}]},
+           "room": {"biome": "Elysium", "depth": depth},
+           "doors": [{"id": 1, "x": 100, "y": 0, "lit": True, **other},
+                     {"id": 2, "x": 500, "y": 0, "lit": True, "reward": "Shop"}]}
+    assert choose_door(obs)["reward"] == taken
+
 
 POT = {"id": 1, "name": "BreakableAsphodel", "x": 100, "y": 35}
 

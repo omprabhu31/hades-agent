@@ -85,7 +85,17 @@ def test_detour_fountain_rewards_and_styx_reserve():
 def test_a_spent_defiance_is_worth_the_walk(pips, money, visits):
     world = room_at_well()  # live126, depth 25: 1 pip, 204 Obols, passed by
     world["hero"].update(lastStands=pips, money=money)
-    assert well.may_visit(world, world["doors"][0]) is visits
+    assert bool(well.may_visit(world, world["doors"][0])) is visits
+
+
+@pytest.mark.parametrize("hp, pips, money, visits", [
+    (46, 1, 120, True),   # live128, depth 25: 114 of 250 health, 120 Obols
+    (60, 3, 36, True), (60, 3, 35, False), (61, 3, 100, False),
+    (75, 0, 36, True), (76, 0, 100, False)])  # with no pip left, if food can heal him
+def test_the_hurt_go_to_the_well_for_food(hp, pips, money, visits):
+    world = room_at_well()
+    world["hero"].update(hp=hp, lastStands=pips, money=money)
+    assert bool(well.may_visit(world, world["doors"][0])) is visits
 
 
 @pytest.mark.parametrize("reaches_prompt", [True, False])
