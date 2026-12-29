@@ -1,5 +1,5 @@
 # 333: what he does for his health between fights
-Status: DONE, for review (not merged, not yet live)
+Status: DONE, merged 2026-12-29 (first live in live131)
 Owner: Antigravity (analysis), Claude (lead, change)
 ## Goal
 He comes to the late bosses with more health and Death Defiances.

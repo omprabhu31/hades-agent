@@ -25,9 +25,19 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107 to live109: 1 of 1 each; live110: Alecto 1 of 1; live111: 2 of 2 and 1 of 1; live112: 1 of 1 each; live113 and live114: Alecto 1 of 1, Tisiphone 2 of 2 each; live115: 1 of 1 each; live116: Tisiphone 2 of 2; live117: Alecto 2 of 2, Tisiphone 1 of 1; live118: Alecto 2 of 2; live119: Alecto 1 of 1, Tisiphone 1 of 1; live120: Alecto 2 of 2, Tisiphone 1 of 1; live121: 1 of 1 each; live122: Alecto 1 of 1; live123: Alecto 2 of 2; live124: Megaera 1 of 1, Alecto 2 of 2; live125: Tisiphone 1 of 1; live126: Tisiphone 1 of 1, Alecto 2 of 2; live127: Megaera 1 of 1, Alecto 2 of 2) |
 | Clear Asphodel, Elysium and the Styx | Asphodel cleared fifty times, the last in live127; Elysium cleared thirteen times in twenty tries at its bosses (live114, live116 to live121, live123 to live127); the Temple of Styx crossed five times, with the sack for Cerberus (live119, live121, live124 to live126) |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet. The policies trained so far saw attack cues from off screen, so they are retired and need retraining |
-| Beat Hades at Heat 0 | **Done on 27 December 2026 (live121), again on 28 December (live125) and on 29 December (live128)**: three wins in six fights against him; not yet reliably. The first (live119) was lost with 16% of the first of his two health bars left, the third (live124) after the agent had come to him on low health, the fifth (live126) at the start of his second bar |
+| Beat Hades at Heat 0 | **Done on 27 December 2026 (live121), again on 28 December (live125) and on 29 December (live128)**: three wins in seven fights against him; not yet reliably. The first (live119) was lost with 16% of the first of his two health bars left, the third (live124) after the agent had come to him on low health, the fifth (live126) at the start of his second bar |
 
-### Latest session: 29 December 2026 (live129)
+### Latest session: 29 December 2026 (live130)
+
+One batch with the sword (normal speed, Heat 0, no God Mode), the first with 327 (the waves of the Hydra's side heads), 330 (a dash at Spreaders whose fans block the way) and 331.
+
+| Fights | Won | Deaths | Fury fights won | Hydra fights won | Theseus and Asterius | Hades |
+|---:|---:|---:|---|---|---|---|
+| 88 | 86 | 2 | 3 of 3 | 3 of 3 | 2 of 2 | 0 of 1 |
+
+The first attempt died in the Styx at depth 50, the second to Hades; the third had just beaten the Hydra when time was up. 3,940 HP were lost in all. In seven fights with Hades the agent has now won three. New for the next session: it goes to shops when it is hurt, buys a Death Defiance before saving for the next shop, and dashes to a much better boat across a strip of lava (333).
+
+### 29 December 2026 (live129)
 
 One short batch with the sword (normal speed, Heat 0, no God Mode): 23 of 23 fights won, Megaera and the Hydra among them, no death, 714 HP lost. It ended after 28 of 105 minutes, because the agent could not walk round a corner to the character in a story room of Elysium and then stopped the whole batch. Both are corrected (331). The walking fault was not confined to that room: it stopped 37 of 525 random test walks. New for the next session: the agent sees the waves of the Hydra's side heads and dashes across them (327).
 
