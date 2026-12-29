@@ -167,11 +167,11 @@ class Looks:
     def __init__(self):
         self.policy = HeuristicPolicy(infer_stalls=False)
 
-    def __call__(self, *rows, frames=2, view=(0.0, 0.0), room="C_Boss01", weapon="SwordWeapon"):
-        self.move, self.button, _ = map(int, self.policy.act({
-            "room": {"name": room, "depth": 36, "combat": True}, "hud": {}, "enemies": list(rows),
-            "hero": {"x": 0.0, "y": 0.0, "angle": 0, "hp": 100, "weapon": weapon}, "elapsed_frames": frames,
-            "view": {"x": view[0], "y": view[1], "halfWidth": 1066, "halfHeight": 600}}))
+    def __call__(self, *rows, frames=2, view=(0.0, 0.0), room="C_Boss01", weapon="SwordWeapon", hp=100, rounds=None):
+        picture = {} if view is None else {"view": {"x": view[0], "y": view[1], "halfWidth": 1066, "halfHeight": 600}}
+        self.move, self.button, self.aim = map(int, self.policy.act({
+            "room": {"name": room, "depth": 36, "combat": True}, "hud": True, "enemies": list(rows),
+            "hero": {"x": 0.0, "y": 0.0, "angle": 0, "hp": hp, "weapon": weapon, "gunAmmo": rounds}, "elapsed_frames": frames, **picture}))
         return self.button
 
     def wants(self, button):
@@ -444,3 +444,187 @@ def test_after_any_other_dash_he_strikes_at_once():
     look()
     look.policy._choose = choose
     assert look.wants(ATTACK)() == ATTACK
+
+
+# Second review
+
+def test_before_the_first_picture_neither_is_read():
+    """Hard rule 5: until then nobody can tell what is in view."""
+    look = Looks()
+    look(bull(140.0, CHARGE, 0.62), view=None)
+    assert look.policy._rush is None and not look.policy._rush_near and not look.policy._rush_due
+    for i, ahead in enumerate((75.0, 50.0, 25.0, 0.0, 0.0)):
+        look(bull(145.0, CROUCH, 0.1 * i), theseus(280.0 + ahead), view=None)
+        assert look.policy._throw is None and look.policy._theseus_at is None and not look.policy._rush_due
+    look = Looks()
+    look(bull(140.0, CHARGE, 0.62))
+    assert look.policy._rush_due
+
+
+def later_due(look, age, x=280.0):
+    due = []
+    for i in range(6):
+        look(bull(145.0, CROUCH, age + 0.1 * i), theseus(x))
+        due.append(look.policy._throw_due)
+    return any(due)
+
+
+@pytest.mark.parametrize("frames, kept", [(4, True), (20, False)])
+def test_what_he_did_before_a_long_gap_tells_nothing(frames, kept):
+    look = Looks()
+    for i, ahead in enumerate((75.0, 50.0, 25.0)):
+        look(bull(145.0, CROUCH, 0.1 * i), theseus(280.0 + ahead))
+    assert look.policy._throw.told
+    look(bull(145.0, CROUCH, 0.2 + 0.05 * frames), theseus(280.0), frames=frames)
+    assert later_due(look, 0.3 + 0.05 * frames) == kept
+
+
+@pytest.mark.parametrize("looks, kept", [(1, True), (6, False)])
+def test_theseus_out_of_view_for_long_has_to_come_anew(looks, kept):
+    look = Looks()
+    for i, ahead in enumerate((75.0, 50.0, 25.0)):
+        look(bull(145.0, CROUCH, 0.1 * i), theseus(280.0 + ahead))
+    for i in range(looks):
+        look(bull(145.0, CROUCH, 0.3 + 0.1 * i), theseus(2000.0))
+    assert later_due(look, 0.3 + 0.1 * looks) == kept
+
+
+def test_his_own_spear_before_a_long_gap_tells_nothing():
+    look = Looks()
+    look(bull(145.0, CROUCH, 0.0), theseus(280.0, windup={"name": AIMS, "ago": 0.7}))
+    look(bull(145.0, CROUCH, 0.5), theseus(280.0, firedAgo=0.45), frames=10)
+    assert look.button != DASH and not later_due(look, 0.6)
+
+
+@pytest.mark.parametrize("dead", ["Theseus", "Minotaur"])
+@pytest.mark.parametrize("bar", [None, 0.0])
+def test_with_one_of_them_dead_there_is_no_throw(dead, bar):
+    look = Looks()
+    age = came(look)
+    assert look.policy._throw is not None
+    rows = {"Minotaur": bull(145.0, CROUCH, age), "Theseus": theseus(280.0)}
+    if bar is None:
+        del rows[dead]
+    else:
+        rows[dead]["hpFrac"] = bar
+    for _ in range(1 if bar is not None else 4):
+        look(*rows.values())
+        assert not look.policy._throw_due
+    assert look.policy._throw is None or not look.policy._throw.told and look.policy._throw.stands is None
+    # Whatever the other one goes on doing.
+    rows = [bull(145.0, CROUCH, age + 0.5)] if dead == "Theseus" else [theseus(280.0)]
+    assert look(*rows) != DASH and not look.policy._throw_due
+
+
+def test_a_boss_out_of_view_for_a_look_is_not_dead():
+    look = Looks()
+    age = came(look)
+    assert DASH in [look(bull(145.0, CROUCH, age + 0.1 * i), theseus(280.0)) for i in range(2)]
+    look(bull(145.0, CROUCH, age + 0.2), theseus(2000.0))
+    assert look.policy._throw.spent  # the dash for this crouch is still made
+
+
+def test_one_who_walks_away_from_asterius_is_not_about_to_be_thrown():
+    look = Looks()
+    for i, short in enumerate((75.0, 50.0, 25.0, 0.0)):
+        look(bull(145.0, CROUCH, 0.1 * i), theseus(290.0 - short))
+        assert not look.policy._throw.told
+    assert not later_due(look, 0.4, 290.0)
+
+
+def test_nor_is_one_who_turns_as_he_walks_away():
+    look = Looks()
+    for i, x in enumerate((215.0, 240.0, 265.0)):
+        look(bull(145.0, CROUCH, 0.1 * i), theseus(x, 100.0))
+    look(bull(145.0, CROUCH, 0.3), theseus(290.0))
+    assert not later_due(look, 0.4, 290.0)
+
+
+def test_nor_is_one_who_came_and_went_on():
+    look = Looks()
+    for i, x in enumerate((250.0, 225.0, 200.0, 225.0, 250.0, 275.0)):
+        look(bull(145.0, CROUCH, 0.1 * i), theseus(x))
+    assert not look.policy._throw.told
+    assert not later_due(look, 0.6, 275.0)
+
+
+def test_a_turn_where_he_stands_tells_it_without_a_walk():
+    look = Looks()
+    for i in range(3):
+        look(bull(145.0, CROUCH, 0.1 * i), theseus(280.0, 100.0))
+    assert later_due(look, 0.3)
+
+
+def test_the_hold_goes_by_the_time_not_by_the_walk():
+    look = Looks().wants(CAST)
+    look(bull(575.0, CHARGE, 0.59))
+    assert look.button == CAST  # there is time
+    look(bull(575.0, CHARGE, 0.69))
+    assert look.policy._rush_near and look.button == IDLE
+
+
+def test_with_slow_decisions_the_dash_is_made_at_the_last_that_helps():
+    look = Looks()
+    for i, ahead in enumerate((187.5, 125.0, 62.5, 0.0)):  # 0.25 s apart
+        look(bull(145.0, CROUCH, 0.25 * i), theseus(280.0 + ahead), frames=5)
+    assert not look.policy._throw_due  # he may only just have come
+    look = Looks()
+    for i, ahead in enumerate((160.0, 97.5, 35.0, 0.0)):
+        look(bull(145.0, CROUCH, 0.25 * i), theseus(280.0 + ahead), frames=5)
+    assert look.button == DASH  # stood for 0.11 s: the next look comes at 0.36 s
+
+
+def test_the_rail_fires_on_while_he_walks_out_of_the_way():
+    """Through the whole policy, with nothing replaced."""
+    look = Looks()
+    look.policy._rail.bomb_at = 0.0
+    rail = dict(weapon="GunWeapon", rounds=12)
+    buttons = []
+    for ago in (0.3, 0.4, 0.5):
+        look.policy._rail.bomb_at = look.policy._game_now  # on cooldown
+        look(bull(240.0, CHARGE, ago), **rail)
+        buttons.append((bool(look.move), look.button))
+    assert look.policy._rush_zones
+    assert buttons[1:] == [(True, ATTACK)] * 2
+    look.policy._rail.bomb_at = -9.0
+    look(bull(240.0, CHARGE, 0.51), **rail)
+    assert look.button == ATTACK  # a bomb would hold him
+    empty = dict(weapon="GunWeapon", rounds=0)
+    look = Looks()
+    for ago in (0.4, 0.5):
+        look.policy._rail.bomb_at = look.policy._game_now
+        look(bull(240.0, CHARGE, ago), **empty)
+    assert look.move and look.button == IDLE
+
+
+def test_in_another_attacks_way_as_well_the_rail_rests():
+    look = Looks()
+    for i, spear in enumerate((dict(windup={"name": AIMS, "ago": 0.7}), dict(firedAgo=0.05),
+                               dict(windup={"name": "TheseusSpearThrow_CatchLoop", "ago": 0.05}))):
+        look.policy._rail.bomb_at = look.policy._game_now
+        look(bull(240.0, CHARGE, 0.3 + 0.1 * i), theseus(-400.0, 0.0, **spear),
+             weapon="GunWeapon", rounds=12)
+    assert look.policy._rush_zones and look.policy._stadium_spear.outbound_at is None  # the spear comes back as well
+    assert look.button == IDLE
+
+
+def test_the_hold_after_the_dash_ends_with_the_room():
+    look = Looks()
+    look(bull(330.0, CHARGE, 0.65))
+    assert look(bull(228.0, firedAgo=0.05)) == DASH
+    look.wants(ATTACK)
+    assert look(room="C_Combat01") == ATTACK
+
+
+@pytest.mark.parametrize("comes", ["charge", "throw"])
+def test_a_hit_meanwhile_does_not_spend_the_dash(comes):
+    look = Looks()
+    if comes == "charge":
+        look(bull(240.0, CHARGE, 0.35))
+        look(bull(240.0, CHARGE, 0.45), hp=80)
+    else:
+        for i in range(3):
+            look(bull(145.0, CROUCH, 0.1 * i), theseus(280.0, 100.0))
+        look(bull(145.0, CROUCH, 0.3), theseus(280.0), hp=80)
+    assert look.policy._rush_zones and not look.policy._rush_due
+    assert look.button != DASH

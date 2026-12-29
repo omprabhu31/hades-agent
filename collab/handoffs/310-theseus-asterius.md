@@ -1,5 +1,5 @@
 # 310: Theseus and Asterius
-Status: DONE (reviewed at 793f02ac, fixed; the live check is open)
+Status: DONE (reviewed at 793f02ac and 23b436d9, fixed; the live check is open)
 Owner: Claude (subagent); reviewed by two others
 
 ## Goal
@@ -48,8 +48,8 @@ Scripts in `runtime/analysis/310/` (ignored by git); eleven fights of live112 an
 ### Change (`agent/policy/heuristic.py`, as it is after the reviews)
 - `_bull_rush`: he fights on in the wind-up until Asterius may arrive within 0.45 s, then keeps clear, and dashes through him when he is 0.2 s away (`_rush_strip`). If the wind-up could not be read, two looks at which he comes on at the pace of a charge count as one.
 - `_pair_throw`: a dash 0.12 s after Theseus has come to stand by the crouched Asterius, turned to the hero (a little later from afar, or if he turned only after he had stopped), or at the end of the crouch.
-- No special or cast while either is about to arrive, no swing either except with the rail; no weapon at all for 0.25 s after the order of a dash made for one of the two.
-- Hard rule 5: drawn poses, places, facings and the health bar, only in view (`lost_sight`, or `drawn` where only his place is asked). What was seen is remembered for a moment.
+- No special or cast while either is about to arrive (for the charge by the time alone), no swing either except with the rail, which fires on while he walks out of the way; no weapon at all for 0.25 s after the order of a dash made for one of the two.
+- Hard rule 5: drawn poses, places, facings and the health bar, only once there is a picture and only in view (`lost_sight`, or `drawn` where only his place is asked). What was seen is remembered for a moment.
 - The charge rule also serves C_MiniBoss01 (same enemy).
 
 ### Checks
@@ -77,8 +77,8 @@ Scripts in `runtime/analysis/310/` (ignored by git); eleven fights of live112 an
 
   Charges that touch him: 373 of 376 to 238 of 371, or 336 of 383 to 137 of 380 if he does not turn back; throws 153 of 154 to 46 of 150 (38 of 149). Two earlier seed blocks of 200 gave -12.4 and -15.0 for the same code, so the spread between blocks is larger than one standard error suggests. Fights last the full 80 s, so their length was not measured.
 - **What to expect live:** the two moves cost 25 HP a visit, and that is the ceiling. By the model's shares (charges 36 to 59% fewer, throws about 70% fewer) it would be 14 to 17 HP of 273. This is an inference.
-- Tests: `tests/test_bull_charge.py`, 63. Faults planted (`mutate2.py`, 37 with the control, from both reviewers' lists and for the new parts): all noticed but one, the charge's time limit, which the check for a stop makes superfluous in nearly every case.
-- Suite on the final code, in four parts: 5,811 passed, 13 skipped, 1 expected failure, none failed. `pyflakes scripts agent tests/test_bull_charge.py`: clean.
+- Tests: `tests/test_bull_charge.py`, 85. Faults planted (`mutate4.py`, 57 with the control, from the reviewers' lists and for the new parts): all noticed but one, the charge's time limit, which the check for a stop makes superfluous in nearly every case.
+- Suite at 23b436d9, in four parts (not run again after the second review's fixes; the lead runs it): 5,811 passed, 13 skipped, 1 expected failure, none failed. `pyflakes scripts agent tests/test_bull_charge.py`: clean.
 
 ### Live check (`310/check.py LIVE..`)
 Base (live114 to live123, ten visits): 5 hits in 15 charges, a hit for each of the 8 throws seen, 273 HP a visit, 13 dashes in the first 0.5 s of a charge. live124 (one visit): 1 of 1, 0 of 1 (he was out of its reach), 375 HP.
@@ -106,3 +106,23 @@ Codex and Antigravity at 793f02ac, both "merge after fixes". Tested on `integrat
 9. **Tests: done,** see above.
 
 Found on the way: walking away through the whole wind-up cost 1.8 to 4.0 swings a fight in the corrected model (200 fights each), so he now fights on until 0.45 s before.
+
+### Second review
+Codex at 23b436d9, "merge after fixes". Tested with `integration` (59dd45a5) merged; "before" is 23b436d9 with the same merge. Each point has a test that fails without its fix.
+1. **No picture yet: fixed.** `_in_sight` reads no row of the two until the visit's first picture. The older rules share the fault and were left: without a picture `_bull_swings` still builds a pair and orders its dash, and the general wind-up reflex still dashes at the charge's pose (tried with `view` absent). `_spin_zones` asks `lost_sight` alone as well (read, not tried).
+2. **Stale or wrong throw: fixed.** After more than 0.3 s without Theseus in view nothing of his walk, his turn or his spear counts; an empty bar ends the throw at once, and a row that is gone does so by the same gap. A walk counts only if at least half of it brings him nearer to Asterius, and a walk elsewhere disarms. The turn (made standing) and the spear stay separate ways.
+3. **Hold: fixed,** by the time to contact alone. **Slow decisions: changed for the throw only.** The dash is now also due if the next decision would come later than 0.30 s after he has come to stand. At 0.25 s a decision that gives 30 of 46 throws against 33 of 45, which is within the noise. The charge already dashes at the last decision that can help: 60 of 119 hit, and 17 of 57 (30 fights) if he does not turn back, so a good part are second passes within the dash's recharge. More would take a second way out for those, and for the throw a dash before he has come to stand, that is on a guess. Not tried, as his real rhythm is about 0.106 s.
+4. **Rail: fixed.** In the lanes of the charge and the throw alone he walks and fires, with the rail's own choice of target, no bomb; in another attack's way as well he does not fire. Tested through the unmodified `act`. The replay of live124 found a crash in the first version of this (the rounds were read from the wrong place, and the test had the same mistake); both are corrected.
+5. **Change of room: fixed.** 6. **Reservation: tested,** for the charge and the throw.
+
+| | before | now |
+|---|---|---|
+| replay, live114 to live123: rams, charges with a known end, throws with a dash in time | 3 of 5, 6 of 12, 6 of 9 | the same; 0 of 15,785 decisions differ |
+| live124 (rail) | 1 of 1 ram | the same; 1 of 2,168 differs: he fires as he walks |
+| live125 (no charge, no throw) | | 0 of 1,789 differ, also against main: no false alarm |
+| C_MiniBoss01, three visits | 2 of 3 rams | the same; 0 of 2,171 differ |
+| model, 200 fights not used before, he turns back: HP lost (main 132.0) | 119.0 | 119.0, no fight differs |
+| the same: charges that hit (main 372 of 374), throws (main 164 of 164) | 223 of 359, 45 of 156 | the same |
+| model, 0.25 s a decision, 60 fights: HP lost | 205.6 | 204.3 (-1.3 +- 3.6) |
+
+Against main the model gives -13.0 +- 3.4 HP a fight on these seeds (-19.2 above), and as many swings landed. The model had sent no picture; `sim3.py` sends one centred on the hero, to all three policies. The six fixes are for cases that the recordings and the model at his rhythm hardly contain, so neither shows a gain from them, nor a loss.

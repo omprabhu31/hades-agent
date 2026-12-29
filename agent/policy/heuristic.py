@@ -2011,6 +2011,7 @@ _PAIR_CROUCH = "Minotaur_Crouch"
 _PAIR_NEAR = 160.0
 _PAIR_FACES = math.radians(15)
 _PAIR_DASH = 0.12, 0.60  # after he has come to stand
+_PAIR_LATEST = 0.30  # a dash ordered later than this comes too late for most throws
 _PAIR_RESTS = 0.30  # after a launch of his own; before that it is no sign of the throw
 _PAIR_WALK = 255.0  # units a second
 _PAIR_TURN = math.radians(10)
@@ -2933,6 +2934,7 @@ class HeuristicPolicy:
         self._rush_near = self._rush_due = False  # one of the two is about to come; and only a dash helps now
         self._throw_due = False
         self._dash_through = False  # the last dash was made for one of the two
+        self._rush_zones: list = []  # this decision's walks out of the way of either
         self._bull_leaps: int | None = None  # leaps since his last pair; None before the first
         self._bull_pose: tuple[str, float, float] | None = None  # his last wind-up, its age and when that was
         self._bull_watched = (-math.inf, -math.inf)  # when he was last in view, and the end of the last gap
@@ -3259,7 +3261,7 @@ class HeuristicPolicy:
             self._stadium_spear = self._stadium_bull = None
             self._bull_pair = self._bull_leaps = self._bull_pose = None
             self._rush = self._throw = self._bull_at = self._theseus_at = None
-            self._bull_runs = 0
+            self._bull_runs, self._dash_through = 0, False
             self._bull_watched = -math.inf, -math.inf
             self._spear_aimed = self._theseus_place = self._spin = None
             self._shield_side, self._shield_blocked = 0, {}
@@ -7253,6 +7255,7 @@ class HeuristicPolicy:
 
     def _stadium_threats(self, obs, position, targets):
         self._bull_due = self._bull_near = self._spin_due = self._rush_near = self._rush_due = self._throw_due = False
+        self._rush_zones = []
         if position is None or self._frame_room[0] not in _BULL_ROOMS:
             return [], False, None
         zones, urgent, walk_spear = [], False, None
@@ -7267,9 +7270,11 @@ class HeuristicPolicy:
         if spins and self._spin.axis is None:
             walk_spear = spins[0]  # a hit meanwhile must not spend the dash
         rush, throw = self._bull_rush(position, targets), self._pair_throw(position, targets)
+        self._rush_near = rush[1]  # by the time alone: the hold begins farther off than the walk
         for zone, near, due in (rush, throw):
             if zone is not None and zone.clearance(position, position) < 1:
                 zones.append(zone)
+                self._rush_zones.append(zone)
                 self._rush_near |= near
                 self._rush_due |= due
                 self._throw_due |= due and zone is throw[0]
@@ -7594,6 +7599,8 @@ class HeuristicPolicy:
                            near=_BULL_REACH - _BULL_BEHIND, forward_reach=ahead), due
 
     def _in_sight(self, targets, name):
+        if not self._cue_view.pictured:
+            return None  # until the first picture nobody can tell what is in view (hard rule 5)
         return next((row[3] for row in targets if row[3].get("name") == name
                      and not self._cue_view.lost_sight(row[3].get("id"))), None)
 
@@ -7682,7 +7689,15 @@ class HeuristicPolicy:
         """Theseus about to be thrown by Asterius: the same three."""
         now, bull, him = self._game_now, self._in_sight(targets, "Minotaur"), self._in_sight(targets, "Theseus")
         nothing = None, False, False
-        last, self._theseus_at = self._theseus_at, None
+        last = self._theseus_at
+        if any(row[3].get("name") in ("Theseus", "Minotaur") and row[3].get("hpFrac") == 0 for row in targets):
+            self._throw = None  # one of them is dead; if his row is gone, the gap below does the same
+            return nothing
+        if self._throw is not None and (last is None or now - last[0] > _BULL_GAP):
+            # What he did before he was out of view for so long tells nothing any more.
+            # (After as long without Asterius' crouch the whole throw is let go below.)
+            self._throw.told, self._throw.walked, self._throw.stands = False, False, None
+            self._throw.speared = -math.inf
         if him is not None and him.get("angle") is not None:
             self._theseus_at = now, unit_position(him), math.radians(him["angle"])
         pose, throw = (bull or {}).get("windup") or {}, self._throw
@@ -7694,7 +7709,7 @@ class HeuristicPolicy:
             throw.seen, throw.age = now, age
         elif throw is not None and (pose or (bull or {}).get("leaping") or now - throw.seen > _PAIR_LETS_GO):
             throw = self._throw = None
-        if throw is None or bull is None or self._theseus_at is None:
+        if throw is None or bull is None or self._theseus_at is None or self._theseus_at[0] != now:
             if throw is not None:
                 throw.stands = None
             return nothing
@@ -7704,24 +7719,29 @@ class HeuristicPolicy:
             if him["windup"].get("name") == _SPEAR_CHARGE:
                 throw.speared = now
             return nothing
-        walks, turns, stopped = False, False, now
+        walks, comes, turns, stopped = False, False, False, now
         if last is not None and 0 < now - last[0] < _BULL_GAP:
             pace = math.dist(place, last[1]) / (now - last[0]) / _PAIR_WALK
             walks = pace > 0.8
-            turns = abs(math.remainder(facing - last[2], math.tau)) > _PAIR_TURN
+            nearer = math.dist(last[1], unit_position(bull)) - math.dist(place, unit_position(bull))
+            comes = walks and nearer > 0.5 * math.dist(place, last[1])
+            turns = (not walks and not throw.walked
+                     and abs(math.remainder(facing - last[2], math.tau)) > _PAIR_TURN)
             # Between the two looks he has gone the rest of his way, or turned where he stood.
-            stopped = (now + last[0]) / 2 + _PAIR_TURNED if turns and pace < 0.1 and not throw.walked else (
+            stopped = (now + last[0]) / 2 + _PAIR_TURNED if turns and pace < 0.1 else (
                 last[0] + (now - last[0]) * min(1.0, pace))
         fired = him.get("firedAgo")
         rests = fired is None or fired >= _PAIR_RESTS
         throw.walked = walks
-        if walks:
+        if comes:
             throw.spent = False  # he comes anew
+        elif walks:
+            throw.told = False  # he goes elsewhere
         # Blows of his own that do not end in the throw (the Wrath's) turn him too.
         speared = fired is not None and abs(now - fired - throw.speared) < 0.2
         if speared:
             stopped = now - fired + _PAIR_RESTS
-        throw.told |= (walks or turns) and rests or speared
+        throw.told |= (comes or turns) and rests or speared
         axis = math.atan2(place[1] - position[1], position[0] - place[0])
         if (walks or not rests or math.dist(place, unit_position(bull)) > _PAIR_NEAR
                 or abs(math.remainder(axis - facing, math.tau)) > _PAIR_FACES):
@@ -7732,7 +7752,10 @@ class HeuristicPolicy:
         if throw.stands is None or now - throw.stands > _PAIR_DASH[1]:
             return nothing
         flight = max(0.0, math.dist(position, place) - _PAIR_STRIKES) / _PAIR_SPEED
-        due = not crouches or now - throw.stands >= _PAIR_DASH[0] + flight
+        stood = now - throw.stands
+        # With slow decisions the next one may come after the blow.
+        due = (not crouches or stood >= _PAIR_DASH[0] + flight
+               or stood + self._decision_seconds > _PAIR_LATEST + flight)
         axis = throw.aside.axis(max(1.0, math.dist(position, place)), axis, self._previous_move)
         return _stadium_lane(place, axis, _PAIR_RANGE, _PAIR_WIDTH), True, due
 
@@ -10294,6 +10317,13 @@ class HeuristicPolicy:
         attack = (None if swing_late or exposed and (room.get("name") in _BULL_ROOMS or self._skull_soon
                                                      or self._blade_near or self._in_styx())
                   else self._ranged_attack(targets, facing, fuses))
+        # The rail's shots hold nobody: he fires on while he walks out of the charge's or the throw's way.
+        fires = exposed and rail.held(obs.get("hero") or {}) and all(
+            gap >= 1 or any(zone is lane for lane in self._rush_zones) for zone, gap in zip(threats, initial))
+        if fires:
+            press = self._rail_press(obs, visible_hud(obs), position, facing, targets, targets, hazards, fuses,
+                                     None, bomb=False)
+            attack = press[2] if press is not None and press[1] == ATTACK else None
         if exposed:
             clear = {move: rank for move in moves if (rank := walk_score(move)) is not None and rank > start}
             # In another hazard as well, the lanes decide: he must not wait there.
@@ -10338,7 +10368,7 @@ class HeuristicPolicy:
                         move = min((distance, steps, choice) for steps, distance, choice in exits
                                    if steps <= shortest + 1)[2]
                 self.reflex_movement = self._ranged_walk = True
-                if attack is not None and self._attack_cooldown == 0 and not guarded_escape:
+                if attack is not None and (fires or self._attack_cooldown == 0) and not guarded_escape:
                     return move, ATTACK, attack
                 return move, IDLE, aim
             if not await_blast and (guarded_escape or self._splitter_cues
@@ -10438,7 +10468,7 @@ class HeuristicPolicy:
             if _safe_to_fire(fuses, targets, stone_aim, line_range=wave,
                              melee_facing=stone_aim * SECTOR_ANGLE):
                 return 0, ATTACK, stone_aim
-        if attack is not None and self._attack_cooldown == 0:
+        if attack is not None and (fires or self._attack_cooldown == 0):
             return 0, ATTACK, attack
         if (not exposed and static is not view and move and button != DASH and not walk_clear(move)
                 and view.intervals(position, endpoint(move, walk_guard), magma_only=True)
@@ -13552,7 +13582,7 @@ class HeuristicPolicy:
             return move, ATTACK, aim
         return None
 
-    def _rail_press(self, obs, hud, position, facing, targets, threats, hazards, fuses, lava):
+    def _rail_press(self, obs, hud, position, facing, targets, threats, hazards, fuses, lava, bomb=True):
         """Shoot from where he stands (handoff 295), or None: nobody to shoot from here.
 
         Every dodge has had its turn already. The ways round a shield and to
@@ -13583,7 +13613,7 @@ class HeuristicPolicy:
             [row for row in close if row not in bosses] or bosses or rows, key=_target_priority)
         aim = aim_sector(_bearing(target, facing))
         loaded = self._rail.loaded(now, hud.get("gunAmmo"))
-        if self._rail.bomb_ready(now) and self._previous_button != SPECIAL:
+        if bomb and self._rail.bomb_ready(now) and self._previous_button != SPECIAL:
             thrown = AIM_RADIUS_FRACTION * 2 * ((obs.get("view") or {}).get("halfHeight") or _RAIL_HALF_HEIGHT)
             ways = sorted(range(AIM_SECTORS), key=lambda way: abs(math.remainder((way - aim) * SECTOR_ANGLE, math.tau)))
             covered = {way: sum(rail.bomb_covers(row[1], row[2], way * SECTOR_ANGLE, thrown) for row in rows) for way in ways}
