@@ -602,3 +602,21 @@ def test_out_of_a_beam_he_does_not_walk_under_a_bomb(monkeypatch):
         return policy._out_of_fans(obs, position, 3, IDLE)[0]
     assert combat_direction(walk(12.0) - 1)[1] >= -0.1
     assert walk(0.0) == 3
+
+
+def test_the_fans_know_of_a_ring_from_this_very_look(monkeypatch):
+    from agent.policy.pest_bombs import MARKER
+    from agent.policy.snakestones import Fan
+
+    policy, known = HeuristicPolicy(), []
+    for k in range(3):
+        obs = frame(0.1 * k, 0.0, 0.0, "SomeoneElse")
+        if k == 2:
+            obs["groundWarnings"] = [{"kind": MARKER, "id": 3, "x": 100.0, "y": 0.0, "age": 0.3}]
+            policy._fans.fans = {9: Fan(-0.8, 0.2, (0.0, 500.0), [90.0])}
+            monkeypatch.setattr(policy._fans, "observe", lambda *a, **k: None)
+            asked = policy._out_of_fans
+            monkeypatch.setattr(policy, "_out_of_fans",
+                                lambda *a: known.append(len(policy._pest_bombs._bombs)) or asked(*a))
+        policy.act(obs)
+    assert known == [1]
