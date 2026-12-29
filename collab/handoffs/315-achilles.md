@@ -1,5 +1,5 @@
 # 315: a talk with Achilles, so that Patroclus takes the Nectar
-Status: IN PROGRESS (merged once the suite is clean; live check open)
+Status: DONE, merged 2026-12-29 (not reviewed, small; the live check is open)
 Owner: Claude (lead)
 ## Finding
 264 gives Patroclus a Nectar for the Broken Spearpoint, which spares about a fifth of the recorded damage. He was met in every session from live118 to live125 and not one gift line was drawn.

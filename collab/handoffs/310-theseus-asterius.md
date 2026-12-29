@@ -1,5 +1,5 @@
 # 310: Theseus and Asterius
-Status: DONE (reviewed at 793f02ac and 23b436d9, fixed; the live check is open)
+Status: DONE, merged 2026-12-29 (reviewed at 793f02ac and 23b436d9; the last fixes tested, not re-reviewed; the live check is open)
 Owner: Claude (subagent); reviewed by two others
 
 ## Goal
