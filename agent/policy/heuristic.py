@@ -32,6 +32,7 @@ from agent.policy import petrify_shots
 from agent.policy import snakestones
 from agent.policy import pits
 from agent.policy import styx
+from agent.policy import theseus_spin
 from agent.policy.butterflies import Butterflies
 from agent.policy.elysium_splitter import SplitterThreat
 from agent.policy.fetch_stones import PICKUP_REACH, StoneFetch, detour_budget
@@ -2070,6 +2071,8 @@ _SPIN_REACH = 470.0  # across the picture, with room for the hero
 _SPIN_FLAT = 0.64  # up and down it is this much shorter
 _SPIN_CLEAR = 640.0  # from him at the launch: walking on from there outruns the lunge
 _SPIN_CLEAR_FLAT = 0.75
+_SPIN_COVER = 0.22  # a dash ordered so long before a strike still protects from it
+_SPIN_BETTER = 0.05  # clearance at the second strike worth another walk
 _SPIN_DASH = (-0.05, 0.15)  # of the time left to a strike
 # Theseus' shield stops everything from the 140 degrees in front of him
 # (InvulnerableCoverage in Enemies.sjson). After a throw or a spin he does not
@@ -2164,6 +2167,18 @@ class _Spin:
     def gone(clock) -> float:
         """How far a free lunge has come so long after the launch."""
         return min(_SPIN_LUNGE, max(0.0, _SPIN_SPEED * (clock - 0.01)))
+
+
+@dataclass(frozen=True)
+class _SpinStrike(_RangedZone):
+    """One strike of the spin, `left` seconds on."""
+    left: float = 0.0
+
+
+@dataclass(frozen=True)
+class _SpinWindup(_RangedZone):
+    """The spin before its launch, which comes in `left` seconds."""
+    left: float = 0.0
 
 
 def _stadium_goals(room, targets):
@@ -7573,7 +7588,7 @@ class HeuristicPolicy:
         # With slow decisions the next one would come too late.
         latest = min(0.24, max(_SPIN_DASH[1], _SPIN_DASH[0] + 0.1 + self._decision_seconds))
         if spin.axis is None:  # the dash is for the blow
-            zone = _RangedZone(spin.origin, _SPIN_CLEAR, y_scale=_SPIN_CLEAR_FLAT)
+            zone = _SpinWindup(spin.origin, _SPIN_CLEAR, y_scale=_SPIN_CLEAR_FLAT, left=max(0.0, -since))
             return [zone], (not spin.late and not waits and _SPIN_STRIKES[0] - since <= latest
                             and zone.clearance(position, position) < 1)
         if him is not None:
@@ -7591,7 +7606,7 @@ class HeuristicPolicy:
                 continue
             on = 0.0 if spin.stopped else max(0.0, spin.gone(at) - spin.gone(clock))
             place = base[0] + on * math.cos(spin.axis), base[1] - on * math.sin(spin.axis)
-            zone = _RangedZone(place, _SPIN_REACH, y_scale=_SPIN_FLAT)
+            zone = _SpinStrike(place, _SPIN_REACH, y_scale=_SPIN_FLAT, left=at - since)
             zones.append(zone)
             due |= at - since <= latest and zone.clearance(position, position) < 1
         return zones, due
@@ -10491,9 +10506,74 @@ class HeuristicPolicy:
         stone_only = stone is not None and len(threats) == sum(map(len, self._splitter_cues.values()))
         self._splitter_only_guard = stone_only and not exposed
 
+        # Theseus' spin on a known floor, with nothing else that calls for the dash.
+        spin_alone = (self._frame_room[0] == _STADIUM and aligned and not terrain_unknown
+                      and not (self._bull_due or self._rush_due or self._shot_zones or self._lightning_drawn
+                               or self._wrath.live(self._game_now)))
+
+        def floor_clear(begin, end):
+            return grid.terrain_step_clear(planner.transform(begin, mirror), planner.transform(end, mirror),
+                                           include_lava=False)
+
+        def spin_dash():
+            """The heading that ends farthest outside the second strike. The dash
+            itself protects from the first, and a wall may cut it short."""
+            strikes = [zone for zone in threats if isinstance(zone, _SpinStrike)]
+            if (not spin_alone or not strikes or strikes[-1].left <= _DASH_SHIELD
+                    or len(strikes) > 1 and strikes[0].left > _SPIN_COVER):
+                return None
+            others = [(zone, gap) for zone, gap in zip(threats, initial) if not isinstance(zone, _SpinStrike)]
+            if any(gap < 1 for _, gap in others):
+                return None  # the ordinary dash gets him out of that one too
+            way = theseus_spin.carried(strikes[-1].left)
+            # Where he will be, and where he is if the hero should stop him.
+            seen = self._spin.seen
+            bosses = [strikes[-1].origin] + ([seen[1]] if seen is not None else [])
+            options = []
+            for move in moves:
+                end = theseus_spin.reach(position, move, way, floor_clear)
+                free = dash_score(move) is not None
+                if (not free and (
+                        landings or landing_fuses or not no_gap(move, self.config.dash_distance * _LANDING_FRACTIONS[-1])
+                        or not _beam_step_clear(position, end, zones, fuses))
+                        or any(zone.clearance(end, end) < 1 for zone, _ in others)):
+                    continue
+                space = min(theseus_spin.room(end, boss) for boss in bosses)
+                options.append((space >= 1, round(space, 2), free, math.cos((move - 1 - away) * SECTOR_ANGLE), move))
+            return max(options)[-1] if options else None
+
+        def spin_walk(chosen):
+            """During its wind-up: another walk than `chosen`, if only that one
+            leads to where a dash gets him out of the second strike."""
+            spin = next((zone for zone in threats if isinstance(zone, _SpinWindup)), None)
+            if spin is None or not spin_alone:
+                return None
+
+            after = partial(theseus_spin.after_walk, position, spin.origin, left=spin.left, clear=floor_clear)
+            best, better = after(chosen) if chosen else 0.0, None
+            others = [(zone, gap) for zone, gap in zip(threats, initial) if zone is not spin]
+            if any(gap < 1 for _, gap in others):
+                return None  # the ordinary walk gets him out of that one
+            before = tuple(sorted(min(1.0, gap) for _, gap in others))
+            bull = self._in_sight(targets, "Minotaur")
+            for move in moves:
+                if best >= theseus_spin.ENOUGH:
+                    break
+                if (move == chosen or (rank := walk_score(move, pairs=others)) is None or rank < before
+                        or bull is not None and theseus_spin.past(
+                            position, move, spin.left + theseus_spin.ORDER + theseus_spin.DASH_LAG, unit_position(bull))):
+                    continue
+                gain = after(move, best=best + _SPIN_BETTER)
+                if gain > best + _SPIN_BETTER:
+                    best, better = gain, move
+            return better
+
         def escape_dash(*, prefer_away=False, allow_equal=False, close_to=None, require_in_range=False):
             if reserve_dash or not self._protective_dash_ready or self._previous_button == DASH:
                 return None
+            if close_to is None and (move := spin_dash()) is not None:
+                self.reflex_movement = self._ranged_walk = True
+                return move, DASH, aim
             candidates = []
             for move in moves:
                 rank = dash_score(move)
@@ -10633,6 +10713,11 @@ class HeuristicPolicy:
                          and rank[0] >= start[0] - 0.05 and rank[1] > start[1]}
             if not clear and terrain_unknown and not guarded_escape:
                 clear = {move: rank for move in moves if (rank := walk_score(move)) is not None}
+            if (move := spin_walk(max(clear, key=lambda move: heading_rank(move, clear[move]), default=0))) is not None:
+                self.reflex_movement = self._ranged_walk = True
+                # It may lead past him, which the zone of the wind-up alone would refuse.
+                self._ranged_walk_check = lambda choice: choice == move or walk_clear(choice)
+                return move, IDLE, aim
             if clear:
                 move = max(clear, key=lambda move: heading_rank(move, clear[move]))
                 if bomber is not None and len(threats) == 1:
