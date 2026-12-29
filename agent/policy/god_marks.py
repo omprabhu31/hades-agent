@@ -7,7 +7,7 @@ from agent.env.observations import unit_position
 
 
 class GodMarks:
-    def __init__(self, rows, position, speed):
+    def __init__(self, rows, position, speed, dash=math.inf):
         self.marks = []
         self.near = False
         for row in rows:
@@ -22,9 +22,12 @@ class GodMarks:
             left = fuse - age
             # The hero's body reaches a little beyond its ground point.
             rx, ry = rx + 15, ry + 15
-            self.near |= math.dist(position, centre) <= rx + speed * left
+            gap = math.dist(position, centre) - rx - speed * left
+            self.near |= gap <= 0
             # A dash out of a nearby mark can reach others beyond walking range.
-            self.marks.append((left, centre, rx, ry))
+            # Those beyond the dash as well cannot hit him: they would only cost time.
+            if gap <= dash:
+                self.marks.append((left, centre, rx, ry))
 
     def strikes(self, _now, way, until, shielded=None, early=0.0):
         hits = 0

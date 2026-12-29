@@ -1984,6 +1984,10 @@ _THESEUS_SPINS = ("TheseusSpearSpin_PreAttack", "TheseusSpinPreview")
 _BULL_CRESCENT = "Minotaur_PreCrescentStrike"
 _BULL_LEAP = "MinotaurAttackSwings_PreAttackLeap"
 _BULL_SWING = "MinotaurAttackSwings_PreAttack"
+# He flies up to 580 and strikes round where he lands. A quarter of the leaps came
+# down 25 degrees or more off the line of the wind-up's first look, and 6 of the 9
+# that hit (of 253, handoff 345): before the take-off no side of him is safe.
+_LEAP_REACH = 780.0
 # Asterius swings in pairs (handoff 227): 51 pairs of five fights fired at these
 # times after the wind-up's start, all within 0.03 s, and 71 of 101 swings hit.
 # The later pair of his five-swing combo has a short wind-up. Exactly one leap
@@ -2112,6 +2116,9 @@ _SHIELD_PATIENCE = 3.0  # if he turns with the hero, no longer than this; then t
 _SPEAR_ROOM = 650.0  # room for a walk to clear the spear after the release (handoff 337)
 _SPEAR_WALK = 480.0  # from nearer than this no walk clears it: straight away from him first
 _SPEAR_NEAR = 600.0  # from farther off, the ordinary approach
+# A dash out of a god's mark comes no nearer to either than this: there Asterius
+# swings, and Theseus' shield is in the way.
+_PAIR_BODIES = {"Minotaur": theseus_spin.BULL, "Theseus": _SHIELD_ORBIT}
 
 
 @dataclass
@@ -3011,6 +3018,7 @@ class HeuristicPolicy:
         self._throw_due = False
         self._dash_through = False  # the last dash is to carry him through a blow, not only out of its way
         self._rush_zones: list = []  # this decision's walks out of the way of either
+        self._stadium_zones: list = []  # all that the pair does at this decision, also where he is clear of it
         self._bull_leaps: int | None = None  # leaps since his last pair; None before the first
         self._bull_leapt = -math.inf  # when the last one began
         self._bull_flew = -math.inf  # when he was last seen in the air
@@ -3355,6 +3363,7 @@ class HeuristicPolicy:
             self._bull_leapt = self._bull_flew = -math.inf
             self._rush = self._throw = self._bull_at = self._theseus_at = None
             self._bull_runs, self._dash_through = 0, False
+            self._rush_zones, self._stadium_zones = [], []
             self._bull_watched = -math.inf, -math.inf
             self._spear_aimed = self._theseus_place = self._spin = None
             self._shield_side, self._shield_blocked = 0, {}
@@ -4492,12 +4501,12 @@ class HeuristicPolicy:
             elif (not self._call_protected and not dodging and not off_spears and not self._throw_due
                   and not (self._bull_near or self._rush_near or self._spin_due)
                   and raw_obs.get("groundWarnings")):
-                marks = GodMarks(raw_obs["groundWarnings"], position, _HERO_SPEED)
+                marks = GodMarks(raw_obs["groundWarnings"], position, _HERO_SPEED, self.config.dash_distance)
                 if marks.near:
                     meant = movement, button
                     movement, button = self._out_of_marks(
                         raw_obs, position, movement, button, marks, 1, 1, check_walk, refused=len(marks.marks) + 1,
-                        ahead=1.5)
+                        ahead=1.5, dash_clear=self._dash_off_the_pair(raw_obs, position))
                     dodging |= (movement, button) != meant
         if position is not None and self._in_styx():
             bombs = self._pest_bombs
@@ -7391,7 +7400,7 @@ class HeuristicPolicy:
     def _stadium_threats(self, obs, position, targets):
         self._bull_due = self._bull_near = self._spin_due = self._rush_near = self._rush_due = self._throw_due = False
         self._mark_due = False
-        self._rush_zones = []
+        self._rush_zones, self._stadium_zones = [], []
         if position is None or self._frame_room[0] not in _BULL_ROOMS:
             return [], False, None
         zones, urgent, walk_spear = [], False, None
@@ -7439,7 +7448,63 @@ class HeuristicPolicy:
         if back is not None:
             zones.append(back)
             walk_spear = walk_spear or back
+        # The two lanes that are turned aside to steer his walk count here as they are aimed.
+        self._stadium_zones = ([zone for zone in zones if not any(zone is lane for lane in self._rush_zones)]
+                               + [self._as_aimed(zone, position) for zone, _, _ in (rush, throw) if zone is not None])
         return zones, urgent, walk_spear
+
+    @staticmethod
+    def _as_aimed(zone, position):
+        """The lane of a charge or a throw without the turn of `_Aside`: straight at the hero."""
+        gap = math.dist(zone.origin, position)
+        if not zone.normals or zone.near or gap < 1:  # a circle, or the strip for the dash: never turned
+            return zone
+        return replace(zone, normals=(((zone.origin[1] - position[1]) / gap, (position[0] - zone.origin[0]) / gap),))
+
+    def _dash_off_the_pair(self, obs, position):
+        """Whether a dash keeps clear of all that Theseus and Asterius do, and
+        of both bodies (handoff 345). For a dash that is not meant for them.
+
+        Such a dash is gone when their blow comes. So it must end outside of
+        everything drawn, also of what he stands in now, and may not lead
+        through anything he is clear of."""
+        now, zones = self._game_now, list(self._stadium_zones)
+        # What `_stadium_threats` leaves out because he fights on or walks for now.
+        if self._bull_pair is not None and self._bull_pair.axis is None:
+            zones.append(_RangedZone(self._bull_pair.origin, _BULL_CLEAR))  # he still turns to the hero
+        if self._rush is not None and not self._rush.launched:  # then the lane counts, until he is past
+            zones.append(_RangedZone(self._rush.place, _BULL_CLEAR))
+        zones += [_RangedZone(unit_position(enemy), _LEAP_REACH) for enemy in obs.get("enemies") or ()
+                  if enemy.get("name") == "Minotaur" and (enemy.get("windup") or {}).get("name") == _BULL_LEAP
+                  and not enemy.get("leaping") and not enemy.get("lastSeen")
+                  and not self._cue_view.lost_sight(enemy.get("id"))]
+        spear = self._stadium_spear
+        if spear is not None and spear.flight is not None and now <= spear.flight_until:
+            zones.append(spear.flight)
+        # He turns with the hero until he lets go: the lane is the one through where the hero is.
+        landed = _SPEAR_DASHED + _SPEAR_WIDTH / _HERO_SPEED  # and has walked out of a lane
+        blind = False
+        for line in self._theseus_lines(obs, position, landed) if self._spear_aimed is not None else ():
+            blind |= line is None
+            if line is not None:
+                place = self._theseus_place
+                zones.append(_stadium_lane(place, math.atan2(line[1], -line[0]),
+                                           max(_SPEAR_RANGE, math.dist(place, position) + _SPEAR_BEHIND), _SPEAR_WIDTH))
+        bodies = [_RangedZone(unit_position(enemy), _PAIR_BODIES[enemy["name"]]) for enemy in obs.get("enemies") or ()
+                  if enemy.get("name") in _PAIR_BODIES and unit_position(enemy) is not None
+                  and not enemy.get("lastSeen")  # a bar that looks empty may be a living one's: the dead have no row
+                  and (not self._cue_view.lost_sight(enemy.get("id")) or self._cue_view.drawn(unit_position(enemy)))]
+        stood = [zone.clearance(position, position) for zone in zones]
+        beside = [min(1.0, body.clearance(position, position)) for body in bodies]
+
+        def clear(move):
+            near, far = (LavaView.end(position, move, self.config.dash_distance * part)
+                         for part in (_LANDING_FRACTIONS[0], _LANDING_FRACTIONS[-1]))
+            return (not blind and all(zone.clearance(position if gap >= 1 else near, far) >= 1
+                                      for zone, gap in zip(zones, stood))
+                    # He may fight right beside one, but the dash goes no nearer.
+                    and all(body.clearance(position, far) >= gap - 1e-6 for body, gap in zip(bodies, beside)))
+        return clear
 
     def _stadium_opportunistic_swing(self, obs, position, facing, targets, goals, fuses, ranged):
         # Keep Asterius as the approach goal. Take a stationary swing at
@@ -8614,7 +8679,7 @@ class HeuristicPolicy:
             # flight his silhouette supplies the forward direction.
             axis = math.atan2(origin[1] - position[1], position[0] - origin[0])
         late = not cue or enemy.get("leaping") or pose.get("ago", 0) >= 0.24
-        return _stadium_lane(origin, axis, 780, 150), late
+        return _stadium_lane(origin, axis, _LEAP_REACH, 150), late
 
     def _hydra_threats(self, position, targets):
         """Slam blasts and Roar lanes; also dead reckons the darts in flight."""
@@ -12425,7 +12490,7 @@ class HeuristicPolicy:
         return best, DASH if dash else IDLE
 
     def _out_of_marks(self, obs, position, movement, button, marks, worth, over, check_walk=None, early=0.0,
-                      refused=None, *, ahead=_WRATH_AHEAD):
+                      refused=None, *, ahead=_WRATH_AHEAD, dash_clear=None):
         """Out from under strikes whose place and time he knows: Theseus' Wrath
         (handoff 274) and the armoured Pest's bombs (275).
 
@@ -12437,7 +12502,8 @@ class HeuristicPolicy:
         What he meant to do stays if it costs no strike more than the best way:
         a swing fits in when he can still leave its marks in time. With `early`
         a way that is clear so many seconds sooner is better than one that is
-        just in time, by half a strike."""
+        just in time, by half a strike. No dash goes along a heading that
+        `dash_clear` refuses."""
         frame = obs.get("room") or {}
         if (button == DASH or frame.get("combat") is not True or obs.get("screen") not in (None, "InGameUI")
                 or self._emergency_move):
@@ -12505,6 +12571,9 @@ class HeuristicPolicy:
             costs = {}
 
             def rank(move):
+                if dash_clear is not None and not dash_clear(move):
+                    costs[move] = math.inf
+                    return math.inf, 0
                 dx, dy = combat_direction(move - 1)
                 length = self.config.dash_distance
 
