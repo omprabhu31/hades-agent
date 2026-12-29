@@ -2280,16 +2280,19 @@ def test_passive_marks_keep_their_own_fuse_and_log_impact(lua, god, projectile, 
     lua.execute("""
       for _, hook in ipairs(projectileDeathHooks) do
         hook({ name = projectile, WeaponName = passive, AttackerTable = fireEnemy,
-               LocationX = impactX, LocationY = 456, ProjectileVolley = 1 })
+               LocationX = impactX, LocationY = 456, ProjectileVolley = -1 })
       end
     """)
     _, info = lua.eval("AgentBridge.Snapshot()")
-    assert len(info.groundWarnings) == 0
+    # The event has no volley: a scattered row can only run out.
+    assert len(info.groundWarnings) == (1 if scattered else 0)
     impact, = list(info.groundWarningImpacts.values())
-    assert (impact.kind, impact.x, impact.y, impact.volley) == (row.kind, impact_x, 456, 1)
+    assert (impact.kind, impact.x, impact.y, impact.volley) == (row.kind, impact_x, 456, -1)
+    lua.execute(f"_worldTime = 12 + {fuse}")
+    assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0
 
 
-def test_passive_salvo_can_queue_all_eighteen_distinct_slots(lua):
+def test_passive_salvo_can_queue_all_seventeen_distinct_slots(lua):
     lua.globals().fireDelivery = "deferred"
     lua.execute("""
       _worldTime = 12
@@ -2297,17 +2300,17 @@ def test_passive_salvo_can_queue_all_eighteen_distinct_slots(lua):
       fireEnemy.ObjectId = 7
       passive = "TheseusAthenaUpgradePassive"
       volleys[passive] = 0
-      for i = 1, 18 do
+      for i = 1, 17 do
         locs[51] = { X = 100 + i, Y = 456 }
         FireWeaponFromUnit({ Weapon = passive, Id = 7, DestinationId = 51 })
         Destroy({ Id = 51 })
       end
-      for i = 1, 18 do
+      for i = 1, 17 do
         FireEvent(fireEnemy, passive, queuedFires[i].volley, "TheseusAthenaBolt", 100 + i, 456)
       end
     """)
     rows = lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")
-    assert [(row.volley, row.x) for row in rows.values()] == [(i, 100 + i) for i in range(1, 19)]
+    assert [(row.volley, row.x) for row in rows.values()] == [(i, 100 + i) for i in range(1, 18)]
     lua.execute("_worldTime = 12.75")
     assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0
 

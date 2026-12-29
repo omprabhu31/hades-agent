@@ -3024,11 +3024,12 @@ if OnProjectileDeath ~= nil and not AB.GroundWarningDeathHook then
       local function matches(warning)
         local spec = TheseusWarnings[warning.kind]
         if spec then
-          -- A scattered strike can only be paired by weapon, owner and volley.
           if warning.owner ~= owner or args.WeaponName ~= warning.weapon or args.name ~= spec.projectile then
             return false
           end
-          if spec.scattered then return type(volley) == "number" and volley >= 0 end
+          -- The event never says which volley ended (-1 in every recording), so
+          -- a scattered strike has nothing to be paired by: its row runs out.
+          if spec.scattered then return false end
         end
         return warning.owner == owner and (spec or warning.kind == args.name) and warning.x
           and (args.WeaponName == nil or args.WeaponName == warning.weapon)
