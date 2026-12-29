@@ -9,6 +9,7 @@ from agent.input import Action, Bounds, Controller, FakeBackend, InputStopped
 from agent.input.controller import DEFAULT_BINDINGS, InputOverride
 from agent.input.quartz import FocusUnavailable, GameWindowNotFound
 from agent.learn import live
+from agent.macro.house import SPEARPOINT
 from scripts import compare_cycles, eval_policy, run_agent, train_ppo
 
 
@@ -731,6 +732,65 @@ def test_no_press_when_the_door_opened_during_the_walk(rig, monkeypatch, tmp_pat
         [("DeathArea", bedroom_door)] if opens_on is None else [])
     assert walks.count(bedroom_door) == (0 if opens_on == 1 else 2 if stalls else 1)
     assert walks[-1] == (5977.6, 4123.9)  # and on to the courtyard
+
+
+@pytest.mark.parametrize("owned", [["MaxHealthKeepsakeTrait"], ["MaxHealthKeepsakeTrait", SPEARPOINT], None])
+def test_he_talks_to_achilles_once_a_visit_until_he_owns_the_spearpoint(rig, monkeypatch, tmp_path, owned):
+    class Bridge(SpeedBridge):
+        @property
+        def latest_obs(self):
+            return SimpleNamespace(frame=int(run_agent.time.time() * 20), data={}, t=run_agent.time.time())
+
+        def policy_obs(self):
+            # The next hall visit follows at once; the attempt in between is left out.
+            to = {"RoomPreRun": "DeathArea", "DeathArea": "DeathAreaBedroom", "DeathAreaBedroom": "RoomPreRun"}[place[0]]
+            return {"room": {"name": place[0], "house": True, "combat": False}, "hero": {"dead": True},
+                    "house": {"map": place[0], "exits": [{"kind": "room", "to": to, "x": 10.0, "y": 20.0}]},
+                    "screens": [], "screen": "InGameUI", "hud": True}
+
+    place, order = ["RoomPreRun"], []
+
+    def press():
+        place[0] = {"RoomPreRun": "DeathArea", "DeathArea": "DeathAreaBedroom", "DeathAreaBedroom": "DeathArea"}[place[0]]
+
+    def rack(*args):
+        place[0] = "DeathArea"  # the attempt in between is left out
+        return {"status": "already_equipped", **({"owned": owned} if owned else {})}
+
+    def mirror(*args, survey):
+        order.append("mirror")
+        survey["swaps"] = True
+        return ["bought"]
+
+    def talk(macro, bridge, name):
+        order.append(name)
+        return {"status": "talked"}
+
+    backend = rig.backend
+    backend.retarget = lambda wid: None
+    monkeypatch.setattr(run_agent, "Controller", lambda backend: rig.controller)
+    monkeypatch.setattr(run_agent, "QuartzBackend", lambda wid: backend)
+    monkeypatch.setattr(run_agent, "focus_game", lambda **kwargs: (1, backend.bounds))
+    monkeypatch.setattr(run_agent, "running_game_pids", lambda: [] if order.count("mirror") == 2 else [1])
+    monkeypatch.setattr(run_agent.subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_agent, "HadesCombatEnv", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_agent, "spend_darkness", mirror)
+    monkeypatch.setattr(run_agent, "talk_to", talk)
+    monkeypatch.setattr(run_agent, "equip_keepsake", rack)
+    monkeypatch.setattr(run_agent, "gift_nectar", lambda *args, **kwargs: {"status": "no_eligible_target"})
+    monkeypatch.setattr(run_agent, "buy_work_orders", lambda *args: {"status": "no_affordable_order"})
+    monkeypatch.setattr(run_agent, "_house_log", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
+        new_visit=lambda: None, reset_boon_rerolls=lambda: None,
+        pause_shop_budget=lambda _: None, hero_xy=lambda: (0.0, 0.0),
+        interact=press, walk_with_detours=lambda *args, **kwargs: True))
+    rec = SimpleNamespace(dir=tmp_path, start_capture=lambda: None, poll=lambda: None, start_visit=lambda _: None,
+                          end_visit=lambda: None)
+    vars(rig.args).update(max_minutes=2, max_episodes=0, rooms=1, runs=1, seed=0)
+
+    assert run_agent._loop(rig.args, Bridge(), rec, None, None, None) == 0
+    talks = ["NPC_Achilles_01"] * (owned == ["MaxHealthKeepsakeTrait"])
+    assert order == ["NPC_Nyx_01", *talks, "mirror", *talks, "mirror"]
 
 
 @pytest.mark.parametrize("offered", [True, False])
