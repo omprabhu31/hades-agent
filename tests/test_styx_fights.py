@@ -594,32 +594,80 @@ def test_a_blocked_urn_retreat_yields_to_a_swing(monkeypatch):
     assert act(policy, boss, breakables=[])[1] == ATTACK
 
 
-@pytest.mark.parametrize("obstacle, button", [("wall", DASH), ("pit", IDLE), ("other attack", IDLE)])
-def test_wall_stopped_hades_dash_keeps_protection_without_entering_a_pit(monkeypatch, obstacle, button):
+@pytest.mark.parametrize("scene, expected", [
+    ("spin due", True), ("thrust due", True), ("arc due", True),
+    ("early", False), ("begun", False), ("skull", False), ("rat", False),
+    ("hands", False), ("ring", False), ("beam", False), ("stone soon", False), ("stone later", True),
+])
+def test_wall_dash_offer_requires_imminent_melee_and_no_persistent_hazard(scene, expected):
+    fights = StyxFights(_RangedZone, _StoneRing)
+    pose, age = {
+        "thrust due": ("HadesBattleBidentFlurry_Start", 0.3),
+        "arc due": ("HadesBattleAttackArcOne_Start", 0.6),
+        "early": ("HadesSpinPreview", 0.24),
+        "begun": ("HadesSpinPreview", 0.8),
+        "skull": ("HadesBattleAttackRange_StartHold", 0.5),
+        "rat": ("EnemyRatThugAttackBite_Start", 0.45),
+    }.get(scene, ("HadesSpinPreview", 0.65))
+    units = [unit(name="RatThug" if scene == "rat" else "Hades", pose=pose, ago=age)]
+    if scene == "hands":
+        fights._hands.append(((300.0, 0.0), 0.8))
+    if scene == "ring":
+        fights._rings.append(((900.0, 0.0), 0.8, 1600.0))
+    if scene == "beam":
+        units.append(unit(pose="HadesBattleCastBeam_Start") | {"id": 9})
+    if scene.startswith("stone"):
+        age = 4.9 if scene == "stone soon" else 4.0
+        fights._ammo[9] = 1.0 - age, (1250.0, 0.0), 1.0, True
+        units.append(unit(name="HadesAmmo", at=(1250.0, 0.0)) | {"id": 9})
+    zones, due = fights.look(1.0, STEP, (0.0, 0.0), units, lambda _: False, lambda _: True, breakables=[])
+    assert bool(fights.wall_dash_offer) == expected
+    if expected:
+        zone, left = fights.wall_dash_offer
+        assert due and zone in zones and 0 <= left <= 0.15
+
+
+@pytest.mark.parametrize("obstacle, button", [
+    ("wall", DASH), ("pit", IDLE), ("other attack", IDLE), ("not ready", IDLE), ("other room", IDLE),
+    ("trap", IDLE), ("shot", IDLE), ("fuse", IDLE), ("worse heading", IDLE), ("no wall", IDLE),
+    ("20 to walk", IDLE), ("50 to walk", IDLE), ("late walk", DASH),
+])
+def test_wall_stopped_hades_dash_requires_a_safe_exit_and_time_to_use_it(monkeypatch, obstacle, button):
     class Arena:
         geometry = {"gap_polygons": []}
 
         def terrain_step_clear(self, start, end, **options):
-            return math.dist(start, end) < 130.0
+            length = math.dist(start, end)
+            return length < 130.0 and (obstacle != "worse heading" or end[0] < -0.5 * length)
 
         def _intersecting_polygons(self, start, end, *, kind):
-            return [object()] if math.dist(start, end) >= 130.0 else []
+            return [object()] if obstacle != "no wall" and math.dist(start, end) >= 130.0 else []
 
     policy = HeuristicPolicy(infer_stalls=False)
-    frame = obs()
+    frame = obs(room="D_Combat01" if obstacle == "other room" else "D_Boss01")
     policy.act(frame)
     assert policy._protective_dash_ready
     wall = Arena()
     monkeypatch.setattr(policy._combat_approach, "terrain_view", lambda _: (None, wall, (True, False)))
     if obstacle == "pit":
         monkeypatch.setattr(heuristic, "gap_step_clear", lambda *args: False)
-    threat = _RangedZone((-150.0, 0.0), 500.0)
+    if obstacle == "trap":
+        monkeypatch.setattr(heuristic, "_beam_step_clear", lambda start, end, *_: math.dist(start, end) < 200)
+    if obstacle == "not ready":
+        policy._dash_wait = 2
+    if obstacle == "shot":
+        policy._shot_zones = [_RangedZone((500.0, 0.0), 100.0)]
+    hazards = [(100.0, 100.0, 0.0, {"name": "BlastCubeFused", "fusing": True})] if obstacle == "fuse" else []
+    margin = {"20 to walk": 170.0, "50 to walk": 200.0, "late walk": 170.0}.get(obstacle, 500.0)
+    threat = _RangedZone((-150.0, 0.0), margin)
     threats = [threat]
     if obstacle == "other attack":
         threats.append(_StoneRing((150.0, 0.0), 125.0, start=(0.0, 0.0), front=50.0))
-    policy._styx.wall_dash_zone = threat
-    action = policy._evade_ranged(threats, frame, (0.0, 0.0), 0.0, [], [], [], True)
+    policy._styx.wall_dash_offer = threat, 0.04 if obstacle == "late walk" else 0.14
+    action = policy._evade_ranged(threats, frame, (0.0, 0.0), 0.0, [], hazards, [], True)
     assert action[1] == button
+    if obstacle.endswith("to walk"):
+        assert action[0] == 1
 
 
 def test_the_two_skulls_thrown_aside_are_dodged_only_where_they_can_turn_to():

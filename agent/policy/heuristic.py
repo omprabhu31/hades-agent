@@ -10009,8 +10009,9 @@ class HeuristicPolicy:
 
         def wall_dash():
             """Use the dash's protection if a wall cuts short an improving exit."""
-            if (self._frame_room[0] != styx.HADES_ROOM or self._styx.wall_dash_zone is None
-                    or len(threats) != 1 or threats[0] is not self._styx.wall_dash_zone
+            offer = self._styx.wall_dash_offer
+            if (self._frame_room[0] != styx.HADES_ROOM or offer is None
+                    or len(threats) != 1 or threats[0] is not offer[0]
                     or not aligned or terrain_unknown or reserve_dash or not self._protective_dash_ready
                     or self._previous_button == DASH or self._shot_zones or landings or landing_fuses):
                 return None
@@ -10027,6 +10028,13 @@ class HeuristicPolicy:
                     options.append((heading_rank(move, rank), move))
             if options:
                 self.reflex_movement = self._ranged_walk = True
+                # Leave 0.02 s for input and timing error. The ordinary walk
+                # guard still checks the full movement pulse for hazards.
+                walk_reach = min(walk_stride, _HERO_SPEED * max(0.0, offer[1] - 0.02))
+                for _, move in sorted(options, reverse=True):
+                    if (walk_score(move) is not None
+                            and threats[0].clearance(endpoint(move, walk_reach), endpoint(move, walk_reach)) >= 1):
+                        return move, IDLE, aim
                 return max(options)[1], DASH, aim
             return None
 

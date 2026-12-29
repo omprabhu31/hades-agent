@@ -139,7 +139,7 @@ class StyxFights:
         self._hands: list = []  # (place, when the urn broke on screen)
         self._urns_at = -math.inf
         self.urn_escape: list = []
-        self.wall_dash_zone = None
+        self.wall_dash_offer = None  # (melee zone, seconds until contact)
 
     # What is drawn -------------------------------------------------------
 
@@ -528,7 +528,7 @@ class StyxFights:
         `breakables` list records a view of the floor with no urns left."""
         self.fan, self._now, self.dash_for = None, now, math.inf
         self.urn_escape = []
-        self.wall_dash_zone = None
+        self.wall_dash_offer = None
         if position is None:
             return [], False
         before, self._step_from = self._step_from, (now, position)
@@ -575,7 +575,7 @@ class StyxFights:
             urgent = inside and blow.left <= latest + blow.early
             due |= urgent
             if wall_dash_safe and melee and urgent and blow.left >= 0:
-                self.wall_dash_zone = blow.zone
+                self.wall_dash_offer = blow.zone, blow.left
             if inside and (blow.follows or walk >= blow.left - step):
                 self.dash_for = min(self.dash_for, blow.left)
             # Too deep to walk out: the dash is for the blow. Until then he fights on.
