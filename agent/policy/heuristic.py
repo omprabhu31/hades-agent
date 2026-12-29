@@ -2101,7 +2101,8 @@ _SHIELD_TURN = math.radians(50)  # of it at a time, so that it keeps clear of hi
 _SHIELD_ORBIT = 140.0
 _SHIELD_NEAR = 350.0  # from farther off, the ordinary approach
 _SHIELD_PATIENCE = 3.0  # if he turns with the hero, no longer than this; then the ordinary fight for as long
-_SPEAR_ROOM = 450.0  # from nearer than this no walk clears the spear after the release
+_SPEAR_ROOM = 650.0  # room for a walk to clear the spear after the release (handoff 337)
+_SPEAR_WALK = 480.0  # from nearer than this no walk clears it: straight away from him first
 _SPEAR_NEAR = 600.0  # from farther off, the ordinary approach
 
 
@@ -7479,11 +7480,14 @@ class HeuristicPolicy:
             self._shield_blocked[sent[0]] = position
         self._shield_blocked = {move: at for move, at in self._shield_blocked.items() if math.dist(at, position) < 60}
         place, aim = unit_position(boss), aim_sector(_bearing(goals[0], facing))
-        orbit = _SHIELD_ORBIT
-        if aims:  # late, only across his line: he can not get away from it any more
-            orbit = distance if (pose.get("ago") or 0.0) >= 1.0 else max(distance, _SPEAR_ROOM + 50)
-        for side in (self._shield_side, -self._shield_side):
-            step = _SHIELD_TURN / 2 if aims else min(_SHIELD_TURN, _SHIELD_BACK - side * off)
+        # Alone he throws 1.0 to 1.4 s after he begins to aim, so there is no
+        # late part of the aim in which to go across his line only.
+        orbit = max(distance, _SPEAR_ROOM) if aims else _SHIELD_ORBIT
+        ways = [(side, _SHIELD_TURN / 2 if aims else min(_SHIELD_TURN, _SHIELD_BACK - side * off))
+                for side in (self._shield_side, -self._shield_side)]
+        if aims and distance < _SPEAR_WALK:
+            ways.insert(0, (self._shield_side, 0.0))
+        for side, step in ways:
             on = off + side * step + math.radians(boss["angle"])
             goal = place[0] + orbit * math.cos(on), place[1] - orbit * math.sin(on)
             reach = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds)
