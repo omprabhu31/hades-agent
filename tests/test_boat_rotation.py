@@ -87,3 +87,49 @@ def test_dry_routes_precede_lava_walks_within_one_miss_count():
     macro, chosen = _boats(plan, failures={(2, 0.0, 400.0): 1})
     assert macro.take_door(budget=30) is None
     assert chosen == [(PADS[1][:2], True)]
+
+
+@pytest.mark.parametrize("hp, walk, taken", [
+    (50, False, 1),   # the shop is worth 99, Darkness 22: he dashes across
+    (50, True, 2),    # not if he had to walk through the lava
+    (200, False, 2),  # healthy, the shop is worth 38
+])
+def test_a_much_better_boat_is_worth_a_dash_across_the_lava(hp, walk, taken):
+    """live114 and live118, B_Combat01: at 35 and 30% health he took Darkness
+    and Gems, because the way to the shop's boat crossed the lava."""
+    def plan(start, target, radius, zones, *, lava_crossing, **kwargs):
+        if target == PADS[2][:2]:
+            return [planner.Leg(point=target)]
+        return [planner.Leg(point=target, takeoff=(400.0, 0.0), lava_walk=walk)] if lava_crossing else None
+
+    macro, _ = _boats(plan)
+    obs = macro.obs()
+    obs["hero"].update(hp=hp, maxHp=200, money=157)
+    obs["doors"][0]["reward"], obs["doors"][1]["reward"] = "Shop", "RoomRewardMetaPointDrop"
+    door, _, _, crossing = macro._boat_choice(obs)
+    assert (door["id"], crossing) == (taken, "dash" if taken == 1 else False)
+    if taken == 1:  # the dash fails: no other way across, and the dry boat is next
+        macro.walk_to = lambda *args, **kwargs: pytest.fail("walked on after the failed dash")
+        assert macro.take_door(budget=30) is None
+        assert macro._boat_choice(obs)[0]["id"] == 2
+
+
+def test_the_dash_to_a_better_boat_never_becomes_a_walk_through_the_lava(monkeypatch):
+    """Codex's review of 333: the way is planned again on the way there."""
+    seen = []
+    macro, _ = _boats(_dry_plan)
+    macro._lava_room = lambda: False
+    macro._walk_geometry = lambda *args, **kwargs: seen.append(kwargs.get("lava_walks", True)) or False
+    macro._snapshot = lambda: (None, None, 1.0, 0.0)
+    for crossing in ("dash", True, False):
+        Macro._walk_boat(macro, (900.0, 0.0), 80, 1e9, None, crossing=crossing)
+    assert seen == [False, True, True]
+
+
+def test_a_plan_without_lava_walks_only_dashes():
+    from test_asphodel_crossings import island_grid
+    wide = island_grid(240)  # too wide for a dash, not for a walk
+    options = dict(allow_dash=False, tight=True, lava_crossing=True)
+    assert any(leg.lava_walk for leg in wide.plan((12.5, 12.5), (425, 12.5), 30, **options))
+    legs = wide.plan((12.5, 12.5), (425, 12.5), 30, lava_walks=False, **options)
+    assert legs is None or not any(leg.lava_walk for leg in legs)

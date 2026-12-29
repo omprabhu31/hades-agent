@@ -28,7 +28,13 @@ SPECIAL = offer("TemporaryImprovedSecondaryTrait", 35)
 
 @pytest.mark.parametrize("rows,money,hp,pips,spent,special,expected", [
     ([ATTACK, HEAL, REFILL], 400, 60, 1, True, False, REFILL),
-    ([ATTACK, HEAL, REFILL], 399, 60, 1, True, False, HEAL),
+    ([ATTACK, HEAL, REFILL], 199, 60, 1, True, False, HEAL),
+    # Handoff 333: live121 (2 pips, 397 Obols), live123 (2, 309) and live121 (none left, 215).
+    ([ATTACK, HEAL, REFILL], 397, 71, 2, True, False, REFILL),
+    ([ATTACK, HEAL, REFILL], 309, 100, 2, True, False, REFILL),
+    ([ATTACK, HEAL, REFILL], 199, 62, 0, True, False, HEAL),
+    ([ATTACK, HEAL], 215, 61, 2, True, False, None),  # not hurt: the reserve holds
+    ([ATTACK, HEAL], 40, 60, 3, False, False, HEAL),
     ([ATTACK, HEAL, REFILL], 230, 60, 0, True, False, REFILL),
     ([REFILL], 199, 60, 0, True, False, None),
     ([REFILL], 700, 60, 3, False, False, None),
@@ -72,6 +78,24 @@ def test_detour_fountain_rewards_and_styx_reserve():
     world["wellShop"] = {"rows": [ATTACK, CAST]}
     assert well.choose_offer(world) == CAST  # 270 - 20 leaves the Styx reserve
     assert well.choose_offer(world, fights_ahead=False) is None
+
+
+@pytest.mark.parametrize("pips, money, visits", [
+    (0, 200, True), (1, 204, True), (2, 200, True), (2, 199, False), (3, 219, False), (3, 220, True), (None, 204, False)])
+def test_a_spent_defiance_is_worth_the_walk(pips, money, visits):
+    world = room_at_well()  # live126, depth 25: 1 pip, 204 Obols, passed by
+    world["hero"].update(lastStands=pips, money=money)
+    assert bool(well.may_visit(world, world["doors"][0])) is visits
+
+
+@pytest.mark.parametrize("hp, pips, money, visits", [
+    (46, 1, 120, True),   # live128, depth 25: 114 of 250 health, 120 Obols
+    (60, 3, 36, True), (60, 3, 35, False), (61, 3, 100, False),
+    (75, 0, 36, True), (76, 0, 100, False)])  # with no pip left, if food can heal him
+def test_the_hurt_go_to_the_well_for_food(hp, pips, money, visits):
+    world = room_at_well()
+    world["hero"].update(hp=hp, lastStands=pips, money=money)
+    assert bool(well.may_visit(world, world["doors"][0])) is visits
 
 
 @pytest.mark.parametrize("reaches_prompt", [True, False])

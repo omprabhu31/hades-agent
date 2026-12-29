@@ -14,6 +14,8 @@ MAX_DETOUR = 500
 CLOSE_SECONDS = 3.5
 STILL = 12  # a button may still be settling; its height is about ten times this
 
+FOOD_PRICE = 36  # the dearest of nine recorded offers; it gives back about 30% of his health
+
 TONICS = (
     "TemporaryBonusDamageTrait",
     "TemporaryImprovedWeaponTrait",
@@ -30,6 +32,11 @@ def shop_reserve(room):
     return 250 if room == "C_PostBoss01" or room.startswith("D_") else 200
 
 
+def _hurt(hero):
+    hp, maximum = hero.get("hp"), hero.get("maxHp")
+    return hero.get("lastStands") == 0 or bool(maximum) and hp is not None and hp <= maximum * 0.6
+
+
 def may_visit(obs, door):
     """Whether a Well would be worth its while here: the room is done and there is money to spend."""
     room = obs.get("room") or {}
@@ -43,10 +50,13 @@ def may_visit(obs, door):
             or obs.get("screen") != "InGameUI" or obs.get("screens") or obs.get("boonMenu")
             or obs.get("pickupsComplete") is False or collectable_pickups(obs)):
         return False
-    # The cheapest approved tonic is 20 Obols at Heat 0. At zero pips a refill
-    # can take precedence over the reserve, if the open Well shows an empty pip.
+    # The cheapest approved tonic is 20 Obols at Heat 0. A Death Defiance (200)
+    # takes precedence over the reserve once one of the three is spent: it gives
+    # back half of his health, more than any shop sells for that (handoff 333).
     return money is not None and (money >= shop_reserve(name) + 20
-                                  or hero.get("lastStands") == 0 and money >= 200)
+                                  or hero.get("lastStands") in (0, 1, 2) and money >= 200
+                                  or money >= FOOD_PRICE and _hurt(hero) and hero.get("maxHp")
+                                  and hero.get("hp") is not None and hero["hp"] <= hero["maxHp"] * 0.75)
 
 
 def well_target(obs, door):
@@ -97,7 +107,8 @@ def choose_offer(obs, *, special=False, fights_ahead=True):
     for name in priority:
         if name in active:
             continue
-        floor = 0 if name == "LastStandDrop" and hero.get("lastStands") == 0 else reserve
+        # A refill, and food for the hurt (about 30 Obols), before next region's boons.
+        floor = 0 if name == "LastStandDrop" or name == "HealDropRange" and _hurt(hero) else reserve
         for row in menu.get("rows") or ():
             if (row.get("name") != name or row.get("greyed") or row.get("soldOut")
                     or row.get("currency") != "obols" or row.get("cost") is None

@@ -1,6 +1,8 @@
 """Live scorecard sections on small synthetic logs (handoff 161)."""
 import json
 
+import pytest
+
 from scripts.live_scorecard import (
     dash_presses,
     hydra_fights,
@@ -165,6 +167,19 @@ def test_156_hidden_hud_uses_the_last_readable_frame(tmp_path):
     assert visits[0].caused_by_156
 
 
+@pytest.mark.parametrize("hp, money, by_333", [(40, 220, False), (80, 60, True)])
+def test_the_visits_of_333_stay_out_of_156s_verdict(tmp_path, hp, money, by_333):
+    rows = [
+        obs_row(1, "A_Combat20", depth=9, combat=False, hero={"hp": hp, "maxHp": 200, "money": money},
+                doors=_door_obs(hp, money)["doors"]),
+        obs_row(2, "A_Shop01", depth=10, combat=False, hero={"hp": hp, "maxHp": 200, "money": money},
+                pickups=[{"id": 1, "name": "RoomRewardHealDrop", "ware": True}]),
+        obs_row(3, "A_Combat01", depth=11, combat=True),
+    ]
+    _, visits = shop_scan(write_log(tmp_path / "live.jsonl", rows))
+    assert (visits[0].caused_by_156, visits[0].caused_by_333) == (not by_333, by_333)
+
+
 def test_156_no_readable_hud_is_undecided(tmp_path):
     doors = _door_obs(40, 220)["doors"]
     hidden = obs_row(1, "A_Combat20", depth=12, combat=False, doors=doors)
@@ -188,17 +203,21 @@ def test_156_shop_bonus_matches_door_score():
     shop = {"reward": "Shop", "lit": True, "x": 0, "y": 0}
     cases = [
         (60, 200, 50, 99),    # 30% and 50 Obols
-        (61, 200, 50, 38),    # just over 30%
+        (61, 200, 50, 92),    # just over 30% (333)
+        (91, 200, 50, 38),    # just over 45%
         (60, 200, 49, 38),    # 49 Obols
         (90, 200, 200, 96),   # 45% and 200 Obols
-        (91, 200, 200, 38),   # just over 45%
-        (90, 200, 199, 38),   # 199 Obols
+        (91, 200, 200, 38),   # just over 45%, in Tartarus
+        (90, 200, 199, 92),   # 199 Obols (333)
         (180, 200, 400, 38),  # healthy
     ]
     for hp, max_hp, money, expected in cases:
         obs = {"hero": {"hp": hp, "maxHp": max_hp, "money": money}, "room": {"biome": "Tartarus"}}
         assert door_score(shop, obs) == expected
         assert door_score(shop, obs) == OLD_SHOP_SCORE + _shop_bonus(obs)
+    for hp, money, expected in [(120, 200, 76), (121, 200, 38), (120, 199, 38)]:
+        obs = {"hero": {"hp": hp, "maxHp": 200, "money": money}, "room": {"biome": "Elysium"}}
+        assert door_score(shop, obs) == expected == OLD_SHOP_SCORE + _shop_bonus(obs)
 
 
 def test_156_preboss_without_a_shop_is_not_a_shop_visit(tmp_path):

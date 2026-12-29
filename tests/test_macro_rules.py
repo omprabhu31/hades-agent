@@ -240,10 +240,13 @@ def test_door_scores_cover_reward_store_and_adjust_to_hp_and_money():
     (21, 200, 486, "Shop"),     # live090, depth 18: passed the shop for Hermes
     (49, 175, 437, "Shop"),     # live093, depth 18: the same at 28%
     (90, 200, 200, "Shop"),     # 45% health needs 200 Obols
-    (90, 200, 199, "HermesUpgrade"),
+    (90, 200, 199, "Shop"),     # a meal is enough from 45% down (handoff 333)
+    (90, 200, 49, "HermesUpgrade"),
     (60, 200, 50, "Shop"),      # 30% health needs the price of food
     (60, 200, 49, "HermesUpgrade"),
-    (91, 200, 486, "HermesUpgrade"),    # above 45% the boon still wins
+    (120, 200, 200, "Shop"),    # 60% in Asphodel with money for more than food (333)
+    (120, 200, 199, "HermesUpgrade"),
+    (121, 200, 486, "HermesUpgrade"),   # above 60% the boon still wins
     (200, 200, 900, "HermesUpgrade"),
     (21, 200, None, "HermesUpgrade"),   # no purse on the HUD, no promise
 ])
@@ -270,6 +273,37 @@ def test_what_a_badly_hurt_hero_still_takes_over_the_shop(other, biome, stands, 
                      {"id": 2, "x": 100, "y": 0, "lit": True, "reward": "Shop"}]}
     assert choose_door(obs)["reward"] == taken
 
+
+@pytest.mark.parametrize("hp, money, biome, other, taken", [
+    (100, 250, "Elysium", {"reward": "StackUpgrade"}, "Shop"),
+    (100, 250, "Tartarus", {"reward": "StackUpgrade"}, "StackUpgrade"),  # its fights cost 10 HP
+    (100, 250, "Styx", {"reward": "StackUpgrade"}, "StackUpgrade"),
+    (100, 250, "Elysium", {"reward": "Boon", "god": "ZeusUpgrade"}, "Boon"),  # nothing on the attack yet
+    (90, 60, "Elysium", {"reward": "Boon", "god": "ZeusUpgrade"}, "Shop"),
+    (90, 60, "Tartarus", {"reward": "RoomRewardMaxHealthDrop"}, "RoomRewardMaxHealthDrop"),
+])
+def test_the_gaps_of_the_shop_rule(hp, money, biome, other, taken):
+    # Handoff 333: 27 doors to a shop left for a fight between 30% and 60% health.
+    # A Pom is worth taking only with a boon on the attack.
+    traits = [{"name": "ZeusWeaponTrait" if other["reward"] == "StackUpgrade" else "FastClearDodgeBonusTrait"}]
+    obs = {"hero": {"x": 0, "y": 0, "hp": hp, "maxHp": 200, "money": money, "lastStands": 2, "traits": traits},
+           "room": {"biome": biome},
+           "doors": [{"id": 1, "x": 100, "y": 0, "lit": True, **other},
+                     {"id": 2, "x": 500, "y": 0, "lit": True, "reward": "Shop"}]}
+    assert choose_door(obs)["reward"] == taken
+
+@pytest.mark.parametrize("depth, other, taken", [
+    (29, {"reward": "RoomRewardMaxHealthDrop"}, "Shop"),  # live115: a fight for the Heart
+    (34, {"reward": "RoomRewardMaxHealthDrop"}, "RoomRewardMaxHealthDrop"),  # quiet either way
+    (34, {"reward": "StackUpgrade"}, "Shop"), (34, {"reward": "HermesUpgrade"}, "HermesUpgrade"),
+])
+def test_before_a_boss_a_shop_saves_no_fight(depth, other, taken):
+    obs = {"hero": {"x": 0, "y": 0, "hp": 110, "maxHp": 200, "money": 283, "lastStands": 2,
+                    "traits": [{"name": "ZeusWeaponTrait"}, {"name": "BonusDashTrait"}]},
+           "room": {"biome": "Elysium", "depth": depth},
+           "doors": [{"id": 1, "x": 100, "y": 0, "lit": True, **other},
+                     {"id": 2, "x": 500, "y": 0, "lit": True, "reward": "Shop"}]}
+    assert choose_door(obs)["reward"] == taken
 
 
 POT = {"id": 1, "name": "BreakableAsphodel", "x": 100, "y": 35}

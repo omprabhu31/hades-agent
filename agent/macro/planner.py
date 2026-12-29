@@ -840,14 +840,16 @@ class RoomGrid:
         return self._fine_links[cell]
 
     def plan(self, start, target, radius, zones=(), *, allow_dash=True, approach=False, door=False,
-             tight=False, lava_crossing=False, goal_ok=None, narrow=False, walk_ok=None, report_unsnapped=False):
+             tight=False, lava_crossing=False, goal_ok=None, narrow=False, walk_ok=None, report_unsnapped=False,
+             lava_walks=True):
         """Plan to a free point in range with sight of the interaction target.
 
         Narrow routes check exact clearance near terrain. A walk_ok predicate
         may restrict waypoints to a convex region, such as a counter's front.
         With report_unsnapped, return UNSNAPPED_START if at least one variant
         had a candidate goal but no start entry, and no variant with a
-        candidate goal could start its route search.
+        candidate goal could start its route search. Without lava_walks a
+        crossing may only be dashed.
         """
         options = dict(allow_dash=allow_dash, approach=approach, door=door,
                        tight=tight or narrow, goal_ok=goal_ok, walk_ok=walk_ok)
@@ -875,7 +877,7 @@ class RoomGrid:
             if legs is None and allow_dash and self._gap_floor and not self.lava_ids:
                 legs = search(static_gaps=True, **wide)
             if legs is None and lava_crossing and self.lava_ids:
-                for crossing in ("dash", "mixed"):
+                for crossing in ("dash", "mixed") if lava_walks else ("dash",):
                     legs = search(crossing=crossing, **wide)
                     if legs is not None:
                         break

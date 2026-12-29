@@ -119,6 +119,7 @@ TRAIL_FAIL_COOLDOWN = 10.0  # s: a trail leg that stalled is avoided this long, 
 # Door walks end within this distance of the door centre (live032: A_Combat09
 # refused presses at 182-213 units and took one at 129; the legacy walk used 120).
 DOOR_WALK_RADIUS = 120
+BOAT_CROSSING_GAIN = 30  # points a boat across the lava must be ahead of one on dry ground
 TALK_RADIUS = 60  # talk_to closes to this (live032: no prompt at 118, prompt at 55)
 TALK_RING = 65  # then tries points this far round the character
 TALK_POINTS = 6
@@ -2289,7 +2290,7 @@ class Macro:
 
     def _planned_walk(self, x, y, radius, deadline, *, until=None, door=False, boat=False, goal_ok=None,
                       retry=False, walk_ok=None, world_goal=False, recover_unsnapped_start=False,
-                      recover_off_floor=False):
+                      recover_off_floor=False, lava_walks=True):
         """Try local geometry, caching failed goals unless retries are enabled.
 
         `walk_ok` is always in world coordinates. `goal_ok` is in map coordinates
@@ -2347,6 +2348,8 @@ class Macro:
                     and None not in self._obs_xy(current))
 
         plan_options = {"report_unsnapped": True} if recover_unsnapped_start else {}
+        if not lava_walks:
+            plan_options["lava_walks"] = False
         previous_start = None
         corrections = 2  # One correction if the hero settles short of a corner.
         while corrections:
@@ -2983,11 +2986,24 @@ class Macro:
         return None
 
     def _boat_route(self, obs, grid, mirror, start, zones, boats):
-        """The first dry route in `boats`, else a crossing, else a magma walk."""
-        for door in boats:
+        """The first dry route in `boats`, else a crossing, else a magma walk.
+
+        A much better boat (BOAT_CROSSING_GAIN) is worth a dash across the
+        lava, not a walk through it: live114 and live118 took Darkness and
+        Gems instead of a shop at 35 and 30% health, for a dry way there, and
+        died soon after (handoff 333)."""
+        for i, door in enumerate(boats):
             found = self._planned_boat(obs, grid, mirror, start, zones, door, crossing=False)
-            if found is not None:
-                return found
+            if found is None:
+                continue
+            enough = door_score(door, obs) + BOAT_CROSSING_GAIN
+            for better in boats[:i]:
+                if door_score(better, obs) < enough:
+                    continue
+                crossing = self._planned_boat(obs, grid, mirror, start, zones, better, crossing=True)
+                if crossing is not None and not any(leg.lava_walk for leg in crossing[0]):
+                    return *crossing[1][:3], "dash"  # and it stays one: `take_door` never walks through
+            return found
         walking = None
         for door in boats:
             found = self._planned_boat(obs, grid, mirror, start, zones, door, crossing=True)
@@ -3014,7 +3030,8 @@ class Macro:
 
     def _walk_boat(self, target, radius, deadline, goal_ok, *, crossing):
         return self._walk_at_crossing_speed(
-            lambda until: self._walk_geometry(*target, radius, until, door=True, boat=True, goal_ok=goal_ok),
+            lambda until: self._walk_geometry(*target, radius, until, door=True, boat=True, goal_ok=goal_ok,
+                                              **({"lava_walks": False} if crossing == "dash" else {})),
             deadline, slow=crossing or self._lava_room())
 
     def _lava_room(self) -> bool:
@@ -3433,6 +3450,10 @@ class Macro:
                     if (left(1.0) > 0 and (goal_ok is None or goal_ok(mapped))
                             and grid.arrived(mapped, planner.transform(boat_target, mirror), radius, door=True)):
                         return press_boat(current)
+            if crossing == "dash":
+                # Not by the approaches below, which may walk through the lava
+                # (Codex's review of 333). The miss puts the dry boat first.
+                return None
 
         # The stairs' anchor can lie inside solid tiles. Plan to their use
         # range while there are far presses left. The mapped B_PostBoss01
