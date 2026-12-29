@@ -2997,6 +2997,8 @@ class HeuristicPolicy:
         self._petrify_hold = -math.inf, 0  # game time the hold ends, decisions left
         self._pit, self._pit_visit, self._pit_steps, self._crossing = pits.PitCrossing(), None, 0, False
         self._pool_step = None  # (movement, button) on the way over a pit to a cure pool, checked
+        self._pit_dash = 0  # the heading of the dash over a pit he means to make in this decision
+        self._pit_counted = False  # and whether `_pit_steps` counts it
         self._pit_since = 0.0  # game time from which every enemy has been on another bank
         self._dash_wait = 0
         self._blade_near = False
@@ -4136,6 +4138,9 @@ class HeuristicPolicy:
         self._adjacent_turn_move = 0
         self.reflex_movement = self._crossing = False
         self._pool_step = None
+        if self._pit_counted and self._previous_button != DASH:
+            self._pit_steps -= 1  # something held the dash back: it says nothing about the way over
+        self._pit_dash, self._pit_counted = 0, False
         self.escape_reason = None
         self._strafed = False
         self._beam_fire_escape = self._brimstone_escape = self._ranged_walk = False
@@ -4399,6 +4404,9 @@ class HeuristicPolicy:
                           [(unit_position(row), row["age"]) for row in raw_obs.get("groundWarnings") or ()
                            if row.get("kind") == MARKER and unit_position(row) is not None],
                           lambda place: in_box(shown, place))
+        if (position is not None and self._pit_dash and (movement, button) == (self._pit_dash, DASH)
+                and self._fire_beyond_pit(raw_obs, position, movement)):
+            movement, button, self._crossing, self.reflex_movement = 0, IDLE, False, False
         if position is not None and not self._call_protected and self._in_styx() and self._fans.fans:
             movement, button = self._out_of_fans(raw_obs, position, movement, button)
         if position is not None and room == _STADIUM:
@@ -7848,6 +7856,8 @@ class HeuristicPolicy:
         if dash and (not self._protective_dash_ready or self._previous_button == DASH):
             return 0, IDLE
         self._pit_steps += 1
+        if dash:
+            self._pit_dash, self._pit_counted = move, True
         return move, DASH if dash else IDLE
 
     def _cross_lava_bank(self, obs, position, target, targets):
@@ -8231,6 +8241,20 @@ class HeuristicPolicy:
         return (self._protective_dash_ready and self._previous_button != DASH and picture(obs.get("view")) is not None
                 and all(zone.landing_clearance(near, far) >= 1 for zone in threats))
 
+    def _fire_beyond_pit(self, obs, position, move) -> bool:
+        """Whether a Pest's bomb or a Snakestone's beams catch him where this dash over a pit
+        sets him down, before he can walk on, and do not where he stands."""
+        now, far = self._game_now, LavaView.end(position, move, self.config.dash_distance)
+
+        def way(at):
+            part = min(1.0, max(0.0, at - 0.05) / 0.21)
+            return tuple(a + (b - a) * part for a, b in zip(position, far))
+
+        def cost(way, shielded=(math.inf, math.inf)):
+            return (self._pest_bombs.strikes(now, way, _DASH_REST, shielded)
+                    + self._fans.burns(now, way, _DASH_REST, self._fan_wall(obs), shielded))
+        return cost(way, (0.05, _DASH_SHIELD)) > cost(lambda at: position)
+
     def _to_cure_pool(self, obs, hero, position, facing, threats=()):
         """Walk to a near cure pool while poisoned. The runner presses use at its prompt."""
         if not self._in_styx() or not hero.get("poisoned") or position is None:
@@ -8260,7 +8284,7 @@ class HeuristicPolicy:
                     move = step[0]
                     if dash or move and self._pool_route is not None and self._pool_route[0][1]:
                         if self._pit_step_clear(obs, position, step, threats):
-                            self._pool_step = step
+                            self._pool_step, self._pit_dash = step, dash
                             return *step, aim_sector(facing)
                         if dash:
                             return None  # he fights on until the far bank is safe
@@ -12958,6 +12982,13 @@ class HeuristicPolicy:
             # Together, or the way round the one could lead into the other.
             dodge = evade([*ranged, *shield_spins, *urns], False, preferred, rage_spokes=rage_spokes,
                           replan=bool(shield_spins), reserve_dash=bool(urns))
+            if (dodge is not None and dodge[:2] == (0, IDLE) and preferred[0] and preferred[1] == CAST
+                    and (obs.get("room") or {}).get("name") in temple.PITS):
+                # Only the step of a cast at the other bank is refused: he throws it from where he stands.
+                still = 0, CAST, preferred[2]
+                if evade([*ranged, *shield_spins, *urns], False, still, rage_spokes=rage_spokes,
+                         replan=bool(shield_spins), reserve_dash=bool(urns)) in (None, still):
+                    dodge, preferred = None, still
             if dodge is not None and puddles and preferred[0] and dodge[:2] == (0, IDLE):
                 dodge = self._beside_puddles(obs, position, facing, targets, goals, fuses, ranged, evade) or dodge
             if dodge is not None:

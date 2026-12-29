@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from agent.env.actions import ATTACK, DASH
+from agent.env.actions import ATTACK, CAST, DASH
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
 from agent.policy.puddles import _LASTS, _SHAKEN, CLEAR, Y_SCALE, Puddles
@@ -416,3 +416,50 @@ def test_a_takeoff_he_cannot_get_to_gives_way_to_another_pool(geometry, monkeypa
     for tick in range(20):
         sent(policy, at, pools=[CURE, own])
     assert 99 in policy._pools_left and policy._pool_try[0] == 100
+
+
+@pytest.mark.parametrize("puddle", [None, (7900.0, 8300.0), (7600.0, 8330.0)])
+def test_from_the_pools_bank_he_casts_over_the_pit_with_a_puddle_about(geometry, puddle):
+    """The step of the cast leads into the pit; refused, it took the cast with it (second review of 324)."""
+    _, policy = on_map("D_Mini08")
+    casts = 0
+    for tick in range(12):
+        obs = scene((7243.0, 8536.0), pools=(), poisoned=False, enemies=[brute(7500.0, 8290.0, los=True, hpFrac=0.5, angle=180)])
+        obs["hud"], obs["hero"]["castAmmo"] = {"hp": 200, "maxHp": 300, "castAmmo": 1}, 1
+        if tick:
+            policy._puddles._marks = [(puddle, 99.0)] if puddle else []
+        move, button = (int(part) for part in policy.act(obs)[:2])
+        casts += button == CAST
+        assert not (puddle and tick) or move == 0
+    assert casts >= 4
+
+
+@pytest.mark.parametrize("age, at, goes", [
+    (0.9, LANDING, False),  # it comes down before he can walk on
+    (0.9, (7900.0, 8250.0), True),
+    (0.9, TAKEOFF, True),  # where he stands: away with him
+])
+def test_he_does_not_dash_over_the_pit_under_a_pests_bomb(geometry, age, at, goes):
+    from agent.policy.pest_bombs import MARKER
+
+    _, policy = on_map("D_Mini08")
+    pest = {"id": 5, "name": "ThiefImpulseMineLayer", "x": 7000.0, "y": 8700.0, "los": True, "hpFrac": 1.0, "angle": 0}
+    obs = scene(TAKEOFF, enemies=[pest])
+    obs["groundWarnings"] = [{"kind": MARKER, "id": 8, "x": at[0], "y": at[1], "age": age}]
+    assert (tuple(int(part) for part in policy.act(obs)[:2]) == (7, DASH)) is goes
+
+
+def test_nor_into_a_snakestones_beams(geometry, monkeypatch):
+    _, policy = on_map("D_Mini08")
+    monkeypatch.setattr(policy._fans, "burns", lambda now, way, *_: int(way(0.5)[1] > TAKEOFF[1] + 200))
+    assert sent(policy, TAKEOFF)[1] != DASH and not policy._crossing
+
+
+def test_a_dash_over_the_pit_held_back_is_not_counted(geometry, monkeypatch):
+    _, policy = on_map("D_Mini08")
+    foe = brute(7150.0, 8750.0)
+    sent(policy, TAKEOFF, pools=(), poisoned=False, enemies=[foe])
+    monkeypatch.setattr(policy, "_fire_beyond_pit", lambda *args: True)
+    for _ in range(12):
+        assert sent(policy, TAKEOFF, pools=(), poisoned=False, enemies=[foe], frames=40)[1] != DASH
+    assert policy._pit_steps <= 2  # the one made and the one just meant

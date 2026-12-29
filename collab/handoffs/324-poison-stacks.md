@@ -1,5 +1,5 @@
 # 324: he stands in the rats' puddles while poisoned, and the poison stacks
-Status: IN PROGRESS (fixes after review done, to be checked by Codex)
+Status: DONE, merged (reviewed by Codex and twice by Claude); live check open
 Owner: Antigravity (parts 1 and 2), Claude (part 3, the code as it is now)
 
 ## Goal
@@ -232,3 +232,14 @@ Decision time at the 99th percentile: no scenario slower by more than 1 ms.
 - With archers or a Megagorgon left across the pit, waiting for puddles to dry on the pool's bank could mean standing in their fire for up to 16 s. `main` has the same refusal; now he gets there more often. Not modelled. Watch it in the first live crossing.
 - A brute on the far bank that shakes may lob a puddle where he lands; nothing keeps him from that dash.
 - Live check: as in part 1, and additionally in D_Mini08 or D_Mini10: poisoned with a pool across that he has seen, he is over within 4 s in most cases. Revert if a dash ends in the pit or he is hurt from across while he waits.
+
+### Second review by a fresh Claude session of `cb8df851` (29 December): merge after fixes
+Fixes by the lead, tested, not reviewed again:
+1. **On the pool's bank he threw no cast while he knew of any puddle.** The step that goes with a cast leads into the pit; refused, it took the cast with it (24 casts in 5 s without a puddle, 0 with one, however far off; an older fault, but he now waits on that bank for a median of 10 to 11 s). In the two rooms with a pit he now casts from where he stands: 24 with and without a puddle. The model has no casts, so its figures do not show this.
+2. **The dash looked at neither the Pests' bombs nor the Snakestones' beams at its landing.** Both dashes over the pit are now held back if one of these catches him there before he can walk on, and does not where he stands.
+3. **A dash that something held back counted as a try.** After 20 of them he took looser landings, after 60 he left the crossing alone for a while. It no longer counts. "None into the pit" above holds for the lengths of the model only: with recorded lengths (centred on 268) some loose takeoffs end over the rim, fewer than before the change (4 and 4 of 25 in D_Mini08, 13 and 28 before), and all recorded short dashes got over.
+4. The fix for the stale route (C1) shows no gain of its own (-0.8 (4.3) HP); it stays, because a missed takeoff needs it.
+
+Checks: the fights of `D_Mini08_pit_full` on seeds 1100 to 1123, `cb8df851` against the fixes: poison -74 (74) and -35 (17) HP in two halves, time +0.5 (1.1) and -1.8 (0.8) s; all won. `260/sim_pit.py`: all 120 crossings over, none into the pit. The second review's own run of the model with recorded dash lengths: 452.6 to 292.4 HP and 515.4 to 152.2 HP on 20 seeds each, 5 to 8 s longer.
+
+Live: watch the first visit to `D_Mini08` or `D_Mini10`: HP lost while he waits on the pool's bank, and whether he casts.
