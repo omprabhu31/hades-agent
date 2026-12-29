@@ -2933,7 +2933,8 @@ class HeuristicPolicy:
         self._styx_walk = 0  # heading while Hades is unseen
         self._pools_seen: set = set()  # the ids of those he has had in the picture in this room
         self._pools_spent: set = set()  # those of them that were used up when he last saw them
-        self._pool_route = None  # to a cure pool: its id, the way there, when it was planned, the traps and puddles then
+        self._pool_route = None  # to a cure pool: its id, the way there, when it was planned, the traps
+        # and puddles then, and whether a way was found; the id goes with whether a pit lies between
         self._pool_try = None  # its id, how much of the way was left at best and how long he has tried since
         self._pools_left = {}  # pools given up: until when
         self._shield_side = 0  # which way round Theseus he walks
@@ -2995,6 +2996,9 @@ class HeuristicPolicy:
         self._petrify_shots = petrify_shots.PetrifyShots()
         self._petrify_hold = -math.inf, 0  # game time the hold ends, decisions left
         self._pit, self._pit_visit, self._pit_steps, self._crossing = pits.PitCrossing(), None, 0, False
+        self._pool_step = None  # (movement, button) on the way over a pit to a cure pool, checked
+        self._pit_dash = 0  # the heading of the dash over a pit he means to make in this decision
+        self._pit_counted = False  # and whether `_pit_steps` counts it
         self._pit_since = 0.0  # game time from which every enemy has been on another bank
         self._dash_wait = 0
         self._blade_near = False
@@ -4133,6 +4137,10 @@ class HeuristicPolicy:
             self._adjacent_turn_blocked.add(self._adjacent_turn_move)
         self._adjacent_turn_move = 0
         self.reflex_movement = self._crossing = False
+        self._pool_step = None
+        if self._pit_counted and self._previous_button != DASH:
+            self._pit_steps -= 1  # something held the dash back: it says nothing about the way over
+        self._pit_dash, self._pit_counted = 0, False
         self.escape_reason = None
         self._strafed = False
         self._beam_fire_escape = self._brimstone_escape = self._ranged_walk = False
@@ -4396,6 +4404,9 @@ class HeuristicPolicy:
                           [(unit_position(row), row["age"]) for row in raw_obs.get("groundWarnings") or ()
                            if row.get("kind") == MARKER and unit_position(row) is not None],
                           lambda place: in_box(shown, place))
+        if (position is not None and self._pit_dash and (movement, button) == (self._pit_dash, DASH)
+                and self._fire_beyond_pit(raw_obs, position, movement)):
+            movement, button, self._crossing, self.reflex_movement = 0, IDLE, False, False
         if position is not None and not self._call_protected and self._in_styx() and self._fans.fans:
             movement, button = self._out_of_fans(raw_obs, position, movement, button)
         if position is not None and room == _STADIUM:
@@ -4479,6 +4490,8 @@ class HeuristicPolicy:
                 # The step was checked for this press: no wrapper may turn it,
                 # and the navigator may not dash instead.
                 self.reflex_movement = True
+        if self._pool_step == (movement, DASH) and button not in (DASH, CALL):
+            movement = self._previous_move = 0  # without its dash this is a walk into the pit
         self._previous_button = button
         if rail_held:
             self._rail.note(self._game_now, button == ATTACK)
@@ -7843,6 +7856,8 @@ class HeuristicPolicy:
         if dash and (not self._protective_dash_ready or self._previous_button == DASH):
             return 0, IDLE
         self._pit_steps += 1
+        if dash:
+            self._pit_dash, self._pit_counted = move, True
         return move, DASH if dash else IDLE
 
     def _cross_lava_bank(self, obs, position, target, targets):
@@ -8170,7 +8185,11 @@ class HeuristicPolicy:
         return (move, IDLE, aim_sector(facing)) if move else None
 
     def _note_pools(self, obs):
-        """The bridge gives every pool of the room; he knows of those he has seen, and as they were then."""
+        """The bridge gives every pool of the room; he knows of those he has seen, and as they were then.
+
+        Without the bridge's picture (before the first one, or while the camera moves) nobody can say what shows."""
+        if picture(obs.get("view")) is None:
+            return
         for row in obs.get("interactables") or ():
             if row.get("kind") == "curePool" and cue_in_view(self._cue_view.box, unit_position(row)):
                 self._pools_seen.add(row.get("id"))
@@ -8188,7 +8207,55 @@ class HeuristicPolicy:
                 and math.dist(position, unit_position(row)) <= near
                 and now >= self._pools_left.get(row.get("id"), -math.inf)]
 
-    def _to_cure_pool(self, obs, hero, position, facing):
+    def _pit_between(self, obs, position, place) -> bool:
+        if (obs.get("room") or {}).get("name") not in temple.PITS:
+            return False
+        _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
+        here, there = (self._pit.banks(grid, *(planner.transform(point, mirror) for point in (position, place)))
+                       if aligned else (None, None))
+        return None not in (here, there) and here != there
+
+    def _pit_hazards(self, obs, mirror):
+        """What he may not land in: also the poison round the pool, which the walk to one passes through."""
+        return planner.transform_zones([*walkgraph.trap_zones(obs), *planner.fuse_zones(obs), *(
+            (*place, clear, scale) for place, clear, scale in self._lying_poison())], mirror)
+
+    def _dash_to_pool(self, obs, position, place):
+        """The dash from here over the pit to a pool's bank, or 0."""
+        if not self._pit_between(obs, position, place):
+            return 0
+        _, grid, (_, mirror) = self._combat_approach.terrain_view(obs)
+        return self._pit.dash(grid, mirror, position, place, self._pit_hazards(obs, mirror))
+
+    def _pit_step_clear(self, obs, position, step, threats) -> bool:
+        """Whether nothing drawn strikes this step or where this dash lands.
+
+        `_evade_ranged` lets no dash over a pit, however far off its zones are. For the way
+        back to the enemies (`_cross_pit`) that is left so: cured, he waits on the safe bank
+        until the puddles he knows of have dried, and that pays (handoff 324)."""
+        move, button = step
+        if button != DASH:
+            end = LavaView.end(position, move, max(_RANGED_WALK_STRIDE, _HERO_SPEED * self._decision_seconds))
+            return all(zone.clearance(position, end) >= min(1.0, zone.clearance(position, position)) for zone in threats)
+        near, far = (LavaView.end(position, move, reach) for reach in pits.LANDINGS[False])
+        return (self._protective_dash_ready and self._previous_button != DASH and picture(obs.get("view")) is not None
+                and all(zone.landing_clearance(near, far) >= 1 for zone in threats))
+
+    def _fire_beyond_pit(self, obs, position, move) -> bool:
+        """Whether a Pest's bomb or a Snakestone's beams catch him where this dash over a pit
+        sets him down, before he can walk on, and do not where he stands."""
+        now, far = self._game_now, LavaView.end(position, move, self.config.dash_distance)
+
+        def way(at):
+            part = min(1.0, max(0.0, at - 0.05) / 0.21)
+            return tuple(a + (b - a) * part for a, b in zip(position, far))
+
+        def cost(way, shielded=(math.inf, math.inf)):
+            return (self._pest_bombs.strikes(now, way, _DASH_REST, shielded)
+                    + self._fans.burns(now, way, _DASH_REST, self._fan_wall(obs), shielded))
+        return cost(way, (0.05, _DASH_SHIELD)) > cost(lambda at: position)
+
+    def _to_cure_pool(self, obs, hero, position, facing, threats=()):
         """Walk to a near cure pool while poisoned. The runner presses use at its prompt."""
         if not self._in_styx() or not hero.get("poisoned") or position is None:
             self._pool_route = self._pool_try = None
@@ -8201,7 +8268,9 @@ class HeuristicPolicy:
         pools = self._pools_near(obs, hero, position)
         for pool in sorted(pools, key=lambda row: math.dist(position, unit_position(row))):
             ident = pool.get("id")
-            way = [position, unit_position(pool)] if pool.get("usePrompt") else self._way_to_pool(obs, position, pool)
+            dash = 0 if pool.get("usePrompt") else self._dash_to_pool(obs, position, unit_position(pool))
+            way = ([position, unit_position(pool)] if pool.get("usePrompt") or dash
+                   else self._way_to_pool(obs, position, pool))
             if way is not None:
                 left = sum(math.dist(*pair) for pair in zip(way, way[1:]))
                 best = self._pool_try
@@ -8211,7 +8280,14 @@ class HeuristicPolicy:
                 if best[2] <= _POOL_PATIENCE:
                     if pool.get("usePrompt"):
                         return 0, IDLE, aim_sector(facing)  # it takes one press
-                    move = self._step_to_pool(obs, position, way[1])
+                    step = (dash, DASH) if dash else (self._step_to_pool(obs, position, way[1]), IDLE)
+                    move = step[0]
+                    if dash or move and self._pool_route is not None and self._pool_route[0][1]:
+                        if self._pit_step_clear(obs, position, step, threats):
+                            self._pool_step, self._pit_dash = step, dash
+                            return *step, aim_sector(facing)
+                        if dash:
+                            return None  # he fights on until the far bank is safe
                     # One step blocked is no reason to turn to another pool.
                     return (move, IDLE, aim_sector(facing)) if move else None
             # No way there, or he gets no farther on it: try the next one.
@@ -8224,19 +8300,35 @@ class HeuristicPolicy:
         _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
         if not aligned:
             return [position, place]
-        start, route = planner.transform(position, mirror), self._pool_route
-        if route is None or route[0] != pool.get("id") or self._game_now - route[2] > _POOL_REPLAN:
+        start, goal, route = planner.transform(position, mirror), planner.transform(place, mirror), self._pool_route
+        across = self._pit_between(obs, position, place)
+        ident = pool.get("id"), across
+
+        def plan():
             traps, puddles = walkgraph.trap_zones(obs), self._lying_poison()
-            around = self._off_pools(self._puddles.zones(), self._gas.zones(self._game_now, 100.0), [place])
-            zones = planner.transform_zones([*traps, *((*spot, clear, scale) for spot, clear, scale in around)], mirror)
-            legs = next(filter(None, (grid.plan(start, planner.transform(place, mirror), reach, zones,
-                                                allow_dash=False, approach=True) for reach in _POOL_REACH)), None)
-            points = [leg.point for leg in legs] if legs else []
-            route = self._pool_route = pool.get("id"), points, self._game_now, (traps, puddles)
-        points = route[1]
-        while points and math.dist(start, points[0]) < 45:
-            points.pop(0)
-        if not points and math.dist(position, place) > _POOL_REACH[-1] + 30:
+            if across:
+                way = self._pit.route(grid, start, goal, self._pit_hazards(obs, mirror))
+            else:
+                around = self._off_pools(self._puddles.zones(), self._gas.zones(self._game_now, 100.0), [place])
+                zones = planner.transform_zones(
+                    [*traps, *((*spot, clear, scale) for spot, clear, scale in around)], mirror)
+                legs = next(filter(None, (grid.plan(start, goal, reach, zones, allow_dash=False, approach=True)
+                                          for reach in _POOL_REACH)), None)
+                way = [leg.point for leg in legs] if legs else None
+            self._pool_route = ident, way or [], self._game_now, (traps, puddles), bool(way)
+            return self._pool_route[1]
+
+        def ahead(points):
+            while points and math.dist(start, points[0]) < 45:
+                points.pop(0)
+            return points
+
+        fresh = route is None or route[0] != ident or self._game_now - route[2] > _POOL_REPLAN
+        points = ahead(plan() if fresh else route[1])
+        there = not across and math.dist(position, place) <= _POOL_REACH[-1] + 30
+        if not points and not there and not fresh and route[4]:
+            points = ahead(plan())  # he has walked all of it and is elsewhere: a dodge, or a takeoff just missed
+        if not points and not there:
             return None
         return [position, *(planner.transform(point, mirror) for point in points), place]
 
@@ -12872,7 +12964,8 @@ class HeuristicPolicy:
         if preferred is None and styx_zones:
             preferred = self._round_the_beams(obs, position, facing, styx_zones)
         if preferred is None:
-            preferred = self._to_cure_pool(obs, hero, position, facing)
+            preferred = self._to_cure_pool(obs, hero, position, facing,
+                                           (*ranged, *self._shot_zones, *shield_spins, *urns))
         if preferred is None:
             # A rock's ring matters to a combo only on him or on his way to the enemy.
             ahead = ((position[0] + goals[0][1], position[1] + goals[0][2]) if goals and position is not None
@@ -12883,10 +12976,19 @@ class HeuristicPolicy:
                 if not any(zone is mine and zone.clearance(position, position) >= 1 for mine in styx_zones))
             preferred = self._choose_combat(obs, hero, hud, position, facing, goals, hazards, fuses, lava,
                                             combined=crowded, adjacent=adjacent, threats=targets)
-        if ranged or self._shot_zones or shield_spins or urns:
+        if self._pool_step is not None:
+            self._crossing = self.reflex_movement = True  # checked against all of these: no dodge, no sidestep
+        elif ranged or self._shot_zones or shield_spins or urns:
             # Together, or the way round the one could lead into the other.
             dodge = evade([*ranged, *shield_spins, *urns], False, preferred, rage_spokes=rage_spokes,
                           replan=bool(shield_spins), reserve_dash=bool(urns))
+            if (dodge is not None and dodge[:2] == (0, IDLE) and preferred[0] and preferred[1] == CAST
+                    and (obs.get("room") or {}).get("name") in temple.PITS):
+                # Only the step of a cast at the other bank is refused: he throws it from where he stands.
+                still = 0, CAST, preferred[2]
+                if evade([*ranged, *shield_spins, *urns], False, still, rage_spokes=rage_spokes,
+                         replan=bool(shield_spins), reserve_dash=bool(urns)) in (None, still):
+                    dodge, preferred = None, still
             if dodge is not None and puddles and preferred[0] and dodge[:2] == (0, IDLE):
                 dodge = self._beside_puddles(obs, position, facing, targets, goals, fuses, ranged, evade) or dodge
             if dodge is not None:

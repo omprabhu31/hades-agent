@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from agent.env.actions import ATTACK, DASH
+from agent.env.actions import ATTACK, CAST, DASH
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
 from agent.policy.puddles import _LASTS, _SHAKEN, CLEAR, Y_SCALE, Puddles
@@ -267,3 +267,199 @@ def test_he_knows_a_pool_only_as_he_last_saw_it():
     assert look(300.0, False) == 0
     assert look(3000.0, True) == 0   # and not that it is back either
     assert look(300.0, True) == 1
+
+
+def on_map(room):
+    """A policy that knows where he is on that room's real map."""
+    from agent.env.navigation import planner
+
+    grid, policy = planner.load(room), HeuristicPolicy(infer_stalls=False)
+    policy._combat_approach.terrain_view = lambda obs: ((room, 54), grid, (True, None))
+    return grid, policy
+
+
+CURE, TAKEOFF, LANDING = (6975.3, 8523.9), (7337.5, 8337.5), (7337.5, 8650.0)  # in D_Mini08, a pit between
+
+
+def scene(at, *, frames=2, room="D_Mini08", pools=(CURE,), enemies=(), poisoned=True, view=True, ready=True):
+    return {"room": {"name": room, "depth": 54, "combat": True}, "hud": {}, "doors": [], "traps": [], "breakables": [],
+            "hero": {"x": at[0], "y": at[1], "angle": 0, "hp": 200, "maxHp": 200, "castAmmo": 0, "poisoned": poisoned},
+            "enemies": list(enemies), "elapsed_frames": frames,
+            "interactables": [{"id": 99 + k, "kind": "curePool", "ready": ready, "x": x, "y": y}
+                              for k, (x, y) in enumerate(pools)],
+            **({"view": {"x": at[0], "y": at[1], "halfWidth": 1066, "halfHeight": 600}} if view else {})}
+
+
+def sent(policy, *args, **kwargs):
+    return tuple(int(part) for part in policy.act(scene(*args, **kwargs))[:2])
+
+
+def dosed(policy, at):
+    """A brute shakes beside him, and the poison starts: he knows of a puddle at `at`."""
+    sent(policy, at, enemies=[brute(at[0] + 100, at[1], "EnemyRatThugShake_Loop")], poisoned=False)
+    sent(policy, at)
+    sent(policy, at)  # whatever he pressed is let go
+    assert [zone[0] for zone in policy._puddles.zones()] == [at]
+
+
+def test_a_stale_emptied_pool_route_replans_when_he_steps_away(geometry):
+    # live126 D_Mini07:52 (5764.40): he had walked all of the way and dodged back to 351 units.
+    pool, far = (7067.8, 8496.6), (7294.0, 8765.0)
+    _, policy = on_map("D_Mini07")
+    sent(policy, (7034.0, 8643.0), room="D_Mini07", pools=[pool])
+    policy._pool_route = (99, False), [], 1.0, ([], []), True
+    sent(policy, far, room="D_Mini07", pools=[pool])
+    assert not policy._pools_left and policy._pool_route[1]
+
+
+def test_a_failed_pool_plan_is_not_replanned_before_its_cooldown(geometry, monkeypatch):
+    pool, at = (7067.8, 8496.6), (7734.6, 8643.8)
+    grid, policy = on_map("D_Mini07")
+    obs = scene(at, room="D_Mini07", pools=[pool])
+    policy.act(obs)
+    monkeypatch.setattr(grid, "plan", lambda *args, **kwargs: pytest.fail("planned again"))
+    policy._pool_route = (99, False), [], policy._game_now, ([], []), False
+    assert policy._way_to_pool(obs, at, obs["interactables"][0]) is None
+
+
+def test_to_a_pool_across_a_pit_he_walks_to_a_takeoff_and_dashes(geometry, monkeypatch):
+    grid, policy = on_map("D_Mini08")
+    monkeypatch.setattr(grid, "plan", lambda *args, **kwargs: pytest.fail("no walk leads there, and to look takes long"))
+    planned, route = [], policy._pit.route
+    monkeypatch.setattr(policy._pit, "route", lambda *args: planned.append(1) or route(*args))
+    x, y = 7633.0, 8232.0
+    for tick in range(15):
+        move, button = sent(policy, (x, y))
+        assert policy._crossing and policy.reflex_movement
+        if button == DASH:
+            break
+        dx, dy = combat_direction(move - 1)
+        x, y = x + 54 * dx, y + 54 * dy
+        assert grid.terrain_step_clear((x, y), (x, y + 1))
+    assert (move, button) == (7, DASH) and len(planned) <= 2
+
+
+def test_a_puddle_he_knows_of_elsewhere_does_not_keep_him_from_the_dash(geometry):
+    """live126 D_Mini08 (5816.20): with the dash ready he turned back at the edge, for puddles 300 and 500 units off."""
+    _, policy = on_map("D_Mini08")
+    dosed(policy, (7633.0, 8232.0))
+    assert sent(policy, TAKEOFF, frames=40) == (7, DASH)
+
+
+def test_he_does_not_land_in_a_puddle_he_knows_of(geometry):
+    _, policy = on_map("D_Mini08")
+    dosed(policy, LANDING)
+    assert sent(policy, TAKEOFF, frames=40)[1] != DASH and policy._protective_dash_ready
+
+
+def test_nor_where_a_blow_strikes_or_a_plate_or_a_lit_pot_waits(geometry):
+    _, policy = on_map("D_Mini08")
+    rat = 7150.0, 8750.0  # over 450 units from where he takes off
+    assert math.dist(rat, TAKEOFF) > 450
+    assert sent(policy, TAKEOFF, enemies=[brute(*rat, "EnemyRatThugAttackBite_Start")])[1] != DASH
+    assert not policy._pools_left
+    assert sent(policy, TAKEOFF, enemies=[brute(*rat)]) == (7, DASH)
+    for key, row in (("traps", {"name": "AxeTrapTrigger"}), ("breakables", {"name": "BlastCubeFused", "fusing": True})):
+        for ident, at in enumerate((LANDING, (7900.0, 8250.0))):
+            policy, obs = on_map("D_Mini08")[1], scene(TAKEOFF)
+            obs[key] = [{"id": 7, "x": at[0], "y": at[1], **row}]
+            assert (int(policy.act(obs)[1]) == DASH) is bool(ident)
+
+
+def test_on_the_way_to_the_takeoff_he_steps_into_nothing_drawn(geometry):
+    from agent.policy.heuristic import _RangedZone
+
+    _, policy = on_map("D_Mini08")
+    at, obs = (7633.0, 8232.0), scene((7633.0, 8232.0))
+    ahead, behind = (_RangedZone((at[0] + off, at[1]), 100.0) for off in (-140.0, 140.0))
+    assert policy._pit_step_clear(obs, at, (5, 0), [behind]) and not policy._pit_step_clear(obs, at, (5, 0), [ahead])
+
+
+def test_he_waits_at_the_edge_for_the_dash(geometry):
+    _, policy = on_map("D_Mini08")
+    sent(policy, TAKEOFF, poisoned=False)
+    policy._dash_wait, policy._dash_at = 5, policy._game_now
+    assert sent(policy, TAKEOFF)[1] != DASH and policy._pool_step is None and not policy._crossing
+
+
+def test_without_the_picture_he_learns_of_no_pool_and_does_not_dash(geometry):
+    _, policy = on_map("D_Mini08")
+    assert sent(policy, TAKEOFF, view=False)[1] != DASH and not policy._pools_seen
+    assert sent(policy, (7600.0, 8250.0))[1] != DASH and policy._pools_seen
+    sent(policy, TAKEOFF, view=False, ready=False)
+    assert not policy._pools_spent and policy._pool_step is None  # as he last saw it, and no dash blind
+    assert sent(policy, TAKEOFF) == (7, DASH)
+
+
+def test_a_dash_over_the_pit_that_a_later_guard_takes_back_is_no_walk_into_it(geometry, monkeypatch):
+    _, policy = on_map("D_Mini08")
+    monkeypatch.setattr(policy, "_cast_on_approach", lambda move, button, aim: (move, 0, aim))
+    assert sent(policy, TAKEOFF) == (0, 0)
+
+
+def test_no_sidestep_turns_the_dash_over_the_pit(geometry):
+    from agent.policy.unstick import UnstickPolicy
+
+    _, policy = on_map("D_Mini08")
+    terrain_view = policy._combat_approach.terrain_view
+    wrapped = UnstickPolicy(policy)
+    policy._combat_approach.terrain_view = terrain_view
+    wrapped._escape, wrapped._escape_move = 3, 1
+    assert sent(wrapped, TAKEOFF) == (7, DASH)
+
+
+def test_a_takeoff_he_cannot_get_to_gives_way_to_another_pool(geometry, monkeypatch):
+    _, policy = on_map("D_Mini08")
+    own = 7950.0, 8250.0  # farther off, on his own bank
+    at = 7437.5, 8362.5
+    monkeypatch.setattr(policy, "_step_to_pool", lambda *args: 0)
+    for tick in range(20):
+        sent(policy, at, pools=[CURE, own])
+    assert 99 in policy._pools_left and policy._pool_try[0] == 100
+
+
+@pytest.mark.parametrize("puddle", [None, (7900.0, 8300.0), (7600.0, 8330.0)])
+def test_from_the_pools_bank_he_casts_over_the_pit_with_a_puddle_about(geometry, puddle):
+    """The step of the cast leads into the pit; refused, it took the cast with it (second review of 324)."""
+    _, policy = on_map("D_Mini08")
+    casts = 0
+    for tick in range(12):
+        obs = scene((7243.0, 8536.0), pools=(), poisoned=False, enemies=[brute(7500.0, 8290.0, los=True, hpFrac=0.5, angle=180)])
+        obs["hud"], obs["hero"]["castAmmo"] = {"hp": 200, "maxHp": 300, "castAmmo": 1}, 1
+        if tick:
+            policy._puddles._marks = [(puddle, 99.0)] if puddle else []
+        move, button = (int(part) for part in policy.act(obs)[:2])
+        casts += button == CAST
+        assert not (puddle and tick) or move == 0
+    assert casts >= 4
+
+
+@pytest.mark.parametrize("age, at, goes", [
+    (0.9, LANDING, False),  # it comes down before he can walk on
+    (0.9, (7900.0, 8250.0), True),
+    (0.9, TAKEOFF, True),  # where he stands: away with him
+])
+def test_he_does_not_dash_over_the_pit_under_a_pests_bomb(geometry, age, at, goes):
+    from agent.policy.pest_bombs import MARKER
+
+    _, policy = on_map("D_Mini08")
+    pest = {"id": 5, "name": "ThiefImpulseMineLayer", "x": 7000.0, "y": 8700.0, "los": True, "hpFrac": 1.0, "angle": 0}
+    obs = scene(TAKEOFF, enemies=[pest])
+    obs["groundWarnings"] = [{"kind": MARKER, "id": 8, "x": at[0], "y": at[1], "age": age}]
+    assert (tuple(int(part) for part in policy.act(obs)[:2]) == (7, DASH)) is goes
+
+
+def test_nor_into_a_snakestones_beams(geometry, monkeypatch):
+    _, policy = on_map("D_Mini08")
+    monkeypatch.setattr(policy._fans, "burns", lambda now, way, *_: int(way(0.5)[1] > TAKEOFF[1] + 200))
+    assert sent(policy, TAKEOFF)[1] != DASH and not policy._crossing
+
+
+def test_a_dash_over_the_pit_held_back_is_not_counted(geometry, monkeypatch):
+    _, policy = on_map("D_Mini08")
+    foe = brute(7150.0, 8750.0)
+    sent(policy, TAKEOFF, pools=(), poisoned=False, enemies=[foe])
+    monkeypatch.setattr(policy, "_fire_beyond_pit", lambda *args: True)
+    for _ in range(12):
+        assert sent(policy, TAKEOFF, pools=(), poisoned=False, enemies=[foe], frames=40)[1] != DASH
+    assert policy._pit_steps <= 2  # the one made and the one just meant
