@@ -108,7 +108,79 @@ Scorer: `runtime/analysis/324/check_live.py LIVE...` (reads `runtime/analysis/30
 - Revert bar: mean `>= 40 HP/spell`, or `2+` spells `>= 60 HP` with a seen ready pool.
 
 ### Open findings (not changed here)
-- **Cure-pool dash routes across pits (`D_Mini08`):** `_way_to_pool` uses `allow_dash=False` and `_step_to_pool` only walks, so in `D_Mini08` he cannot plan a route across the pit to pool `546042` (`allow_dash=True` found `3` legs). Adding dash-across-gap routing to cure pools is a separate change.
-- **Slow decision stall (`live126 D_Mini08:54` `f=109071`):** `policy.act()` took `0.753 s`, leaving him against the wall for two stacks (`2->4`) before the next decision.
+- **Slow decision stall (`live126 D_Mini08:54` `f=109071`):** `policy.act()` took `0.753 s`, leaving him against the wall for two stacks (`2->4`) before the next decision. See Part 2 below for the `cProfile` breakdown.
 - **Cast recoil triggering `_failed_moves` (`live126 D_Mini08:54` `5813.10`, `D_Mini07:52` `5765.70`):** after casting, backward drift invalidated headings in `_note_stall`, causing `0.5 s` stands on the `preferred` pass.
-- **Big-picture ceiling:** `C1` fixes one concrete stale-route bug (`live126 D_Mini07:52` `5764.40`), not the whole `722 HP` post-279 cost. The remaining large spells come from pit-separated pools (`D_Mini08`), `AxeTrap`-blocked pool routes (`D_Combat02`/`D_Combat06`), un-replenished used pools (`D_Mini13`), and bite dodges/cast recoil during escape (`D_Combat03`/`D_Combat06`/`D_Mini07`/`D_Mini08`).
+- **Big-picture ceiling of C1 alone:** `C1` fixed one stale-route bug (`live126 D_Mini07:52` `5764.40`). Part 2 below addresses the pit-separated pools (`D_Mini08`, `D_Mini10`).
+
+## Report (Part 2: cross-bank cure-pool routing and `way_none` split)
+
+### 1. Split of all 15 post-279 `way_none` events and all 7 `>= 40 HP` spells (`522 HP` of `722 HP`)
+From `runtime/analysis/324/split_way_none.py`:
+
+| Reason | `way_none` events | `>= 40 HP` spells | HP behind | Detail |
+|---|---:|---:|---:|---|
+| `pit_or_gap_dashable` | 3 | `live126 D_Mini08:54` | 125 (`cSn = 4`) | `grid.plan(allow_dash=False)` returned `None` even with `[]`; `allow_dash=True` found 3 to 4 legs with traps and puddles (`d_tr = True, d_both = True`). `PitCrossing` finds a valid crossing on all 4 recorded poses (`5811.95`, `5812.89`, `5813.20`, `5815.48`). |
+| `trap_axes_active` | 5 | `live126 D_Combat06:44` (82), `live123 D_Combat02:44` (44) | 126 (`cSn = 0, 2`) | In `D_Combat02` (4/4 events), `plate_only = True`, but a `RatThugElite` stood on `AxeTrapTrigger` `546136` (`en_plate = 27..89` for 5 s). In `D_Combat06` (1 event), `rest = 0` for a single frame (`5424.24`) when the hero grazed the plate (`hero_plate = 103`), and `zones` changing cleared `_pools_left` on `5424.34`. Not changed: crossing an active `30 HP` axe guarded by an enemy on its plate is unsafe. |
+| `sealed_by_puddles` | 5 | `live120 D_Combat03:43` | 42 (`cSn = 2`) | `l_w_tr = True`, `l_w_both = False`, `dash_both = False` (previously tried and dropped in handoff 309 when kept safe for dodges). |
+| `stale_empty_route_C1` + `outline_no_walk_or_dash` | 1 + 1 | `live126 D_Mini07:52` | 40 (`cSn = 0`) | `5764.40` was stale empty cache (fixed by C1 in `ebc41dfb`). `5765.70` was a narrow map stub at `(7735, 8644)` where `grid.plan([])` returned `None` even with `reach = 220`. |
+| No `way_none` (dodges / patience) | 0 | `live120 D_Combat03:43` | 101 (`cSn = 6`, DD) | 1 `patience` event (`3686.42`); bite dodges drove him away from pool `543185`. |
+| No ready pool seen | 0 | `live125 D_Mini13:43` | 88 (`cSn = 88`) | Pool `543199` was used up in the prior spell and not seen ready again. |
+
+### 2. What `live126 D_Mini08:54 f=109071` (`0.753 s` live) was computing
+`cProfile` of the replay (`split_way_none.py`, `0.153 s` total in replay):
+- `agent/macro/planner.py:900(room_exterior)`: `0.127 s` cumulative (`2` calls, `0.114 s` internal time, `133005` `set.add` calls) inside `agent/macro/planner.py:1048(_plan)` (`0.149 s` cumulative).
+- Routing cross-bank cure pools via `PitCrossing` bypasses `grid.plan` and `room_exterior` completely (`61.2 ms` down to `3.6 ms` on `5812.89` in replay).
+
+### 3. Change (visible information only, C1 kept)
+- `agent/policy/pits.py`:
+  - Cache `_unbanked` cells in `_bank` (reset when `grid` changes) so unmapped cells never repeat `styx.reachable_cells`.
+  - Add `route(grid, mirror, position, goal, zones=(), *, loose=False)` returning `(map waypoints to takeoff, dash_move)` or `None`. When `_launch` already succeeds, returns `([], dash_move)` immediately. Reuses the same `LANDINGS`, floor and `zones_clear(..., tight=True)` checks as `step()`.
+- `agent/policy/heuristic.py`:
+  - Add `_POOL_DASH_WINDUP = 450.0` and `_POOL_ARRIVE_MARGIN = 0.5`; remove unused `_POOL_GAIN`.
+  - Update `_pools_near`: when `_puddles._dosed > -math.inf`, require `dist <= min(_POOL_FAR, _HERO_SPEED * (poison_left - _POOL_ARRIVE_MARGIN))` unless `usePrompt` is set, so he does not chase a pool he cannot reach before the drawn poison ends.
+  - Add `_pool_across_pit` (for rooms in `temple.PITS`: `D_Mini08`, `D_Mini10`): uses `_pit.banks` and `_pit.route` (strict `loose=False`, passing traps and known puddles/gas outside `_POOL_CLOSE` in map orientation). Caches walk waypoints in `_pool_pit_route` for `_POOL_REPLAN = 1.0 s` (never running `PitCrossing`'s A* on every decision, and never falling through into `grid.plan`/`room_exterior` when no safe crossing exists).
+  - Dash safety guard: a pit-crossing dash fires only when `_protective_dash_ready` is true, `_previous_button != DASH`, not `_in_shot_lane`, no boss blow is due (`_styx_due`, `_bull_due`, `_spin_due`, `_rush_due`), and no visible non-`lastSeen` enemy has a wind-up within `_POOL_DASH_WINDUP`. When waiting on that guard, returns `None` without resting the pool.
+  - Dodges still run first (`evade` vets `preferred` before `_crossing` is set; `_crossing = True` only when `dodge is None`).
+  - Pass `targets` from `act` to `_to_cure_pool`. Reset `_pool_pit_route` and `_pool_crossing_move` on room change and when leaving `_to_cure_pool`.
+
+### 4. Tuning (`0..19`, `n = 20`) vs held-out (`1000..1039`, `n = 40`)
+Tuning (`runtime/analysis/324/sim_pit.py`, seeds `0..19`, before adding `_pool_pit_route` waypoint caching):
+- `D_Mini08_pit` (uncached `PitCrossing.step` raised `p99` from `5.52 ms` to `49.67 ms`, which motivated adding `PitCrossing.route` + `_pool_pit_route` caching):
+  - `base`: `pois = 402.4±31.0`, `bite = 51.2±6.1`, `t = 14.9±0.1s`, `cured = 0/20`, `pd = 0`, `p99 = 5.52ms`
+  - `pit`: `pois = 327.8±57.7`, `bite = 28.8±6.6`, `t = 10.3±1.5s`, `cured = 7/20`, `pd = 7`, `p99 = 49.67ms` (`d_pois = -74.7±68.2`, `d_bite = -22.5±6.8`, `d_t = -4.6±1.4s`)
+  - `pit_g05`: `d_pois = -85.3±65.8`, `d_bite = -26.2±5.6`, `d_t = -4.6±1.4s`
+  - `pit_g10`: `d_pois = -91.6±64.7`, `d_bite = -25.0±5.4`, `d_t = -4.6±1.4s`
+  - `pit_w350`: `d_pois = -63.9±67.9`, `d_bite = -25.0±7.3`, `d_t = -4.6±1.4s`
+- `D_Mini08_pit_full`: `base` `pois = 488.9±61.4, bite = 67.5±9.6, cured = 0/20` vs `pit` `pois = 381.8±50.0, bite = 48.8±6.1, cured = 4/20` (`d_pois = -107.2±78.9, d_bite = -18.8±9.0`).
+
+Held-out (`runtime/analysis/324/eval_pit_heldout.py`, seeds `1000..1039`, `n = 40`, final committed code with `_pool_pit_route` caching and `_POOL_ARRIVE_MARGIN = 0.5`):
+
+| Scenario | `main` (pois, bite, t, cured, won, `p99`) | `branch` (pois, bite, t, cured, won, `p99`) | Paired diff (branch - main) |
+|---|---|---|---|
+| `D_Mini08_pit` | `419.8±21.7`, `53.8±6.7`, `14.9±0.1s`, `0/40`, `2/40`, `4.52ms` | `266.1±35.8`, `35.0±6.3`, `9.8±1.1s`, `15/40`, `1/40`, `3.84ms` | `d_pois=-153.7±42.9`, `d_bite=-18.8±7.6`, `d_t=-5.1±1.1s` |
+| `D_Mini08_pit_full` | `463.2±37.1`, `57.5±5.9`, `18.1±0.5s`, `0/40`, `40/40`, `4.38ms` | `378.8±43.5`, `65.6±6.8`, `19.4±0.6s`, `10/40`, `40/40`, `3.24ms` | `d_pois=-84.4±43.1`, `d_bite=+8.1±8.4`, `d_t=+1.3±0.7s` |
+| `D_Combat02` | `206.1±27.7`, `65.0±7.7`, `35.3±1.2s`, `33/40`, `30/40`, `2.54ms` | `200.3±26.0`, `64.4±7.6`, `35.2±1.2s`, `35/40`, `32/40`, `2.08ms` | `d_pois=-5.8±6.3`, `d_bite=-0.6±1.1`, `d_t=-0.0±0.5s` |
+| `D_Combat03` | `58.4±14.5`, `81.9±8.0`, `32.5±1.0s`, `40/40`, `37/40`, `2.12ms` | `59.4±14.7`, `80.0±7.2`, `32.4±1.0s`, `40/40`, `37/40`, `2.08ms` | `d_pois=+1.0±5.1`, `d_bite=-1.9±3.4`, `d_t=-0.1±0.1s` |
+| `D_Combat03_nopool` | `268.1±29.9`, `59.4±6.1`, `30.8±1.1s`, `0/40`, `37/40`, `1.60ms` | `268.1±29.9`, `59.4±6.1`, `30.8±1.1s`, `0/40`, `37/40`, `1.59ms` | `d_pois=+0.0±0.0`, `d_bite=+0.0±0.0`, `d_t=+0.0±0.0s` |
+| `D_Combat03_wall` | `97.6±9.4`, `45.6±6.5`, `9.5±0.2s`, `6/40`, `0/40`, `6.05ms` | `99.0±9.9`, `43.1±6.2`, `9.5±0.2s`, `6/40`, `0/40`, `6.09ms` | `d_pois=+1.4±1.9`, `d_bite=-2.5±4.5`, `d_t=+0.0±0.0s` |
+
+All pooled `p99` times are equal to or faster than `main` (largest increase: `+0.04 ms` on `D_Combat03_wall`; `D_Mini08_pit` `-0.68 ms`, `D_Mini08_pit_full` `-1.14 ms`). On `D_Mini08_pit`, every pit dash fired cured (`15/15`).
+
+### 5. Replay on the 15 recorded `way_none` poses (`eval_pit_heldout.py replay`)
+- `main`: `0/15` had a way (all `15` rested the pool).
+- `branch`: `4/15` had a way (not rested): `live126 D_Mini07:52` `5764.40` (`0.6 ms`), `live126 D_Mini08:54` `5812.89` (`3.6 ms` vs `61.2 ms` on `main`, `pit = 1`), `5813.20` (`2.0 ms`), and `5815.48` (`1.3 ms`). Note that on `5424.24`, `3730.02` and `5765.70`, `branch` was faster in the replay script only because `main` had already populated `grid._room_exterior` on the shared `RoomGrid` cache.
+- Wind-up dash guard check at the `D_Mini08` takeoff `(7337.5, 8337.5)`: `no_windup` emitted `(7, DASH)`; with a `RatThug` bite wind-up `200` units away, emitted `(0, IDLE)` and did not rest the pool.
+
+### 6. Tests and checks
+- Added 4 tests in `tests/test_puddles.py`:
+  - `test_a_cure_pool_across_a_pit_walks_without_calling_grid_plan_and_caches`
+  - `test_a_pit_crossing_dash_fires_when_safe_and_waits_on_windup`
+  - `test_a_cure_pool_not_worth_the_walk_is_skipped_unless_at_prompt`
+  - `test_pit_crossing_caches_unbanked_cells`
+- `pytest -q tests/test_puddles.py tests/test_pits.py tests/test_styx_route.py`: `180 passed in 2.19s`.
+- `pyflakes scripts agent`: clean.
+
+### Open findings
+- `trap_axes_active` (`live123 D_Combat02:44` `44 HP` with a `RatThugElite` standing on the plate, `live126 D_Combat06:44` `82 HP` with one frame where the hero grazed the plate), `sealed_by_puddles` (`live120 D_Combat03:43` `42 HP`), `outline_no_walk_or_dash` (`live126 D_Mini07:52` `5765.70`), and bite dodges/cast recoil during escape remain unchanged.
+- In `D_Mini08_pit` held-out fights, `15/40` crossed and cured (`15/15` dashes cured) with strict `loose=False` takeoffs (`5` cells); the other `25/40` were blocked from reaching those `5` takeoff cells by puddles or combat before the `15 s` cap.
+- Live check (`runtime/analysis/324/check_live.py`): base post-279 `26` spells, `722 HP`, mean `27.8 HP/spell`, `>=40`: `7`, `>=60`: `4`, `mx>=3`: `7`, `DD`: `1`; pass bar (`>=8` spells) mean `<= 15 HP/spell` and `0` spells `>= 40 HP` with a seen ready pool; revert bar mean `>= 40 HP/spell` or `2+` spells `>= 60 HP` with a seen ready pool.

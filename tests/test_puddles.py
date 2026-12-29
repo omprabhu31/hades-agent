@@ -324,3 +324,97 @@ def test_a_failed_pool_plan_is_not_replanned_before_its_cooldown(geometry, monke
     policy._game_now = 1.2
     assert policy._way_to_pool(obs, (7734.6, 8643.8), obs["interactables"][0]) is None
     assert calls == 0
+
+
+def _dmini08_obs(at, enemies=(), *, now=0.2, pool=(6975.3, 8523.9), poisoned=True, use_prompt=False):
+    return {
+        "room": {"name": "D_Mini08", "depth": 54, "combat": True, "biome": "Styx"},
+        "screen": "InGameUI", "hud": True,
+        "hero": {"x": at[0], "y": at[1], "angle": 0, "hp": 200, "maxHp": 200,
+                 "castAmmo": 0, "traits": [], "poisoned": poisoned},
+        "enemies": list(enemies),
+        "interactables": [{"id": 99, "kind": "curePool", "ready": True,
+                           "x": pool[0], "y": pool[1], "usePrompt": use_prompt}],
+        "doors": [], "traps": [], "breakables": [], "elapsed_frames": 2,
+        "view": {"x": at[0], "y": at[1], "halfWidth": 1066, "halfHeight": 600},
+        "camera": {"time": now},
+    }
+
+
+def test_a_cure_pool_across_a_pit_walks_without_calling_grid_plan_and_caches(geometry, monkeypatch):
+    from agent.macro import planner
+
+    grid = planner.load("D_Mini08")
+    policy = HeuristicPolicy(infer_stalls=False)
+    monkeypatch.setattr(Puddles, "observe", lambda self, *args: None)
+    monkeypatch.setattr(policy._combat_approach, "terrain_view", lambda obs: (("D_Mini08", 54), grid, (True, None)))
+    monkeypatch.setattr(grid, "plan", lambda *a, **kw: pytest.fail("grid.plan must not run for cross-bank pool"))
+    policy._frame_room = ("D_Mini08", 54)
+    policy._puddles._visit = ("D_Mini08", 54)
+    policy._puddles._dosed = 0.0
+    policy._pools_seen = {99}
+    obs = _dmini08_obs((7633.0, 8232.0), now=0.2)
+    move, button, _ = map(int, policy.act(obs))
+    assert move > 0 and button == 0
+    assert not policy._pools_left
+    assert policy._pool_pit_route is not None and policy._pool_pit_route[4] is True
+    assert policy._crossing is True
+    # Subsequent call reuses cached waypoints without calling PitCrossing.route again.
+    monkeypatch.setattr(policy._pit, "route", lambda *a, **kw: pytest.fail("PitCrossing.route must be cached"))
+    move2, button2, _ = map(int, policy.act(_dmini08_obs((7600.0, 8250.0), now=0.3)))
+    assert move2 > 0 and button2 == 0
+
+
+def test_a_pit_crossing_dash_fires_when_safe_and_waits_on_windup(geometry, monkeypatch):
+    from agent.macro import planner
+
+    grid = planner.load("D_Mini08")
+    policy = HeuristicPolicy(infer_stalls=False)
+    monkeypatch.setattr(Puddles, "observe", lambda self, *args: None)
+    monkeypatch.setattr(policy._combat_approach, "terrain_view", lambda obs: (("D_Mini08", 54), grid, (True, None)))
+    policy._frame_room = ("D_Mini08", 54)
+    policy._puddles._visit = ("D_Mini08", 54)
+    policy._puddles._dosed = 0.0
+    policy._pools_seen = {99}
+    # No windup: dashes straight down across the pit.
+    act_clear = tuple(map(int, policy.act(_dmini08_obs((7337.5, 8337.5), now=0.2))[:2]))
+    assert act_clear == (7, DASH) and policy._crossing is True
+    # Visible bite windup 200 units away: does not spend dash and does not rest the pool.
+    rat = {"id": 1, "name": "RatThug", "x": 7537.5, "y": 8337.5, "los": True, "hpFrac": 1.0,
+           "angle": 180, "windup": {"name": "EnemyRatThugAttackBite_Start", "age": 0.1}}
+    policy._pool_pit_route = None
+    act_busy = tuple(map(int, policy.act(_dmini08_obs((7337.5, 8337.5), [rat], now=0.3))[:2]))
+    assert act_busy[1] != DASH
+    assert not policy._pools_left
+
+
+def test_a_cure_pool_not_worth_the_walk_is_skipped_unless_at_prompt():
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy._pools_seen = {99}
+    policy._game_now = 10.0
+    policy._puddles._dosed = 2.6  # 0.6 s of poison left (ends at 10.6 s)
+    far = {"id": 99, "kind": "curePool", "ready": True, "x": 600.0, "y": 0.0, "usePrompt": False}
+    near_prompt = {"id": 99, "kind": "curePool", "ready": True, "x": 150.0, "y": 0.0, "usePrompt": True}
+    assert policy._pools_near({"interactables": [far]}, {"poisoned": True}, (0.0, 0.0)) == []
+    assert len(policy._pools_near({"interactables": [near_prompt]}, {"poisoned": True}, (0.0, 0.0))) == 1
+
+
+def test_pit_crossing_caches_unbanked_cells(geometry, monkeypatch):
+    from agent.macro import planner, styx
+    from agent.policy import pits
+
+    grid = planner.load("D_Mini08")
+    crossing = pits.PitCrossing()
+    calls = 0
+    orig = styx.reachable_cells
+
+    def counted(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return orig(*args, **kwargs)
+
+    monkeypatch.setattr(styx, "reachable_cells", counted)
+    assert crossing.banks(grid, (1000.0, 1000.0)) == [None]
+    first = calls
+    assert crossing.banks(grid, (1000.0, 1000.0)) == [None]
+    assert calls == first
