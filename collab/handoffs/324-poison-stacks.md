@@ -1,6 +1,6 @@
 # 324: he stands in the rats' puddles while poisoned, and the poison stacks
-Status: IN PROGRESS
-Owner: Antigravity
+Status: IN PROGRESS (fixes after review done, to be checked by Codex)
+Owner: Antigravity (parts 1 and 2), Claude (part 3, the code as it is now)
 
 ## Goal
 The poison of the Rat Thugs (`RatThug`, `RatThugElite`, `RatPoisonShake`) costs clearly less HP in the Temple of Styx, so that he reaches Hades with more left. In live126 it took 320 HP of one attempt, which came to Hades with 16 HP before the last healing and died there.
@@ -114,6 +114,10 @@ Scorer: `runtime/analysis/324/check_live.py LIVE...` (reads `runtime/analysis/30
 
 ## Report (Part 2: cross-bank cure-pool routing and `way_none` split)
 
+**Superseded where part 3 says otherwise: its code (sections 3, 5 and 6) was rewritten after the reviews, and its table in section 4 is of the old version.** Two readings of it were wrong:
+- `D_Mini08_pit` stops at the cure while `main` runs on to 15 s, so its -153.7 HP compares different lengths of time. The fair figure is the full fight: -84.4 ± 43.1 HP poison, +8.1 ± 8.4 bites.
+- The 25 of 40 without a cure were not only "blocked by puddles or combat": all 25 had the first puddle more than 700 units from the pool, and `_evade_ranged` then refuses every dash over the pit (0 of 25 cured, against 15 of 15 with it nearer).
+
 ### 1. Split of all 15 post-279 `way_none` events and all 7 `>= 40 HP` spells (`522 HP` of `722 HP`)
 From `runtime/analysis/324/split_way_none.py`:
 
@@ -184,3 +188,47 @@ All pooled `p99` times are equal to or faster than `main` (largest increase: `+0
 - `trap_axes_active` (`live123 D_Combat02:44` `44 HP` with a `RatThugElite` standing on the plate, `live126 D_Combat06:44` `82 HP` with one frame where the hero grazed the plate), `sealed_by_puddles` (`live120 D_Combat03:43` `42 HP`), `outline_no_walk_or_dash` (`live126 D_Mini07:52` `5765.70`), and bite dodges/cast recoil during escape remain unchanged.
 - In `D_Mini08_pit` held-out fights, `15/40` crossed and cured (`15/15` dashes cured) with strict `loose=False` takeoffs (`5` cells); the other `25/40` were blocked from reaching those `5` takeoff cells by puddles or combat before the `15 s` cap.
 - Live check (`runtime/analysis/324/check_live.py`): base post-279 `26` spells, `722 HP`, mean `27.8 HP/spell`, `>=40`: `7`, `>=60`: `4`, `mx>=3`: `7`, `DD`: `1`; pass bar (`>=8` spells) mean `<= 15 HP/spell` and `0` spells `>= 40 HP` with a seen ready pool; revert bar mean `>= 40 HP/spell` or `2+` spells `>= 60 HP` with a seen ready pool.
+
+## Report (Part 3: after the reviews by Codex and Claude; Claude)
+
+Both reviews: merge after fixes. The worst finding: in live126 D_Mini08 (5816.20, 5816.31), the very case of part 2, the dash was asked for twice and thrown away, because `_evade_ranged` lets no dash over a pit while any zone exists, however far off.
+
+### The change now (`agent/policy/heuristic.py`, `agent/policy/pits.py`)
+- **One cached route.** `_way_to_pool` plans the walk to a takeoff (`PitCrossing.route`) if a pit lies between, else the walk to the pool as before. Replanning, patience, rest and the turn to the next pool are therefore the same for both, and a takeoff he cannot get to is given up after 1.5 s. The route's key says whether a pit lies between, so a plan for the other bank is not followed after the landing.
+- **The step is checked where it is chosen** (`_pit_step_clear`): against all that is drawn (`ranged`, shots, spins, urns), for the dash over the whole landing. It then goes out as checked: no second dodge, no Unstick, no navigator (`_crossing` and `reflex_movement`, as in 261). If a later guard takes the dash away, he stands still instead of walking on towards the pit. Both flags start anew with every decision.
+- **Landing.** Every length from 265 to 365 must end on the far bank's floor: both ends on its cells and the hero's width between them (`terrain_step_clear`), clear of plates, axes, lit pots and all poison he knows of, also within 700 units of the pool. The same span holds for `_cross_pit` (261).
+- **Short dashes cannot be excluded.** 120 clean ones went 258.8 / 267.9 / 282.7 (10, 50, 90%), so between 10 and 50% of them are shorter than 265, and at some takeoffs one of 257 to 264 units ends over the rim of the pit as the map has it. All nine real crossings (257 to 362 units) ended on the far side, so the engine seems to carry him over; that is an inference from nine. Starting at 255 would leave one takeoff cell each way in D_Mini08, 265 leaves three and two.
+- **Hard rule 5.** Pools are learnt, and the dash is sent, only with the bridge's picture (missing in 6 to 11% of the fight rows of live121, live125 and live126). Without it he keeps what he last saw.
+- C1 (part 1) stays: a takeoff just missed needs it.
+
+### Dropped, because they did not pay
+- The reach limit of part 2: no difference in any made-up fight, and in the recordings it only touched spells that ran out anyway. The reach is that of `main` again, so a pool 200 units off is not dropped with 0.4 s left.
+- A radius round wind-ups (450, then 350 and `_LUNGE_REACH`): the rats' bite, the only melee wind-up in the recorded Temple poisonings, is among the drawn zones with its true reach, also from the far bank. Seeds 0 to 39: 181.1 HP with the radius, 183.5 without it.
+- The cache of cells off the map (`_unbanked`), a second search beside `step`, a wait at the edge, and the puddle avoidance beside a pool across the pit.
+
+### Made-up fights (`runtime/analysis/324/takeover/sim.py`), against `6edb5780`
+Mean ± standard error; tuning on seeds 0 to 39 only. The full fights last until both rats are dead or 45 s are over.
+
+| Scenario, seeds | poison `main` | poison now | bites `main` | bites now | seconds | cured | won |
+|---|---|---|---|---|---|---|---|
+| `D_Mini08_pit_full`, 1000 to 1039 | 463.2 ± 37.1 | 219.8 ± 39.9 (**-243.4 ± 48.6**) | 57.5 | 65.0 (+7.5 ± 8.2) | 18.1 to 25.2 (+7.1 ± 1.3) | 0 to 37 | 40 to 38 |
+| `D_Mini08_pit_full`, 2000 to 2039 (fresh) | 443.3 ± 38.5 | 223.1 ± 35.0 (**-220.2 ± 44.0**) | 71.9 | 62.5 (-9.4 ± 7.0) | 18.1 to 24.4 (+6.3 ± 1.2) | 0 to 40 | 40 to 40 |
+| `D_Mini08_pit`, 1000 to 1039 (stops at the cure) | 419.8 | 69.8 | 53.8 | 10.6 | 14.9 to 3.9 | 0 to 37 | - |
+| `D_Combat02`, `D_Combat03`, `_nopool`, `_wall`, 1000 to 1039 | | the same in every sum | | the same | the same | | |
+
+Decision time at the 99th percentile: no scenario slower by more than 1 ms.
+
+**What the gain rests on.** Cured, he does not come straight back: `_cross_pit`'s dash is still refused while he knows of a wet puddle, so he waits on the pool's bank until they have dried (up to some 16 s each). Letting the way back pass the same check took the gain away: +23 ± 59, -83 ± 57 and +16 ± 62 HP poison on seeds 1000, 2000 and 0 onwards. So that is left as it is. It costs the 6 to 7 s, and the two fights not won within 45 s (seeds 1016 and 1021; in 1016 he was waiting there). The model's rats cannot cross or strike over the pit.
+
+### Checks
+- live126 D_Mini08 replayed (open loop): the dash goes out at 5816.20, after a steady walk from 5815.48. Decisions of `main` at that point: a walk back.
+- Real policy on both rooms' real maps, both ways, drawn and mirrored, starts anywhere (`takeover/cross.py`): 200 of 200 dashed, median 7 to 12 decisions, most 20. Dash lengths 257 to 362: one start of 100 (a dash of 257 in D_Mini10, drawn and mirrored) ends over the rim as the map has it, see above.
+- 261's own check with the new span (`260/sim_pit.py 25`): 200 of 200 over, most 53 decisions, none into the pit.
+- Tests with the real `Puddles.observe`; taking out each safeguard fails at least one (`takeover/mut.py`).
+- Whole test suite in eight parts: 5,980 passed, 13 skipped, 1 expected failure. `pyflakes scripts agent`: clean.
+
+### Open
+- D_Mini10 has no recorded poisoning, and its pool's place is not known; only made-up crossings were run there.
+- With archers or a Megagorgon left across the pit, waiting for puddles to dry on the pool's bank could mean standing in their fire for up to 16 s. `main` has the same refusal; now he gets there more often. Not modelled. Watch it in the first live crossing.
+- A brute on the far bank that shakes may lob a puddle where he lands; nothing keeps him from that dash.
+- Live check: as in part 1, and additionally in D_Mini08 or D_Mini10: poisoned with a pool across that he has seen, he is over within 4 s in most cases. Revert if a dash ends in the pit or he is hurt from across while he waits.
