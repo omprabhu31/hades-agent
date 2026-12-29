@@ -99,6 +99,7 @@ def test_athena_refill_prioritised_when_no_filled_pips_are_visible():
 @pytest.mark.parametrize("subject, duo, tray", [
     ("AresUpgrade", "PoseidonAresProjectileTrait", ["PoseidonRangedTrait", "AresRushTrait"]),
     ("DemeterUpgrade", "SelfLaserTrait", ["DemeterRangedTrait", "AresRushTrait"]),
+    ("DionysusUpgrade", "SlowProjectileTrait", ["DionysusWeaponTrait", "AthenaRushTrait"]),
 ])
 def test_no_duo_takes_the_ranged_cast_away(subject, duo, tray):
     god = subject.removesuffix("Upgrade")
