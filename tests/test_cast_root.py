@@ -136,3 +136,35 @@ def test_nothing_of_a_root_is_left_after_a_reset():
     policy.reset()
     base.rooted_by_cast = False
     assert [int(policy.act({"hero": {"x": 50.0 * k, "y": 0.0}})[0]) for k in range(6)] == [RIGHT] * 6
+
+
+def endless(ticks, policy, ammo=3):
+    """He stands still and casts whenever he can: whether the policy says a cast holds him, the button and the move, each decision."""
+    out = []
+    for _ in range(ticks):
+        move, button, _ = map(int, policy.act(frame(SHADE, ammo=ammo, room="C_Combat01")))
+        out.append((getattr(policy, "base", policy).rooted_by_cast, button, move))
+    return out
+
+
+def test_casts_upon_casts_hold_him_for_a_second_and_a_half_at_most():
+    policy = HeuristicPolicy(infer_stalls=False)
+    out = endless(40, policy)
+    first = next(k for k, (_, button, _) in enumerate(out) if button == CAST)
+    presses = [k for k, (_, button, _) in enumerate(out) if button == CAST]
+    assert max(b - a for a, b in zip(presses, presses[1:])) <= 5  # one within the root of the other, 0.1 s a decision
+    held = [rooted for rooted, _, _ in out[first:]]
+    assert 14 <= held.index(False) <= 16 and not any(held[16:])
+    # A pause ends it; the next cast holds him again.
+    endless(10, policy, ammo=0)
+    again = endless(10, policy)
+    first = next(k for k, (_, button, _) in enumerate(again) if button == CAST)
+    assert all(rooted for rooted, _, _ in again[first:])
+
+
+def test_a_wall_is_noticed_under_casts_without_a_break():
+    out = endless(40, UnstickPolicy(HeuristicPolicy(infer_stalls=False)))
+    first = next(k for k, (_, button, _) in enumerate(out) if button == CAST)
+    ahead = out[first][2] or RIGHT
+    turn = next((k for k, (_, _, move) in enumerate(out) if k > first and move not in (0, ahead)), None)
+    assert turn is not None and turn - first <= 25, out

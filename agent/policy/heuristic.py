@@ -162,6 +162,7 @@ _HOLD_CLOSE = _CLOSE_THREATS - {"bomber"}
 # Witches' bolts are too frequent.
 _OPENING_CAST_THREATS = {"bomber", "brimstone"}
 _CAST_ROOT_SECONDS = 0.62  # 13 frames of charge and 24 of lock at 60 a second
+_CAST_ROOTS_LONGEST = 1.5  # one cast upon the other for longer than this may be casts at a wall: then Unstick decides again
 _CAST_LODGED_SECONDS = 16.0  # a stone falls out of a living enemy after this
 _CAST_COAST = 30.0  # a walking frame before the root takes hold, 27 units at 540 a second
 _ADJACENT_FIRE_WINDOW = 0.6  # include the existing post-swing punish window
@@ -2827,7 +2828,8 @@ class HeuristicPolicy:
     @property
     def rooted_by_cast(self) -> bool:
         """Whether his own cast still holds him, with any weapon: that he gets nowhere then is no sign of an obstacle (handoff 318)."""
-        return 0 <= self._game_now - self._cast_at < _CAST_ROOT_SECONDS
+        return (0 <= self._game_now - self._cast_at < _CAST_ROOT_SECONDS
+                and self._game_now - self._root_since < _CAST_ROOTS_LONGEST)
 
     def reset(self) -> None:
         self._reset(CombatApproach())
@@ -2993,6 +2995,7 @@ class HeuristicPolicy:
         self._opening_cast_until = -math.inf  # game time the root of the last one ends
         self._opening_casts: dict = {}  # (room visit, enemy id) -> game time of its last one
         self._cast_at = -math.inf  # game time of the last cast press, whichever rule sent it
+        self._root_since = -math.inf  # and of the first of those that hold him without a break
         self._walk_cue: tuple | None = None
         self._bolt_origins: dict = {}
         self._beam_left = 0
@@ -4468,6 +4471,8 @@ class HeuristicPolicy:
             if button == SPECIAL:
                 self._rail.bomb_at = self._game_now
         if button == CAST:
+            if not 0 <= self._game_now - self._cast_at < _CAST_ROOT_SECONDS:
+                self._root_since = self._game_now
             self._cast_at = self._game_now
             if opening_cast:
                 self._opening_cast_until = self._game_now + _CAST_ROOT_SECONDS
