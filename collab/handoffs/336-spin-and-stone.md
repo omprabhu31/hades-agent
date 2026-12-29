@@ -1,5 +1,5 @@
 # 336: a dropped stone is not the launch of Hades' spin
-Status: DONE, for review (not merged)
+Status: DONE, merged 2026-12-29
 Owner: Codex (analysis of the seven fights), Claude (lead, change)
 ## Goal
 He keeps the dash for the spin when Hades drops a stone while winding up.

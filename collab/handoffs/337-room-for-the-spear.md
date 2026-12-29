@@ -1,5 +1,5 @@
 # 337: Room for Theseus' spear
-Status: DONE, for review (not merged)
+Status: DONE, merged 2026-12-29
 Owner: Claude (lead); analysis by Antigravity (`runtime/analysis/337/report.md`)
 ## Goal
 Alone with Theseus, the hero has walked far enough off when the spear is let go for a walk to clear it.

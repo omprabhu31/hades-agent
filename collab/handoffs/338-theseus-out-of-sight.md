@@ -1,5 +1,5 @@
 # 338: Two mistakes while Theseus is out of sight
-Status: DONE, for review (not merged)
+Status: DONE, merged 2026-12-29
 Owner: Claude (lead); found by Antigravity (`runtime/analysis/337/report.md`)
 ## Goal
 With Theseus out of the picture the hero neither flees a Wrath that is not there nor stands in the spear's way back.
