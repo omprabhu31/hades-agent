@@ -415,17 +415,30 @@ def test_hades_strikes_on_time_though_his_pose_ends_early():
     assert watch.fights.attacks[1].launch == pytest.approx(launch)
 
 
-def test_a_stone_hades_drops_is_not_the_launch_of_his_spin():
+@pytest.mark.parametrize("early", [0.17, 0.3, 0.42])
+def test_a_stone_hades_drops_is_not_the_launch_of_his_spin(early):
     # live130, twice: the dash went on the stone and the spin struck 0.43 and 0.51 s later, 50 HP.
     watch = Watch()
-    for ago in (0.0, 0.1):
-        watch(unit(pose="HadesSpinPreview", ago=ago))
-    due = watch.now + 0.5
-    for age in (0.05, 0.15, 0.25, 0.35):  # the stone fell 0.15 s into the wind-up
-        watch(unit(firedAgo=age))
+    watch(unit(pose="HadesSpinPreview", ago=0.0))
+    due = watch.now + 0.6
+    while watch.now < due - early - STEP / 2:
+        watch(unit(pose="HadesSpinPreview", ago=0.6 - (due - watch.now) + STEP))
+    fell = due - early
+    while watch.now < due - STEP - 0.03:
+        watch(unit(firedAgo=round(max(0.0, watch.now + STEP - fell), 2)))
         assert not watch.fights.attacks[1].fired and watch.fights.attacks[1].launch == pytest.approx(due)
-    watch(unit(firedAgo=0.02))  # the spin, a little before it was due
-    assert watch.fights.attacks[1].fired and watch.fights.attacks[1].launch == pytest.approx(watch.now - 0.02)
+    # The spin itself seen, or only the stone's old launch: he strikes when due.
+    watch(unit(firedAgo=round(watch.now + STEP - fell, 2)))
+    watch(unit(firedAgo=round(watch.now + STEP - fell, 2)))
+    assert watch.fights.attacks[1].fired and watch.fights.attacks[1].launch == pytest.approx(due)
+
+
+def test_a_spin_a_little_before_it_was_due_is_the_spin():
+    watch = Watch()
+    for tick in range(5):
+        watch(unit(pose="HadesSpinPreview", ago=tick * STEP))
+    watch(unit(firedAgo=0.0))
+    assert watch.fights.attacks[1].fired and watch.fights.attacks[1].launch == pytest.approx(watch.now)
 
 
 def test_out_of_hiding_an_early_launch_still_tells_when_he_struck():
@@ -435,9 +448,21 @@ def test_out_of_hiding_an_early_launch_still_tells_when_he_struck():
     fights._back = watch.now
     watch(unit())
     guess = fights.attacks[1]
-    assert guess.kind == "spin" and not guess.fired
+    assert guess.kind == "spin" and guess.guess and not guess.fired
     watch(unit(firedAgo=0.02))
     assert guess.fired and guess.launch == pytest.approx(watch.now - 0.02)
+
+
+def test_a_wind_up_seen_as_he_comes_back_is_no_guess():
+    watch = Watch()
+    watch(unit())
+    watch.fights._back = watch.now + STEP - 0.15
+    watch(unit(pose="HadesSpinPreview", ago=0.15))
+    spin = watch.fights.attacks[1]
+    due = spin.launch
+    assert spin.began == pytest.approx(watch.fights._back) and not spin.guess
+    watch(unit(firedAgo=0.02))
+    assert not spin.fired and spin.launch == due
 
 
 def test_a_skull_he_walks_to_meet_comes_sooner():

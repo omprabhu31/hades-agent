@@ -91,6 +91,7 @@ class _Attack:
     all_round: bool = False
     held: bool = False  # the pose lasts longer than it should: only the launch tells when
     placed: float = -math.inf  # when `place` was last drawn after the wind-up
+    guess: bool = False  # back out of hiding, no pose seen yet: it may be any of his blows
 
 
 @dataclass
@@ -267,13 +268,12 @@ class StyxFights:
                     # Back, and about to strike with something. Of all he can
                     # do, the spin reaches farthest round him.
                     self.attacks[ident] = _Attack("spin", HADES, self._back, self._back + _BACK,
-                                                  _place(unit), _bearing(_place(unit), position))
+                                                  _place(unit), _bearing(_place(unit), position), guess=True)
                 continue
             known.place, known.placed = _place(unit), now
             # Back in the picture as the second swing of a combo leaves, that is not the first.
             second = known.kind == "arc" and fired is not None and now - fired > known.launch + 0.2
-            # Not where he came out of hiding: there the spin is only a guess.
-            stone = (known.kind == "spin" and known.name == HADES and known.began != self._back
+            stone = (known.kind == "spin" and known.name == HADES and not known.guess
                      and fired is not None and now - fired < known.launch - _SPIN_EARLY)
             if fired is not None and now - fired > known.began + 0.05 and not known.fired and not second and not stone:
                 known.launch, known.fired, known.held = now - fired, True, False
