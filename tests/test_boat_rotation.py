@@ -87,3 +87,24 @@ def test_dry_routes_precede_lava_walks_within_one_miss_count():
     macro, chosen = _boats(plan, failures={(2, 0.0, 400.0): 1})
     assert macro.take_door(budget=30) is None
     assert chosen == [(PADS[1][:2], True)]
+
+
+@pytest.mark.parametrize("hp, walk, taken", [
+    (50, False, 1),   # the shop is worth 99, Darkness 22: he dashes across
+    (50, True, 2),    # not if he had to walk through the lava
+    (200, False, 2),  # healthy, the shop is worth 38
+])
+def test_a_much_better_boat_is_worth_a_dash_across_the_lava(hp, walk, taken):
+    """live114 and live118, B_Combat01: at 35 and 30% health he took Darkness
+    and Gems, because the way to the shop's boat crossed the lava."""
+    def plan(start, target, radius, zones, *, lava_crossing, **kwargs):
+        if target == PADS[2][:2]:
+            return [planner.Leg(point=target)]
+        return [planner.Leg(point=target, takeoff=(400.0, 0.0), lava_walk=walk)] if lava_crossing else None
+
+    macro, _ = _boats(plan)
+    obs = macro.obs()
+    obs["hero"].update(hp=hp, maxHp=200, money=157)
+    obs["doors"][0]["reward"], obs["doors"][1]["reward"] = "Shop", "RoomRewardMetaPointDrop"
+    door, _, _, crossing = macro._boat_choice(obs)
+    assert (door["id"], crossing) == (taken, taken == 1)

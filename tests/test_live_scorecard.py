@@ -188,17 +188,21 @@ def test_156_shop_bonus_matches_door_score():
     shop = {"reward": "Shop", "lit": True, "x": 0, "y": 0}
     cases = [
         (60, 200, 50, 99),    # 30% and 50 Obols
-        (61, 200, 50, 38),    # just over 30%
+        (61, 200, 50, 92),    # just over 30% (333)
+        (91, 200, 50, 38),    # just over 45%
         (60, 200, 49, 38),    # 49 Obols
         (90, 200, 200, 96),   # 45% and 200 Obols
-        (91, 200, 200, 38),   # just over 45%
-        (90, 200, 199, 38),   # 199 Obols
+        (91, 200, 200, 38),   # just over 45%, in Tartarus
+        (90, 200, 199, 92),   # 199 Obols (333)
         (180, 200, 400, 38),  # healthy
     ]
     for hp, max_hp, money, expected in cases:
         obs = {"hero": {"hp": hp, "maxHp": max_hp, "money": money}, "room": {"biome": "Tartarus"}}
         assert door_score(shop, obs) == expected
         assert door_score(shop, obs) == OLD_SHOP_SCORE + _shop_bonus(obs)
+    for hp, money, expected in [(120, 200, 76), (121, 200, 38), (120, 199, 38)]:
+        obs = {"hero": {"hp": hp, "maxHp": 200, "money": money}, "room": {"biome": "Elysium"}}
+        assert door_score(shop, obs) == expected == OLD_SHOP_SCORE + _shop_bonus(obs)
 
 
 def test_156_preboss_without_a_shop_is_not_a_shop_visit(tmp_path):

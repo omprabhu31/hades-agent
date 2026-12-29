@@ -1,0 +1,24 @@
+# 333: what he does for his health between fights
+Status: DONE, for review (not merged, not yet live)
+Owner: Antigravity (analysis), Claude (lead, change)
+## Goal
+He comes to the late bosses with more health and Death Defiances.
+## Analysis (Antigravity; 16 sword sessions, live112 to live129 without live122 and live124; 50 attempts: 33 deaths, 3 wins, 14 cut short)
+Correlations from few cases, no causes shown. Scripts and tables: `runtime/analysis/333/`.
+- Theseus and Asterius: won 13 of 14 with two or more Death Defiances, 0 of 3 with fewer; 11 of 12 from half health up, 2 of 5 below. The Hydra: 24 of 24 with two or more, 10 of 15 with fewer.
+- Obols left at death: median 211, mean 257 (SE 28), up to 840.
+- Health a fight costs by region: Tartarus 9.6 (SE 0.9), Asphodel 44.4 (3.8), Elysium 78.9 (5.2). A shop costs none, and had food or a Heart in 20 of 28 visits at 80% health or less.
+- Food, Hearts, fountains and story rooms: nothing affordable was missed that mattered.
+- Shop doors passed by: 7 of 9 at 30 to 45% health with 50 to 199 Obols, 20 of 22 at 45 to 60% with 200 or more (11 in Elysium).
+- Wells: a Death Defiance (200 Obols) refused in 2 of 5 offers, food once at 115 of 225 health and no Death Defiance left, all for the Obols kept back for the next shop; one Well passed by with one Death Defiance and 204 Obols.
+- Asphodel's boats, `B_Combat01`: a dry way to a poor reward won over a dash across the lava to a much better one in 4 exits. Two of them passed a shop at 35% and 30% health for Darkness and Gems; both attempts died soon after.
+## Changes
+1. `rules._reward_score`: a shop's door is worth 92 at 45% health or less with 50 Obols (before: 38 above 30%), and 76 at 60% or less with 200 Obols in Asphodel and Elysium. Not in Tartarus, where a fight costs little.
+2. `well.py`: a Death Defiance is bought at 200 Obols whenever the Well shows one spent, and the Well is visited for it with fewer than three pips. Food is bought without the reserve at 60% health or less, or with no pip left.
+3. `Macro._boat_route`: a boat 30 points better than the best one on dry ground is taken with a dash across the lava, never with a walk through it.
+All of it reads the HUD, the open menus, the lit doors and the room's map.
+## Live check
+- Shops entered through the new scores: after 10, the health gained there (base about 55 for 156's rule). Revert the 60% rule if the mean is under 25.
+- Wells: every Death Defiance offered with 200 Obols and a spent pip is bought (`wells.jsonl`). Look at what the next shop could then not sell him.
+- Boats: `B_Combat01`, health lost on the way to the boat; revert at more than 10 a crossing over five, or at one stall.
+- Overall, over six sessions: pips and health at Theseus' and Hades' doors (base 2.1 pips and 193 health over 17 fights; 1.8 and 231 over 5).

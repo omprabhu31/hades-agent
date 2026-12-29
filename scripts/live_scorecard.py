@@ -247,7 +247,7 @@ def old_choose_door(obs: dict) -> dict | None:
 
 
 def _shop_bonus(obs) -> int:
-    """The extra shop score 156 added above the old base of 38."""
+    """The extra shop score 156 and 333 added above the old base of 38."""
     hero = obs.get("hero") or {}
     hp, max_hp = hero.get("hp"), hero.get("maxHp")
     money = hero.get("money")
@@ -258,6 +258,10 @@ def _shop_bonus(obs) -> int:
         return 99 - OLD_SHOP_SCORE
     if money >= 200 and fraction <= 0.45:
         return 96 - OLD_SHOP_SCORE
+    if money >= 50 and fraction <= 0.45:
+        return 92 - OLD_SHOP_SCORE
+    if money >= 200 and fraction <= 0.60 and (obs.get("room") or {}).get("biome") in ("Asphodel", "Elysium"):
+        return 76 - OLD_SHOP_SCORE
     return 0
 
 

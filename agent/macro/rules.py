@@ -289,6 +289,15 @@ def _reward_score(door: dict, obs: dict) -> int:
             return 99
         if money >= 200 and low:
             return 96
+        # The gaps of that rule, live112 to live129 (handoff 333): 27 doors
+        # to a shop left for a fight. A room with a fight cost 44 HP in
+        # Asphodel and 79 in Elysium, but 10 in Tartarus; shops had food or a
+        # Heart in 20 of 28 visits. 92 beats a boon for an empty slot (88),
+        # not a Heart for the hurt (98); 76 beats what is only nice to have.
+        if money >= 50 and low:
+            return 92
+        if money >= 200 and hp <= 0.60 and biome in ("Asphodel", "Elysium"):
+            return 76
     if reward == "Devotion":
         # The spurned god alone took 110 to 163 HP in four of the five Trials
         # there from live110 to live116, for one boon more: below a shop, gold

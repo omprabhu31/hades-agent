@@ -119,6 +119,7 @@ TRAIL_FAIL_COOLDOWN = 10.0  # s: a trail leg that stalled is avoided this long, 
 # Door walks end within this distance of the door centre (live032: A_Combat09
 # refused presses at 182-213 units and took one at 129; the legacy walk used 120).
 DOOR_WALK_RADIUS = 120
+BOAT_CROSSING_GAIN = 30  # points a boat across the lava must be ahead of one on dry ground
 TALK_RADIUS = 60  # talk_to closes to this (live032: no prompt at 118, prompt at 55)
 TALK_RING = 65  # then tries points this far round the character
 TALK_POINTS = 6
@@ -2983,11 +2984,24 @@ class Macro:
         return None
 
     def _boat_route(self, obs, grid, mirror, start, zones, boats):
-        """The first dry route in `boats`, else a crossing, else a magma walk."""
-        for door in boats:
+        """The first dry route in `boats`, else a crossing, else a magma walk.
+
+        A much better boat (BOAT_CROSSING_GAIN) is worth a dash across the
+        lava, not a walk through it: live114 and live118 took Darkness and
+        Gems instead of a shop at 35 and 30% health, for a dry way there, and
+        died soon after (handoff 333)."""
+        for i, door in enumerate(boats):
             found = self._planned_boat(obs, grid, mirror, start, zones, door, crossing=False)
-            if found is not None:
-                return found
+            if found is None:
+                continue
+            enough = door_score(door, obs) + BOAT_CROSSING_GAIN
+            for better in boats[:i]:
+                if door_score(better, obs) < enough:
+                    continue
+                crossing = self._planned_boat(obs, grid, mirror, start, zones, better, crossing=True)
+                if crossing is not None and not any(leg.lava_walk for leg in crossing[0]):
+                    return crossing[1]
+            return found
         walking = None
         for door in boats:
             found = self._planned_boat(obs, grid, mirror, start, zones, door, crossing=True)
