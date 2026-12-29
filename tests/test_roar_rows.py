@@ -265,7 +265,7 @@ def test_a_wave_drawn_far_up_the_picture_is_still_its_heads_own_and_gets_its_spe
 def test_a_wave_that_the_zone_leaves_out_would_reach_him_before_a_dash_protects():
     """Review of dbb74082: a wave over him or just before him brings no dash.
 
-    The part left out ends at travel(0.2) - 130. A wave strikes from 85 units
+    By the speed it is reckoned with, that is. The part left out ends at travel(0.2) - 130. A wave strikes from 85 units
     ahead of its middle, and a dash protects from 0.05 s after the decision."""
     for speed in range(200, 1241, 20):
         wave_ = roar_waves.RoarWave((0, 0), 0.0, 0.0, 0.0, ((0, 0), 0.0), 0.0, float(speed))

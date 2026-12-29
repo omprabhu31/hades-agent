@@ -84,9 +84,11 @@ The neighbouring waves of the fan are part of the last column.
 - `shot_view.py`: `ROARS` (`HydraRoar`, kind `roar`), all gates, plain box, not with a boon of Demeter. New for this weapon only: a fan laid out on the floor and the slower start.
 - `roar_waves.py`: follows the rows and measures a wave's speed and direction from them.
 - `heuristic.py`: a drawn wave is a lane, with a dash 0.3 s before it arrives. It takes the place of its own one of the three waves followed from a cue. A side head's Roar uses the facing from before the cue.
-- `shot_rows_replay.py`: `--roars`. `shot_probe_report.py`: the weapon, and the `floor` rules for it. `tests/test_roar_rows.py`: 28 tests, one of which holds the model equal to the report's; 15 deliberate faults, all caught.
+- `shot_rows_replay.py`: `--roars`. `shot_probe_report.py`: the weapon, and the `floor` rules for it. `tests/test_roar_rows.py`: 38 tests, one of which holds the model equal to the report's; 15 deliberate faults at `dbb74082` and 10 for the review's fixes, all caught.
 
 ### 5. Gain and cost
+The figures of `dbb74082`; section 8 has those of the present code, with ten starts a fight.
+
 Closed-loop model (`sim.py`): the recorded fights, heads, launch times and map, the hero driven by the policy, only the side heads' waves hurt. Its hit rule gives 5, 7 and 6 hits on the recorded path of three fights with 4, 7 and 4 recorded. Three starts a fight. Boons with Demeter's name are taken out, so that the rows work; live126's boons of hers have other names and stayed, so its fight had no rows. Mean over the fights and its standard error.
 
 | | Hits a fight | Against before | Swings a minute, against before |
@@ -114,3 +116,39 @@ Over at least 40 Roars of side heads (`HydraRoar` launches), without a boon of D
 - The main head's Roar2: the same stale facing, up to 10 degrees off in the launch row at the 90th percentile (33 launches), and right within 1 degree for all 33 by his place 0.5 s before. Not changed. A volley's first shot opens from the same pose and must be told apart first.
 - `ShotView` drops waves at walls of the map that the game lets them pass: in live112 to live115, 129 of its 345 waves ended "at a wall", though only 3 undeflected ones died before 1.9 s. It errs on the safe side and costs some warning.
 - The hits at the head within 0.3 s of the launch are not helped by the rows.
+
+### 8. Antigravity's review of `dbb74082` (2026-12-29)
+Checked with `track.py`: the policy's waves against `ShotView`'s own, at the recorded decisions of live112 to live115 and live120 to live127 (2372 observations of a wave; 82 more had no single match and are left out).
+
+| Finding | Holds? | Done |
+| --- | --- | --- |
+| 1. Waves of a fan swap tracks | Yes: 71 swaps; heading over 10 degrees off in 3 observations, 15.4 at most (the review counted every observation, not only decisions) | A row goes to the wave whose expected place is nearest, sideways too, best pairs first, and its age must fit the clock. The heading stays within 5 degrees of the row's. Now 16 swaps, none over 10 degrees, 7.5 at most |
+| 2. No dash for a wave just before or on him | Not as a fault that costs hits, see below | Nothing changed |
+| 3. A wave that comes back starts at 1000 | Yes: 35 returns, about 300 units/s too fast in the median | Remembered for 1 s without a row; 1 such return left. `ShotView` untouched |
+| 4. No slower start for a cue's wave | Yes, by arithmetic: 105 units/s too fast straight up or down | Place and speed use the slower start, side heads only. The main head's Roars are as before |
+| 5. `lifetime` in `shot_rows_replay.py` | Yes | `flight(shot.start)` |
+
+**Finding 2.** Of the waves with him in their way at a decision, no dash was asked for in 106 of 135 that were already on him, 3 of 20 that would touch him within 0.05 s, 0 of 24 at 0.05 to 0.1 s and 8 of 121 at 0.1 to 0.3 s (7 of 121 now). Those 7 have him at the lane's edge, 90 to 106 units from its middle, where the rounding decides. By the speed it is reckoned with, a wave in the part left out touches him before a dash protects (a test holds that for all speeds). The proposed two zones were still tried in the model: asking by the wave's place 0.05 s on, landing by its place 0.2 s on. It changes how he plays, but not the hits beyond the noise (last rows of the table), so it is left out. A first try of it changed only the request for a dash and had no effect at all; it is not counted.
+
+**Closed-loop model**, ten starts a fight, no boons with Demeter's name, paired by fight and start; mean over the fights, standard error over the fights in brackets.
+
+| | Hits a fight | Swings a minute | Hits, difference | Swings, difference |
+| --- | ---: | ---: | ---: | ---: |
+| Tuning, 9 fights: before 327 | 5.34 | 73.7 | | |
+| `dbb74082` | 3.04 | 72.8 | -2.30 (0.52) | -0.77 (0.37) |
+| now | 3.17 | 72.5 | -2.18 (0.52) | -1.08 (0.27) |
+| now against `dbb74082` | | | +0.12 (0.08) | -0.31 (0.31) |
+| two zones against now | 3.19 | 72.1 | +0.02 (0.20) | -0.31 (0.28) |
+| Check, 10 fights: before 327 | 6.69 | 64.5 | | |
+| `dbb74082` | 4.15 | 64.1 | -2.54 (0.40) | -0.46 (0.48) |
+| now | 3.68 | 64.8 | -3.01 (0.44) | +0.21 (0.32) |
+| now against `dbb74082` | | | -0.47 (0.16) | +0.67 (0.42) |
+| two zones against now | 3.56 | 64.9 | -0.12 (0.12) | +0.33 (1.69) |
+
+- The review's fixes gain on the check fights and nothing on the tuning fights. They are kept because the tracks are right now, not for the gain alone.
+- **Swings:** on the tuning fights a small cost is now clear, about 1 a minute of 74. On the check fights there is none; the -3.0 of section 5 was noise of three starts.
+- The boons-as-recorded row of section 5 was not run again.
+
+Open loop, eleven sessions (live112 to live115, live120, live121, live123 to live127): 361 of 40,530 decisions differ by the rows, 1093 dashes against 1068, none landing on lava. 99th percentile of a decision 1.3 to 1.6 ms, 1.4 to 1.8 without the rows. A launch followed 11 of 12 due Roars of the main head; the one without is in live112 or live113 and is the same with `dbb74082`.
+
+Still open: a wave's first row, when he did not see it leave the head, is taken as 1000 units/s, 280 (live112 to live115) and 510 (live120 to live127) too fast in the median, until 0.15 s of rows give its speed. The dash can come early then. Not in the review and not changed.
