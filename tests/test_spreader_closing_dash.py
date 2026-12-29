@@ -44,7 +44,8 @@ def test_open_walk_keeps_the_dash_in_reserve(monkeypatch):
     assert tuple(policy.act(obs)[:2]) == (1, IDLE)
 
 
-@pytest.mark.parametrize("blocked", ["lava", "reach", "cooldown", "other_target", "melee_there", "wave", "no_picture"])
+@pytest.mark.parametrize("blocked", ["lava", "reach", "cooldown", "other_target", "melee_there", "wave", "no_picture",
+                                     "invulnerable", "out_of_sight", "other_weapon", "boss_room"])
 def test_a_blocked_walk_does_not_force_a_dash(monkeypatch, blocked):
     obs, policy = scene(monkeypatch, lava_x=250 if blocked == "lava" else 800)
     if blocked == "reach":
@@ -63,6 +64,14 @@ def test_a_blocked_walk_does_not_force_a_dash(monkeypatch, blocked):
         monkeypatch.setattr(policy, "_wave_sidestep", lambda *args, **kwargs: None)
     if blocked == "no_picture":
         del obs["view"]
+    if blocked == "invulnerable":
+        obs["enemies"][0]["invulnerable"] = True
+    if blocked == "out_of_sight":
+        obs["enemies"][0]["los"] = False
+    if blocked == "other_weapon":
+        obs["hero"]["weapon"] = "SpearWeapon"
+    if blocked == "boss_room":
+        obs["room"]["name"] = "B_MiniBoss02"
     assert policy.act(obs)[1] != DASH
 
 

@@ -1,5 +1,5 @@
 # 330: the long stand against elite Spreaders in B_Combat10
-Status: OFFLINE FIX, awaiting review and live check
+Status: DONE, merged (reviewed by Antigravity and Claude); live check open
 Owner: Codex (implementer)
 ## Goal
 He does not stand for a minute in the volleys of Spreaders he could reach or leave. live128, B_Combat10 (depth 18): 190 HP to `SpreadShotWeapon` of elites (38 hits, 13 volleys), 203 HP in all, in about 75 s.
@@ -77,3 +77,13 @@ The boon that slowed the pellets in this visit is the duo Slow Projectile (Athen
 ## Review by Antigravity (2026-12-29): merge after fixes
 - Fixed by the lead, each with a test: no closing dash while a Wave-Maker's wave is about (it also kept the wave's own dodge from running); none before the bridge has sent a picture; none to a landing with anybody but another Spreader within sword reach; weak cards beside a duo of `_LAST_BOONS` are rerolled.
 - Open, for the seed runs: with Slow Projectile the pellets are slower than the lanes say, so a landing can count as clear too early. All eight changed decisions of the replay were in that state.
+
+## Paired runs (lead, 2026-12-29)
+Seeds 700 to 709, 13 layouts, 130 pairs, old and new (difference, SE): 104.4 s, -3.7 (1.7); 13.7 hits, -3.3 (1.4); seconds in lava unchanged. **The gain is the layout with slowed pellets** (`128_Combat10`: 149.5 s, -33.3 (11.3); 136.7 hits, -46.7 (9.8)). Without it, 120 pairs: -1.2 s (1.4), +0.3 hits (0.6): no gain shown at the pellets' normal speed. In the same room at normal speed (`128_Combat10n`): -7.6 s (4.8), +7.3 hits (5.7), 10 lava entries against 5, none of them at a landing of this dash.
+
+## Second review, by a fresh Claude session (2026-12-29): merge
+- Since the same change makes Slow Projectile a last choice, the state in which the dash pays will be rare.
+- With slowed pellets a landing can be called clear too early: one of three recorded clusters lands 16 to 17 units from a pellet at the measured 227.5 units/s. Left as it is, because the runs with slowed pellets gain all the same.
+- Replays: 7,944 recorded decisions without an error, 8 changed (all in live128's visit). Decision p99 not up.
+- Tests for four of the guards added by the lead. Not covered: a wall between landing and target, a non-pellet threat, the previous dash, the cast, crossing and spawn holds.
+- In the live check look also at lava entries and the Spreaders' HP at normal pellet speed.
