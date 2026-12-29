@@ -335,6 +335,7 @@ _FAN_DASH = 2  # burns that a dash must save
 _FAN_SWING = 1  # burns that a swing may cost
 _FAN_DODGE = 4  # burns that must be at stake to turn another dodge (a burn is 2 HP)
 _FAN_DOSE, _GAS_DOSES = 10.0, 0.8  # burns that a dose of poison counts for, seconds between two (a dose takes up to 50 HP)
+_FAN_BOMB = 12.0  # burns that a Pest's bomb counts for (25 HP)
 _FAN_LOSS = 12  # health lost to closed fans between two decisions: 1 to 10 in live120 and live121; a saw takes 20
 _FAN_OVER_POISON = 3  # health lost between two decisions that poison alone does not take (one a dose)
 _FAN_DRIFT = 50.0  # a crystal does not leap: this near the edge and not to be seen, it has gone
@@ -4380,6 +4381,18 @@ class HeuristicPolicy:
                 raw_obs, position, (movement, button, aim), beam_fuses)
         if position is not None and self._in_styx():
             self._feel_fan(raw_obs, hero, position)
+            bombs = self._pest_bombs
+            # Without the bridge's picture nobody can say that a ring is gone.
+            shown = self._cue_view.box if picture(raw_obs.get("view")) else None
+            bombs.observe(_room_visit(raw_obs), self._game_now,
+                          lambda at: self._hero_position_at(at, position),
+                          [(enemy.get("id"), unit_position(enemy), enemy.get("firedAgo"))
+                           for enemy in raw_obs.get("enemies") or ()
+                           if enemy.get("name") in THROWERS and unit_position(enemy) is not None
+                           and not enemy.get("lastSeen")],
+                          [(unit_position(row), row["age"]) for row in raw_obs.get("groundWarnings") or ()
+                           if row.get("kind") == MARKER and unit_position(row) is not None],
+                          lambda place: in_box(shown, place))
         if position is not None and not self._call_protected and self._in_styx() and self._fans.fans:
             movement, button = self._out_of_fans(raw_obs, position, movement, button)
         if position is not None and room == _STADIUM:
@@ -4393,17 +4406,6 @@ class HeuristicPolicy:
                 dodging |= (movement, button) != meant  # no Call now
         if position is not None and self._in_styx():
             bombs = self._pest_bombs
-            # Without the bridge's picture nobody can say that a ring is gone.
-            shown = self._cue_view.box if picture(raw_obs.get("view")) else None
-            bombs.observe(_room_visit(raw_obs), self._game_now,
-                          lambda at: self._hero_position_at(at, position),
-                          [(enemy.get("id"), unit_position(enemy), enemy.get("firedAgo"))
-                           for enemy in raw_obs.get("enemies") or ()
-                           if enemy.get("name") in THROWERS and unit_position(enemy) is not None
-                           and not enemy.get("lastSeen")],
-                          [(unit_position(row), row["age"]) for row in raw_obs.get("groundWarnings") or ()
-                           if row.get("kind") == MARKER and unit_position(row) is not None],
-                          lambda place: in_box(shown, place))
             if not self._call_protected and bombs.live(self._game_now):
                 meant = movement, button
                 movement, button = self._out_of_marks(raw_obs, position, movement, button, bombs, 1, 2, check_walk)
@@ -11822,9 +11824,10 @@ class HeuristicPolicy:
 
         poison = [_PuddleZone(place, clear, y_scale=scale) for place, clear, scale in self._lying_poison(0.0)]
         inside = any(zone.clearance(position, position) < 1 for zone in poison)
+        bombs = self._pest_bombs if self._pest_bombs.live(now) else None
 
         def burns(way, shielded=(math.inf, math.inf)):
-            """What the beams cost him that way, and the poison lying there."""
+            """What the beams cost him that way, the poison lying there and the bombs coming down."""
             cost = fans.burns(now, way, until, wall, shielded)
             if poison:
                 times = [0.05 * k for k in range(1, math.ceil((until + 1e-9) / 0.05))]
@@ -11832,6 +11835,8 @@ class HeuristicPolicy:
                                    if not shielded[0] <= at <= shielded[1])
                 # The first dose comes at once, unless he has it already.
                 cost += _FAN_DOSE * (spent / _GAS_DOSES + (spent > 0 and not inside))
+            if bombs:  # and the Pests' bombs (handoff 325)
+                cost += _FAN_BOMB * bombs.strikes(now, way, until, shielded)
             return cost
 
         def room(start, move):
