@@ -11722,6 +11722,8 @@ class HeuristicPolicy:
             # One loss is enough where a beam he saw fired lies, but for a wall of
             # the map. Poison takes one at a time: more than two are not its doing.
             pierced = (loss or lost >= _FAN_OVER_POISON) and self._fans.pierced(now, position, wall)
+        if not lost:
+            self._fans.spare(now, position)
         loss = loss and not pierced  # explained: it says nothing about a fan he did not see
         self._fan_hp = _room_visit(obs), hp, now, poisoned, loss
         if loss and burnt:
@@ -11738,7 +11740,7 @@ class HeuristicPolicy:
             if key not in self._fan_walls:
                 if len(self._fan_walls) > 2000:
                     self._fan_walls.clear()
-                self._fan_walls[key] = self._projectile_wall_stop(obs, place, key[3], reach)
+                self._fan_walls[key] = self._projectile_wall_stop(obs, place, key[3], reach, beam=True)
             return self._fan_walls[key]
         return wall
 
@@ -12020,23 +12022,24 @@ class HeuristicPolicy:
             self._combat_approach.interrupt()
         return best, best_button
 
-    def _projectile_wall_stop(self, obs, origin, angle_deg: float, reach: float) -> float:
+    def _projectile_wall_stop(self, obs, origin, angle_deg: float, reach: float, beam=False) -> float:
         """Clip a visible launch estimate against the aligned room walls."""
         along, _side = _facing_axes(angle_deg)
         _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
         if not aligned:
             return reach
+        stopped = grid.beam_stopped if beam else grid.shot_stopped
         start = planner.transform(origin, mirror)
         far = planner.transform(
             (origin[0] + along[0] * reach, origin[1] + along[1] * reach), mirror)
-        if not grid.shot_stopped(start, far):
+        if not stopped(start, far):
             return reach
         lo, hi = 0.0, reach
         for _step in range(14):
             mid = (lo + hi) / 2
             end = planner.transform(
                 (origin[0] + along[0] * mid, origin[1] + along[1] * mid), mirror)
-            if grid.shot_stopped(start, end):
+            if stopped(start, end):
                 hi = mid
             else:
                 lo = mid

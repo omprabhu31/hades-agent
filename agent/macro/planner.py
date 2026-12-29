@@ -1035,6 +1035,16 @@ class RoomGrid:
         return any(item.get("kind") != "PhalanxTrap"
                    for item in self._intersecting_polygons(start, end, kind="wall"))
 
+    def beam_stopped(self, start, end):
+        """Whether a wall ends a Snakestone's beam (handoff 320). Of the outlines
+        that lay between him and a burning beam in seven sessions these did not
+        stop it: what the map marks as letting shots through, what hangs on
+        another object (arches, gables), and the Temple's pillars once they are
+        worn. How worn one is the bridge does not say, so none counts as cover."""
+        return any(item.get("stops_projectiles", True) and not item.get("attach_to_id")
+                   and item.get("kind") not in ("PhalanxTrap", "StyxDestructiblePillar")
+                   for item in self._intersecting_polygons(start, end, kind="wall"))
+
     def _plan(self, start, target, radius, zones, *, allow_dash, approach, door, tight,
               narrow=False, expansion_budget=None, reverse=False, crossing=None, static_gaps=False, goal_ok=None,
               walk_ok=None, room_box=False, report_unsnapped=False, report_exhausted=False):

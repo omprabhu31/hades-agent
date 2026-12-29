@@ -224,7 +224,7 @@ def test_walls_are_kept_for_one_visit_and_only_when_known(monkeypatch):
     view = policy._combat_approach.terrain_view
     monkeypatch.setattr(policy._combat_approach, "terrain_view",
                         lambda obs: (*view(obs)[:2], (known[0], view(obs)[2][1])))
-    monkeypatch.setattr(policy, "_projectile_wall_stop", lambda obs, place, bearing, reach: asked.append(place) or 0.0)
+    monkeypatch.setattr(policy, "_projectile_wall_stop", lambda obs, place, bearing, reach, beam: asked.append(place) or 0.0)
     monkeypatch.setattr(policy, "_walk_clears_walls", lambda *_: True)
     monkeypatch.setattr(policy, "_dash_clears_pits", lambda *_, **__: True)
     policy.act(scene(0.9))
@@ -414,7 +414,7 @@ def test_of_two_fans_behind_walls_the_nearer_is_opened():
 def behind_a_wall(monkeypatch, losses, poison=False, lying=False):
     """His moves while he loses health in a beam that by the map a wall keeps off him."""
     policy, moves, hp = policy_with_intent(monkeypatch), [], 200
-    monkeypatch.setattr(policy, "_projectile_wall_stop", lambda *_: 300.0)
+    monkeypatch.setattr(policy, "_projectile_wall_stop", lambda *_, **__: 300.0)
     view = policy._combat_approach.terrain_view
     monkeypatch.setattr(policy._combat_approach, "terrain_view",
                         lambda obs: (*view(obs)[:2], (True, view(obs)[2][1])))
@@ -435,7 +435,7 @@ def test_he_does_not_stand_in_a_beam_because_the_map_has_a_wall_there(monkeypatc
     """live125, D_Combat02: 64 HP in 1.6 s on one spot (handoff 320)."""
     assert not any(behind_a_wall(monkeypatch, (0,) * 6)[0])  # behind a real wall he stays
     moves = behind_a_wall(monkeypatch, (0, 4, 4, 4))[0]
-    assert not moves[0] and any(moves[1:3]), moves
+    assert not any(moves[:2]) and all(moves[2:]), moves  # the first loss may be another's, see below
 
 
 def test_poison_alone_opens_no_wall_and_does_not_hide_a_beam(monkeypatch):
@@ -443,15 +443,24 @@ def test_poison_alone_opens_no_wall_and_does_not_hide_a_beam(monkeypatch):
     def pierces(*args, **kwargs):
         return behind_a_wall(monkeypatch, *args, **kwargs)[1]._fans.fans[1].pierces
     assert not pierces((0, 1, 1, 2), poison=True) and pierces((0, 1, 3), poison=True)
-    assert not pierces((0, 1, 1, 2), lying=True) and pierces((0, 4), lying=True)
-    assert not pierces((0, 13, 20)) and pierces((0, 2))
+    assert not pierces((0, 1, 1, 2), lying=True) and pierces((0, 4, 4), lying=True)
+    assert not pierces((0, 13, 20)) and pierces((0, 2, 2))
+
+
+def test_a_beam_that_did_nothing_a_moment_ago_is_not_blamed():
+    """live121, D_Mini03: behind two real pillars, and burnt by another crystal."""
+    fans, now = fired(), 10.0 + WARM
+    fans.spare(now, (600, 0))
+    assert not fans.pierced(now + 0.1, (600, 0), walled) and not fans.fans[1].pierces
+    fans.spare(now + 0.2, (600, 150))  # not on him then
+    assert fans.pierced(now + 0.2, (600, 0), walled)
 
 
 def test_a_loss_that_is_explained_does_not_count_towards_an_unseen_fan(monkeypatch):
-    policy, asked = behind_a_wall(monkeypatch, (0, 4))[1], []
+    policy, asked = behind_a_wall(monkeypatch, (0, 4, 4))[1], []
     monkeypatch.setattr(policy._fans, "burnt", lambda *_: asked.append(1))
-    for step, hp in enumerate((192, 188)):  # out of that beam, and burnt again
-        obs = scene(1.1 + step / 10, hero=(600, 200))
+    for step, hp in enumerate((188, 184)):  # out of that beam, and burnt again
+        obs = scene(1.2 + step / 10, hero=(600, 200))
         obs["hero"]["hp"], obs["elapsed_frames"] = hp, 2
         monkeypatch.setattr(policy._fans, "on_him", lambda *_: False)
         monkeypatch.setattr(policy._fans, "pierced", lambda *_: False)
