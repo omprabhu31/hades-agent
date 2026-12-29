@@ -424,6 +424,10 @@ _BOON_BANDS = {
 _LAST_BOONS = {
     "PoseidonAresProjectileTrait",  # Curse of Drowning
     "SelfLaserTrait",  # Cold Embrace
+    # Halves the speed of enemy shots. His dodges are timed for the full speed, and
+    # the rows of drawn shots are off with it (`shot_view.SLOWING_TRAITS`): live128,
+    # 107 HP an Asphodel room in six with it, 53 in 155 without (handoff 330).
+    "SlowProjectileTrait",
 }
 # Each of these four menus has one ordinary Legendary. The drawn Duo frame
 # distinguishes the regular Legendary from a Duo with the same rarity label.
@@ -624,7 +628,7 @@ def should_reroll_boon(menu: dict, hero: dict, *, biome: str | None,
         name = card.get("name")
         if name == _DIVINE_DASH:
             return False
-        if (card.get("duo") or card.get("rarity") == "Legendary") and not (
+        if (card.get("duo") or card.get("rarity") == "Legendary") and name not in _LAST_BOONS and not (
                 menu["subject"] == "PoseidonUpgrade" and name == "FishingTrait"):
             return False
     traits = _tray_by_name(hero.get("traits"))

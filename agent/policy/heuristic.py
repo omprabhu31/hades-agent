@@ -10858,6 +10858,41 @@ class HeuristicPolicy:
                     if walk_clear(choice):
                         self.reflex_movement = self._ranged_walk = True
                         return choice, IDLE, preferred_aim
+            # A fan can block the walk to a Spreader while leaving a dry
+            # landing beside it. Use the dash only when the whole landing
+            # span puts the sword in reach.
+            if (move and button == IDLE and aligned and not terrain_unknown and view is not None
+                    and (room.get("name") or "").startswith("B_Combat")
+                    and (obs.get("hero") or {}).get("weapon") == "SwordWeapon"
+                    and targets and targets[0][0] > self.config.attack_range
+                    and not (self._cast_holds() or self._crossing or self._spawn_walks is not None
+                             or self._sword_chain is not None or reserve_dash)
+                    and self._protective_dash_ready and self._previous_button != DASH
+                    and self._cue_view.pictured and not self._wave_lanes and self._wave_commitment is None
+                    and all(any(zone is lane for lane in (*self._pellet_lanes, *self._shot_zones))
+                            for zone in threats)):
+                reach = self.config.attack_range
+                distance = self.config.dash_distance
+                for target in targets:
+                    enemy = target[3]
+                    if target[0] > distance + reach:
+                        break
+                    if (enemy.get("name") not in _SPREAD_CHARGE_TIMES or enemy.get("los") is not True
+                            or enemy.get("invulnerable")):
+                        continue
+                    goal = unit_position(enemy)
+                    mapped_goal = planner.transform(goal, mirror)
+                    # A second Spreader in reach is welcome there, anybody else is not.
+                    others = [unit_position(row[3]) for row in targets if row[3].get("name") not in _SPREAD_CHARGE_TIMES]
+                    for choice in sorted(moves, key=lambda heading: math.dist(endpoint(heading, distance), goal)):
+                        near, far = view.landing_span(position, choice, distance)
+                        if (math.dist(near, goal) <= reach and math.dist(far, goal) <= reach
+                                and all(min(math.dist(near, at), math.dist(far, at)) > reach for at in others)
+                                and dash_score(choice) == start and view.dash_clear(position, choice, distance)
+                                and all(grid.attack_clear(planner.transform(end, mirror), mapped_goal)
+                                        for end in (near, far))):
+                            self.reflex_movement = self._ranged_walk = True
+                            return choice, DASH, preferred_aim
             walls = [zone for zone in threats if isinstance(zone, _SideBeamWalls)]
             if (move and button != DASH and walls and aligned and not terrain_unknown
                     and (move not in moves
