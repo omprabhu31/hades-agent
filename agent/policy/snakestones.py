@@ -106,15 +106,15 @@ class Fans:
 
     def pierced(self, now, hero, wall) -> bool:
         """He loses health where only a wall of the map keeps a burning beam he knows
-        off him: the map is wrong there, and this fan stops at nothing. Only this
-        one: mostly the walls do stop them (264 decisions behind one unhurt, 17
-        hurt, live118 to live120). Whether there was such a fan."""
+        off him: the map is wrong there, and this fan stops at nothing; of two the
+        nearer. Only this one: mostly the walls do stop them (598 decisions behind
+        one unhurt, 85 hurt, handoff 320). Whether there was such a fan."""
         if self.on_him(now, hero, wall):
             return False
         through = [fan for fan in self.fans.values() if not fan.felt and now - fan.launch >= WARM - TICK
                    and any(_touches(fan.place, beam, hero, _nothing_stops) for beam in fan.beams)]
-        for fan in through:
-            fan.pierces = True
+        if through:
+            min(through, key=lambda fan: math.dist(fan.place, hero)).pierces = True
         return bool(through)
 
     def burnt(self, now, hero, wall) -> None:
