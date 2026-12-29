@@ -88,8 +88,10 @@ def test_detour_fountain_rewards_and_styx_reserve():
      (7733, 8284.4), (6959, 8256.4), True),
     ("B_Combat01", {"x": 7062, "y": 8476.3, "hp": 130, "maxHp": 225, "lastStands": 3, "money": 120},
      (7733, 8284.4), (6959, 8256.4), False),
-    ("D_Mini02", {"x": 6700, "y": 8476.3, "hp": 130, "maxHp": 225, "lastStands": 3, "money": 120},
-     (7733, 8284.4), (6959, 8256.4), False),
+    ("D_Combat02", {"x": 6743, "y": 8284.4, "hp": 130, "maxHp": 225, "lastStands": 3, "money": 120},
+     (7733, 8284.4), (6959, 8256.4), True),  # 990 units
+    ("D_Mini02", {"x": 6723, "y": 8284.4, "hp": 130, "maxHp": 225, "lastStands": 3, "money": 120},
+     (7733, 8284.4), (6959, 8256.4), False),  # 1,010
 ])
 def test_in_a_cleared_styx_room_the_detour_does_not_count(room, hero, at, exit_point, goes):
     world = {**scene(room, 50, [wing(1, x=exit_point[0], y=exit_point[1])]), "hero": hero,
@@ -102,12 +104,27 @@ def test_in_a_cleared_styx_room_the_detour_does_not_count(room, hero, at, exit_p
 @pytest.mark.parametrize("room, hp, money, bought", [
     ("C_PostBoss01", 193, 200, True),  # live132, depth 37: refused for the reserve
     ("D_Mini04", 193, 45, True), ("D_Mini04", 193, 44, False),
-    ("C_PostBoss01", 201, 200, False), ("B_Combat01", 100, 200, False)])
+    ("C_PostBoss01", 200, 200, True), ("C_PostBoss01", 201, 200, False), ("B_Combat01", 100, 200, False)])
 def test_health_by_the_room_comes_before_the_styx_shop(room, hp, money, bought):
     obs = {"room": {"name": room}, "hero": {"hp": hp, "maxHp": 250, "money": money, "lastStands": 1},
            "wellShop": {"rows": [DOOR_HEAL]}}
     assert well.choose_offer(obs) == (DOOR_HEAL if bought else None)
     assert well.choose_offer(obs, fights_ahead=False) is None
+
+
+@pytest.mark.parametrize("room, hp, buys", [
+    ("C_PostBoss01", 175, True), ("D_Mini04", 175, True), ("D_Mini04", 176, False), ("B_Combat01", 175, False)])
+def test_food_he_can_use_whole_comes_before_the_styx_shop(room, hp, buys):
+    food = offer("HealDropRange", 30, 2, healAmount=75)
+    obs = {"room": {"name": room}, "hero": {"hp": hp, "maxHp": 250, "money": 200, "lastStands": 1},
+           "wellShop": {"rows": [food]}}
+    assert well.choose_offer(obs) == (food if buys else None)
+
+
+def test_a_refill_comes_before_health_by_the_room():
+    obs = {"room": {"name": "C_PostBoss01"}, "hero": {"hp": 100, "maxHp": 250, "money": 200, "lastStands": 1},
+           "wellShop": {"rows": [DOOR_HEAL, REFILL], "spentDefiance": True}}
+    assert well.choose_offer(obs) == REFILL
 
 
 @pytest.mark.parametrize("pips, money, visits", [
@@ -129,10 +146,12 @@ def test_the_hurt_go_to_the_well_for_food(hp, pips, money, visits):
 
 
 @pytest.mark.parametrize("reaches_prompt", [True, False])
-def test_well_walk_is_bounded_and_needs_its_own_prompt(play, batch, monkeypatch, reaches_prompt):
+@pytest.mark.parametrize("room, away", [("B_PostBoss01", 200), ("D_Mini11", -900)])
+def test_well_walk_is_bounded_and_needs_its_own_prompt(play, batch, monkeypatch, reaches_prompt, room, away):
     monkeypatch.setattr(well, "time", batch.clock)
     world = room_at_well()
-    world["well"].update(usePrompt=False, promptTarget=False)
+    world["room"]["name"] = room
+    world["well"].update(x=away, usePrompt=False, promptTarget=False)
     walks = []
 
     def walk(_macro, x, y, radius, deadline, *, until):
@@ -148,7 +167,7 @@ def test_well_walk_is_bounded_and_needs_its_own_prompt(play, batch, monkeypatch,
 
     monkeypatch.setattr(driver.Macro, "_walk_geometry", walk)
     play.run(world, take_door=leave)
-    assert walks == [(200, 0)]
+    assert walks == [(away, 0)]
     assert play.names().count("interact") == (2 if reaches_prompt else 0)
     assert play.names().count("take_door") == 1
 

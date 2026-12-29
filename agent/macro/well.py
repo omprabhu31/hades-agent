@@ -112,10 +112,11 @@ def choose_offer(obs, *, special=False, fights_ahead=True):
         if name in active:
             continue
         # A refill, and food for the hurt (about 30 Obols), before next region's boons.
-        # So is a tenth of his health in each of the next rooms on the way to Hades
-        # (45 Obols), once two of those tenths are missing (344).
-        due = (name == "LastStandDrop" or name == "HealDropRange" and _hurt(hero)
-               or name == "TemporaryDoorHealTrait" and shop_reserve(room) == 250 and missing >= maximum * 0.2)
+        # On the way to Hades so is all food that he can use whole, and a tenth of his
+        # health in each of three rooms (45 Obols) once two tenths are missing (344).
+        styx = reserve == 250
+        due = (name == "LastStandDrop" or name == "HealDropRange" and (styx or _hurt(hero))
+               or name == "TemporaryDoorHealTrait" and styx and missing >= maximum * 0.2)
         floor = 0 if due else reserve
         for row in menu.get("rows") or ():
             if (row.get("name") != name or row.get("greyed") or row.get("soldOut")
