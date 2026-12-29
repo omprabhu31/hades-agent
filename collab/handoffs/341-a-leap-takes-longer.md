@@ -14,5 +14,6 @@ After a short gap the hero still knows which pair of Asterius' swings comes, and
 Replay of all 213 pairs (`runtime/analysis/341/lead/eval.py`): unsure 57 to 17; short pairs taken for long ones 18 to 4 (241 HP to 79 HP of hits in them); long ones taken for short ones 1 as before; 94 decisions change. Expected about 8 HP a fight (SE 3.5).
 ## What could go wrong
 A gap of 0.41 to 0.6 s can hide a leap's wind-up; a gap of over 0.36 s the short pair's own, and then the next long pair would be taken for a short one. The review (Claude: merge) found both, neither in 213 recorded pairs. So now a leap seen only in the air counts (`leaping`, in C_Boss01 only), and a leap over 5 s old no longer makes a pair short.
+Second review (Codex: merge after fixes; done, tested, not re-reviewed): a launch seen without its wind-up ends the count, one flight counts once, and C_MiniBoss01, where the bridge tells of no flight, keeps the limit of 0.3 s.
 ## Live check
 60 pairs after one leap (`audit_bull_pairs.py`): pass at 6 or fewer unsure, 15 or fewer hit, at most 2 long ones taken for short; revert at 4 or more of those, or over 24 hit.

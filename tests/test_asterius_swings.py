@@ -154,6 +154,41 @@ def test_a_leap_seen_only_in_the_air_counts():
     assert policy._bull_pair.strikes == _BULL_LATE_PAIR
 
 
+def test_one_long_flight_is_one_leap():
+    policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(16):
+        act(policy, pair(tick / 10, x=700.0), view=0)
+    act(policy, bull(x=700.0, pose=LEAP, ago=0.1), view=0)
+    for _ in range(12):
+        act(policy, bull(x=600.0) | {"leaping": True}, view=0)
+    act(policy, bull(x=150.0, pose=SWING, ago=0.05), view=0)
+    assert policy._bull_pair.strikes == _BULL_LATE_PAIR
+
+
+def test_a_short_pair_known_only_by_its_launch_ends_the_combo():
+    policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(16):
+        act(policy, pair(tick / 10, x=700.0), view=0)
+    act(policy, bull(x=700.0, pose=LEAP, ago=0.1), view=0)
+    for _ in range(14):
+        act(policy, bull(x=700.0), view=0)
+    act(policy, bull(x=700.0, fired=0.05), view=0, frames=9)  # the wind-up fell into a gap
+    for _ in range(9):
+        act(policy, bull(x=700.0), view=0)
+    act(policy, bull(x=150.0, pose=SWING, ago=0.05), view=0)
+    assert policy._bull_pair.strikes == _BULL_PAIR
+
+
+@pytest.mark.parametrize("room, unsure", [("C_Boss01", False), ("C_MiniBoss01", True)])
+def test_where_no_flight_is_told_a_short_gap_still_counts(room, unsure):
+    policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(16):
+        act(policy, pair(tick / 10, x=700.0), view=0, room=room)
+    act(policy, bull(x=700.0), view=0, room=room, frames=8)
+    act(policy, bull(x=150.0, pose=SWING, ago=0.05), view=0, room=room)
+    assert policy._bull_pair.unsure is unsure
+
+
 def test_a_leap_long_ago_does_not_make_the_next_pair_a_short_one():
     """The pair that belonged to it fell into a gap."""
     policy = HeuristicPolicy(infer_stalls=False)
