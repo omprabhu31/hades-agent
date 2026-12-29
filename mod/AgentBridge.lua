@@ -300,7 +300,9 @@ local GroundWarningFuse = 0.75
 -- (EnemyWeapons.sjson, GrenadierWeapon). All 69 recorded bombs ended within 14
 -- units of that. The row goes with the bomb's end; should that event be missed,
 -- the time of the lob ends it (60 degrees from 101 up, gravity 1000).
-local BotherBarrel, BotherEndSlack, BotherTimeSlack, BotherNotice = 55, 40, 0.04, 0.06
+-- (Of a pair thrown from 2,000 units off one ended 40 to 90 units from its own
+-- marker and nearer to the other's: the time decides between them, handoff 325.)
+local BotherBarrel, BotherEndSlack, BotherTimeSlack, BotherNotice = 55, 90, 0.04, 0.06
 local GroundWarningQueueLimit = 8
 -- Kept on AB so handlers always use the current room's queues.
 local function resetGroundWarnings(room)
