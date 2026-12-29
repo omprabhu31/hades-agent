@@ -1,5 +1,5 @@
 # 341: a leap takes longer than a glance away
-Status: DONE, for review (not merged)
+Status: DONE, merged 30 December 2026
 Owner: analysis by Antigravity (`runtime/analysis/341/report.md`), change by the lead
 ## Goal
 After a short gap the hero still knows which pair of Asterius' swings comes, and dashes in time.

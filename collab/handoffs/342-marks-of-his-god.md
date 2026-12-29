@@ -1,6 +1,6 @@
 # 342: The marks of Theseus' god
 
-Status: DONE, for review (not merged)
+Status: DONE, merged 30 December 2026
 
 ## Goal
 

@@ -1,6 +1,6 @@
 # 344: Wells on the way to Hades
 
-Status: DONE, for review (not merged)
+Status: DONE, merged 30 December 2026
 
 ## Goal
 

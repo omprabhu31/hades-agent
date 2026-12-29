@@ -1,5 +1,5 @@
 # 339: a crystal at the picture's edge
-Status: DONE, for review (not merged)
+Status: DONE, merged 30 December 2026
 Owner: analysis and patch by a Claude session (`runtime/analysis/339/report.md`), put in by the lead
 ## Goal
 Burnt by a Snakestone near the picture's edge, the hero knows which crystal does it and leaves its beams.

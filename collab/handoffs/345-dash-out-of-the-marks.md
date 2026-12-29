@@ -1,6 +1,6 @@
 # 345: The dash out of a god's marks keeps clear of the pair
 
-Status: DONE, for review (not merged)
+Status: DONE, merged 30 December 2026
 
 ## Goal
 
