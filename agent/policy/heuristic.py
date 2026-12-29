@@ -2011,6 +2011,7 @@ _POOL_REPLAN = 1.0
 _POOL_PATIENCE = 1.5  # without getting nearer, or at the prompt without a cure
 _POOL_REST = 1.0  # then he leaves that pool alone for so long
 _POOL_BODY = 90.0
+_POOL_VIEW_TOP_MARGIN = 100.0  # leave room for error in the picture's centre
 _BULL_GAP = 0.3  # out of view for longer, he may have leapt (a leap's wind-up is drawn for 0.41 s)
 _BULL_COMBO = 6.0  # no combo lasts longer
 _BULL_HITS = 0.2
@@ -8352,10 +8353,15 @@ class HeuristicPolicy:
         """The bridge gives every pool of the room; he knows of those he has seen, and as they were then.
 
         Without the bridge's picture (before the first one, or while the camera moves) nobody can say what shows."""
-        if picture(obs.get("view")) is None:
+        shown = picture(obs.get("view"))
+        if shown is None:
             return
+        left, right, top, bottom = self._cue_view.box
+        # A ready pool glows at ground level, above the top cutoff used to read enemy poses.
+        pool_top = min(top, shown[1] - shown[3] + _POOL_VIEW_TOP_MARGIN)
+        pool_view = left, right, pool_top, bottom
         for row in obs.get("interactables") or ():
-            if row.get("kind") == "curePool" and cue_in_view(self._cue_view.box, unit_position(row)):
+            if row.get("kind") == "curePool" and cue_in_view(pool_view, unit_position(row)):
                 self._pools_seen.add(row.get("id"))
                 (self._pools_spent.discard if row.get("ready") else self._pools_spent.add)(row.get("id"))
 

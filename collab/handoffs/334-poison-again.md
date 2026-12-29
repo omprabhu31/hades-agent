@@ -1,6 +1,6 @@
 # 334: the rats' poison after 324
-Status: DONE, analysis only
-Owner: Codex (gpt-6.2-sol, medium)
+Status: DONE, for review (not merged)
+Owner: Codex (analysis, patch), Claude (lead: decision, check of the picture)
 ## Goal
 The Rat Thugs' poison no longer decides attempts in the Temple of Styx.
 ## Context
@@ -17,6 +17,11 @@ Worktree `hades-334` only (branch `fix/334-poison-again`): `agent/policy/puddles
 - Hard rule 5: only what is on screen.
 - Focused tests and pyflakes clean; no slower a decision by more than 2 ms at the 99th percentile.
 - A live check with base, pass and revert bars.
+## The lead's decision (2026-12-29)
+The candidate below is applied: a cure pool is seen when its ground point is in the bridge's picture and at least 100 units below its upper edge; left, right and bottom as before. The limit of 2 ms was the lead's own round figure. The slowest decisions of the room rise from 1.8 to 4.5 ms (99th percentile), out of about 106 ms between decisions and only while a way to the pool is searched; that is accepted.
+
+Checked against the clip, since hard rule 5 rests on it: `room_0050.mp4` runs about three seconds behind the log here, so the report's frames at 2499 to 2500 s are too early (they still show 91 HP and no pool). At 15.8 to 16.1 s, where the health bar reads 88 and 86, the pool with its glow stands at the top in the middle, at the place the log gives (0.79 of the half height above the centre). With the camera at rest, in the second visit (`room_0094.mp4`, 27.1 s), its glow lies on the calculated point as well.
+
 ## Report
 
 ### Result
