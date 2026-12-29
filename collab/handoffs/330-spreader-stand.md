@@ -1,5 +1,5 @@
 # 330: the long stand against elite Spreaders in B_Combat10
-Status: IN PROGRESS
+Status: OFFLINE FIX, awaiting review and live check
 Owner: Codex (implementer)
 ## Goal
 He does not stand for a minute in the volleys of Spreaders he could reach or leave. live128, B_Combat10 (depth 18): 190 HP to `SpreadShotWeapon` of elites (38 hits, 13 volleys), 203 HP in all, in about 75 s.
@@ -19,3 +19,54 @@ He does not stand for a minute in the volleys of Spreaders he could reach or lea
 - No longer fights, no more lava entries. Hard rule 5. Tests that fail without the change; pyflakes clean; p99 of a decision in Asphodel not up.
 - A live check with base, pass and revert bars.
 ## Report
+
+### Recorded behaviour and replay
+
+The live128 cut contains 75.93 combat seconds, 203 HP lost and 601 recorded decision frames. Elite Spreaders did 190 HP in 38 hits. Pairing each hit to its projectile death and grouping consecutive launches by shooter gives 81 individual fans in 27 three-fan bursts, with hits from 38 fans across 14 bursts. The count of 13 in the brief differs from this event-based grouping.
+
+Replay used the recorded decision frames, the input journal for movement/button feedback and the production ShotView gates. The policy received visible observations, elapsed frames and the gated rows. Its movement and button matched in 546 of 601 decisions before the change. It reproduced 228 of 254 recorded holds.
+
+| Cause of recorded hold | Decisions |
+| --- | ---: |
+| Ranged guard rejects the chosen step and both adjacent headings while outside the predicted lanes | 136 |
+| Ordinary combat hold within sword range | 58 |
+| Waiting for spawns | 19 |
+| Release between button presses | 6 |
+| A reflex move has no acceptable substitute | 5 |
+| Timed pellet dodge picks a stop | 4 |
+| Replay picked a move or a press | 26 |
+
+The baseline policy ends at the ranged guard's final hold on 139 replay decisions. CombatApproach offered a routed walk on 128 of those. The preferred heading passed the non-pellet checks and was blocked by a pellet lane on 117. Another guarded walk was open on 134, closed ground towards a visible elite on 49, and left a straight dry line to that elite on 15. A guarded dash closed ground on 34 and kept its full landing span within sword reach on 10, split evenly between the third and sixth elite Spreaders. Most available sideways walks offered no approach to a visible shooter.
+
+The dash was ready at the decision preceding all 81 launches, including the starts of all 14 bursts that landed a hit. The timed rule ran at 20 launch decisions, including at least one fan in nine of those 14 bursts. Its options are walks and a stop. The separate release and geometric dash checks asked for no dash at the launch decisions that led to hits. At impact, the latest journal entry was a hold for 11 hits and a walk for 27. Ten of the 11 holds replayed as the ranged guard's route veto. Impact counts use the last decision's observation time, which can precede the delivered keypress.
+
+The visible boon tray carried Slow Projectile throughout the cut, so ShotView supplied zero rows. The visible-charge extrapolation still assumed 450 units/s. From 38 linked launch and death pairs, muzzle-to-death distance divided by elapsed time gave a median of 227.5 units/s, spanning 226.2 to 229.4. That is an offline estimate from the logging ledger. It explains why a predicted lane can already have passed while pellets still reach the hero. Applying a slower estimate alone increased holds in replay and extended the modelled fight, so the timing calculation and the ShotView gate stay as they were.
+
+### Change and verification
+
+After the preferred walk and its adjacent alternatives fail in an ordinary Asphodel combat room, the sword policy can dash to a visible, vulnerable Spreader if the competing zones are pellet lanes, the dash is ready and there is nobody already in reach. Every possible landing must be dry, within sword range and have a clear line to the shooter. The existing dash score still checks the other landing hazards and rejects failed headings. Existing reflexes choose first. The new rule uses the same visible targets and zones already in the policy.
+
+On the recorded path the rule selects a dash on eight held decisions across three clusters. Multiple choices in a cluster are retries against the recorded stationary pose. Overall replay holds fall from 231 to 223. Untraced decision CPU p99 on the same 601 observations was 4.59 to 4.40 ms.
+
+The whole-fight model from 192 ran one fresh paired seed per layout. The live128 fixture preserves the six elite Spreader placements and the two spawn groups, with physical pellet speed halved for the visible boon. Damage and second counts below are model outputs. The model omits the spawner and swarmers, and overstates both time and pellet damage in live128. Its figures compare the two policies under the same assumptions.
+
+| Layout | Seed | Clear time (s) | Pellet HP | Lava entries | Decision CPU p99 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| live128 B_Combat10 | 3300 | 150.6 to 128.8 | 650 to 505 | 1 to 0 | 6.48 to 4.82 |
+| live097 B_Combat06 | 3301 | 94.8 to 85.0 | 10 to 5 | 0 to 0 | 27.63 to 14.76 |
+| live104 B_Combat06 | 3302 | 35.6 to 35.6 | 10 to 10 | 0 to 0 | 81.28 to 62.47 |
+
+Against the live128 model baseline of 130 pellet hits and 150.6 s, taking a different lane-clear walk with a straight dry route gave 137 hits in 154.3 s. Halving the policy's inferred pellet speed gave 86 hits in 175.3 s. Halving it and admitting the original heading when the timed model predicted a clear walk gave 97 in 187.8 s. The close dash was the trial that reduced both hits and time.
+
+Commands used the Hades interpreter and shared lock. The analysis directory contains the scripts, the original policy snapshot, traces and model outputs.
+
+- `diagnose.py live128 B_Combat10 --variant reproduced`, `diagnose.py live128 B_Combat10 --variant shipped` and `summarise.py reproduced`. The timing runs used `--timing`.
+- `whole_fight.py "$PWD" TAG SEED_RANGE ROOM` with `PWR=1.8` and `VARIANT` set to the arm. For live128, `LIVE128_SWING=20 LIVE128_CAST=55` uses the logged median sword and cast damage. Outputs are one pair per layout.
+- `pytest -q` on `test_spreader_closing_dash.py`, `test_pellet_timing.py`, `test_bc05_hazards.py`, `test_bc05_combat_approach.py`, `test_ranged_stall_memory.py` and `test_shot_view.py`: 294 passed. Restoring only the original ranged method makes the new closing-dash regression fail with a hold, with five controls passing.
+- `pyflakes scripts agent tests/test_spreader_closing_dash.py` and `git diff --check` passed.
+
+### Live check for the lead
+
+The game was running throughout this work. The full suite, broader fresh-seed model checks and live trial are pending. For the trial, use `runtime/analysis/330/codex/live_check.py CUT INPUTS` with cuts of comparable rooms, and report clearance, total and Spreader HP, fight time, lava contacts and decision CPU. The high-cost reference visit is 190 Spreader HP, 203 total, 75.93 s, one lava vignette onset and 14 ms logged CPU p99. An onset is a screen signal, so inspect the clip for the takeoff and landing when a dash could cause it.
+
+Pass if matched elite-room visits lose less Spreader HP, with no higher total HP, clearance time, lava entry count or decision p99, and matched ordinary visits meet the same time and safety bars. Revert on a confirmed new lava landing from this rule or a repeatable worsening in the matched measures. With unmatched rooms, collect comparable visits before judging. Use HP and time per room, since a fight can take longer even while hits per volley fall.
