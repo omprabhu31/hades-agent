@@ -292,6 +292,15 @@ def test_he_sees_the_glow_of_a_pool_near_the_top_of_the_picture():
     assert policy._pools_seen == {99}
 
 
+@pytest.mark.parametrize("dx, dy, seen", [(-940, 0, False), (940, 0, False), (0, 620, False), (0, 300, True)])
+def test_to_the_sides_and_below_a_pool_counts_as_seen_only_as_before(dx, dy, seen):
+    policy = HeuristicPolicy(infer_stalls=False)
+    obs = scene((10400.0, 11732.0), room="D_Combat02", pools=((10400.0 + dx, 11732.0 + dy),))
+    obs["view"] = {"x": 10400.0, "y": 11732.0, "halfWidth": 1000.0, "halfHeight": 640.0}
+    policy.act(obs)
+    assert bool(policy._pools_seen) is seen
+
+
 def scene(at, *, frames=2, room="D_Mini08", pools=(CURE,), enemies=(), poisoned=True, view=True, ready=True):
     return {"room": {"name": room, "depth": 54, "combat": True}, "hud": {}, "doors": [], "traps": [], "breakables": [],
             "hero": {"x": at[0], "y": at[1], "angle": 0, "hp": 200, "maxHp": 200, "castAmmo": 0, "poisoned": poisoned},
