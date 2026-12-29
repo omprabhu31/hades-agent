@@ -1,6 +1,8 @@
 """Live scorecard sections on small synthetic logs (handoff 161)."""
 import json
 
+import pytest
+
 from scripts.live_scorecard import (
     dash_presses,
     hydra_fights,
@@ -163,6 +165,19 @@ def test_156_hidden_hud_uses_the_last_readable_frame(tmp_path):
     assert exits[0].score_frame == 1
     assert exits[0].new_reward == "Shop" and exits[0].old_reward == "Boon"
     assert visits[0].caused_by_156
+
+
+@pytest.mark.parametrize("hp, money, by_333", [(40, 220, False), (80, 60, True)])
+def test_the_visits_of_333_stay_out_of_156s_verdict(tmp_path, hp, money, by_333):
+    rows = [
+        obs_row(1, "A_Combat20", depth=9, combat=False, hero={"hp": hp, "maxHp": 200, "money": money},
+                doors=_door_obs(hp, money)["doors"]),
+        obs_row(2, "A_Shop01", depth=10, combat=False, hero={"hp": hp, "maxHp": 200, "money": money},
+                pickups=[{"id": 1, "name": "RoomRewardHealDrop", "ware": True}]),
+        obs_row(3, "A_Combat01", depth=11, combat=True),
+    ]
+    _, visits = shop_scan(write_log(tmp_path / "live.jsonl", rows))
+    assert (visits[0].caused_by_156, visits[0].caused_by_333) == (not by_333, by_333)
 
 
 def test_156_no_readable_hud_is_undecided(tmp_path):

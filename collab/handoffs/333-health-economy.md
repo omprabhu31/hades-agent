@@ -25,3 +25,11 @@ All of it reads the HUD, the open menus, the lit doors and the room's map.
 
 ## Review by a Claude session (2026-12-29): merge after fixes
 Replay of 589 recorded exits: 20 choices change, none clearly for the worse, no hammer or story room given up. Fixed by the lead, tested: the pre-boss exits (five of the 20 gave up a Heart there), the Well that a hurt hero with less than 200 Obols did not visit, the figures above. Known: with a Pom (68) on dry ground a shop worth 92 is not 30 points better, so live114's third case (depth 22) keeps the Pom.
+
+## Review by Codex (2026-12-29): merge after fixes
+Fixed by the lead, tested, not re-reviewed:
+- The chosen dash could turn into a walk through the lava, because the way is planned again while he walks and other approaches follow a failure. A better boat is now marked "dash": its plans may not walk through lava, and if it fails the miss puts the dry boat first.
+- The Well was not visited for the food he would now buy there (the same as Claude's second point).
+- `live_scorecard.py` counted visits owed to 333 towards 156's verdict; they are listed apart now.
+Left: with the keepsake Lucky Tooth a fourth pip could be spent while three are drawn; he wears the Collar.
+Choosing a boat took 298 to 526 ms cold and 65 to 142 ms warm on six recorded frames of `B_Combat01` (188 to 282 and 48 to 79 before); no fight is on then.

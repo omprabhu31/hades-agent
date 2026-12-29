@@ -342,6 +342,7 @@ class DoorExit:
     next_room: str | None = None
     decided: bool = True
     score_frame: int | None = None
+    by_333: bool = False  # the shop's score came from 333's lower thresholds
 
 
 @dataclass
@@ -365,6 +366,7 @@ class ShopVisit:
     ware_names: dict = field(default_factory=dict)
     stocked: bool = False
     caused_by_156: bool = False
+    caused_by_333: bool = False
     undecided: bool = False
     new_reward: str | None = None
     old_reward: str | None = None
@@ -447,6 +449,7 @@ def shop_scan(path):
                 None if new is None else new.get("reward"),
                 any(d.get("lit") and d.get("reward") == "Shop" for d in doors),
                 decided=True, score_frame=row["f"],
+                by_333=0 < _shop_bonus(obs) < 96 - OLD_SHOP_SCORE,
             )
         elif saw_lit_shop and last_door is None and doors and any(d.get("lit") for d in doors):
             last_door = DoorExit(
@@ -466,10 +469,12 @@ def shop_scan(path):
                     visit.score_frame = pending_exit.score_frame
                     visit.old_would_skip = (
                         pending_exit.shop_lit and pending_exit.old_reward not in (None, "Shop"))
-                    visit.caused_by_156 = (
+                    caused = (
                         pending_exit.decided and pending_exit.shop_lit
                         and pending_exit.new_reward == "Shop"
                         and pending_exit.old_reward not in (None, "Shop"))
+                    visit.caused_by_156 = caused and not pending_exit.by_333
+                    visit.caused_by_333 = caused and pending_exit.by_333
                     if visit.old_would_skip:
                         visit.given_up = pending_exit.old_reward
                 pending_exit = None
@@ -1204,7 +1209,7 @@ def score(logs, runs_root=None, baseline_157_hp=None, baseline_157_sword=None,
     other = [visit for visit in all_shops if visit.stocked and not visit.caused_by_156]
     undecided = [door for door in all_exits if door.shop_lit and not door.decided]
     changed_exits = [door for door in all_exits
-                     if door.decided and door.shop_lit and door.new_reward == "Shop"
+                     if door.decided and door.shop_lit and door.new_reward == "Shop" and not door.by_333
                      and door.old_reward not in (None, "Shop")]
     body = [
         "driver: take_door scores choose_door on the current observation and does not restore a hidden HUD; "
@@ -1227,6 +1232,11 @@ def score(logs, runs_root=None, baseline_157_hp=None, baseline_157_sword=None,
                 f"HP {visit.hp_in} -> {visit.hp_out}, Obols spent {visit.obols_spent}, "
                 f"bought {visit.bought or '-'}, gave up {visit.given_up}, next boss {visit.next_boss}"
                 + (f", next fight {visit.next_fight}" if visit.kind == "ordinary" else ""))
+    for kind in ("pre-boss", "ordinary"):
+        gains = [visit.hp_gain for visit in all_shops
+                 if visit.caused_by_333 and visit.stocked and visit.kind == kind and visit.hp_gain is not None]
+        body.append(f"caused by 333, {kind}: {len(gains)} visits, mean HP gain "
+                    + (f"{sum(gains) / len(gains):.1f}" if gains else "n/a") + " (its bars are in handoff 333)")
     body.append(f"not caused by 156: {len(other)} stocked shop visits, outside the mean")
     for visit in other:
         why = "undecided HUD" if visit.undecided else (
