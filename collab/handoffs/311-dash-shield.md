@@ -23,3 +23,6 @@ Of the other three rings one came from a stone that appeared just outside the ar
 
 ## Live check
 `runtime/analysis/311/cancel.py LIVE` counts hits by time since the dash and by press. Pass: over the next three visits to Hades no ring, spin or skull hits within 0.25 s after a dash that was followed by a press. Revert if swings landed or damage a second against Hades or the elite shield Shades falls by a tenth.
+
+## Reviews
+Antigravity, of 3095edcd: merge after fixes. It counted: after 17.8% of the 225 dashes in the three fights a weapon was pressed within 0.21 s, so six of six by chance has a probability of 3e-5. In the replay five of the six dashes carry one of the flags; at live124 2221.3 the policy now does not dash at all. In the Hades fights 4 to 7% of the presses fall into the hold, an upper bound of what it costs. Fixed: a Call that is no rescue could go 0.21 s after such a dash; a dash that was never sent still held the weapons back.

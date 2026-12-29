@@ -4391,8 +4391,9 @@ class HeuristicPolicy:
                 meant = movement, button
                 movement, button = self._out_of_marks(raw_obs, position, movement, button, bombs, 1, 2, check_walk)
                 dodging |= (movement, button) != meant
-        if (self._dash_through and button in (ATTACK, SPECIAL, CAST) and self._dash_at is not None
-                and 0 <= self._game_now - self._dash_at < _DASH_SHIELD - 1e-6):
+        shielded = (self._dash_through and self._dash_at is not None
+                    and 0 <= self._game_now - self._dash_at < _DASH_SHIELD - 1e-6)
+        if shielded and button in (ATTACK, SPECIAL, CAST):
             button = IDLE
             self._sword_chain = None  # this swing is not taken
         if self.nova_weave and not rail_held:
@@ -4434,7 +4435,8 @@ class HeuristicPolicy:
                 and not self._weave_lock_left
                 and (self._dash_at is None or self._game_now - self._dash_at >= _CALL_AFTER_DASH)):
             free = ((starts or button == IDLE and self._sword_chain is None and not self._attack_cooldown)
-                    and not dodging and not self._emergency_move and self._previous_button not in (SPECIAL, CAST))
+                    and not dodging and not self._emergency_move and self._previous_button not in (SPECIAL, CAST)
+                    and not shielded)  # a rescue behind a Call's own shield still goes
             held = button == SPECIAL and self._previous_button == SPECIAL
             press = self._call_press(raw_obs, hud, position, movement, free,
                                      (False, False) if held else self._call_escape(position, movement))
@@ -5014,7 +5016,7 @@ class HeuristicPolicy:
         if self._previous_button == CALL and button != CALL and self._call is not None and self._call.low == math.inf:
             self._call = None  # it was never sent
         if self._previous_button == DASH and button != DASH:
-            self._dash_from = None  # it was never sent: no rest after it
+            self._dash_from, self._dash_through = None, False  # it was never sent: no rest after it, no shield
         if button == DASH or self._previous_button == CAST and button != CAST:
             self._opening_cast_until = -math.inf  # a dash took over, or the stone was never thrown
         if button == DASH and self._previous_button != DASH:
