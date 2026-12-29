@@ -1449,10 +1449,11 @@ class PitWays:
     PACE = 540.0  # units a second on foot
     DASH_SECONDS = 0.4  # the decision, the dash and the stop after it
     STEP = 54.0  # what he walks from one decision to the next, at least
-    # He must have floor wherever the dash may end. 107 of 114 dashes over open
-    # floor in seven visits to C_MiniBoss02 went 253 to 330 units (268 in the
-    # middle, one reading of 682 left out); the other seven were cut short
-    # (47 to 211). The eight that crossed a pit went 257 to 362, steps beside them included.
+    # He must have floor wherever the dash may end. 107 dashes over open floor in
+    # seven visits to C_MiniBoss02 went 253 to 330 units (268 in the middle, one
+    # reading of 682 left out). The eight that crossed a pit went 257 to 362, steps
+    # beside them included. With no floor at 300 the game carries him on, to 394 at
+    # the most, or he stops on the near side: with floor from 250 on 300 will do.
     NEAR, USUAL, FAR = 250.0, 270.0, 365.0
     MAX_STEPS = 400  # places looked at in one decision
 

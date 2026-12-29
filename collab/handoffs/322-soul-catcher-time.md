@@ -1,5 +1,5 @@
 # 322: the mini-boss Soul Catcher takes too long to kill
-Status: READY FOR RE-REVIEW (points of both reviews answered; not live)
+Status: DONE, merged (reviewed by Codex, Antigravity and Claude); live check open
 Owner: Claude (subagent)
 
 ## Goal
@@ -39,7 +39,7 @@ Scripts and outputs in `runtime/analysis/322/`. They use the Catcher's real plac
 - `agent/policy/butterflies.py`: only `dash_meets`, a question to the existing forecast. PROGRESS 1, GAIN 0.6 and both were no better over 40 tuning seeds (first version).
 
 ### Reviews (Codex: not yet; Antigravity: after fixes) and answers
-1. **Landings.** The floor must be free all along 250 to 365 units, on the map's cells (his width included), with no wall in his width up to 365, and no pot, trap or other zone on the way or in that span. Lower bound: of 114 dashes over open floor (`dlen.py`) 8 were under 255; one of these was 253.5, the other seven 47 to 211. Why those seven were short was not looked into; a dash over a pit cut so short would fail. Upper bound: the longest crossing, 362. Both reported places are answered: sector 7 from (8400, 8800) is refused; live126 frame 29480 had a blocked cell at 233 only and is floor from 250 to 365, so it stays allowed. No place of the room's lattice has a blocked cell in the span (`cases.py`; 65 dashes left, 111 with 255 to 300).
+1. **Landings.** The floor must be free all along 250 to 365 units, on the map's cells (his width included), with no wall in his width up to 365, and no pot, trap or other zone on the way or in that span. Lower bound: of 114 dashes over open floor (`dlen.py`) 8 were under 255; one of these was 253.5, the other seven (47 to 211) turned out in the third review to be no short dashes: `dashes.py` finds them by speed, and these were other movements or dashes whose start it missed. Upper bound: the longest crossing, 362. Both reported places are answered: sector 7 from (8400, 8800) is refused; live126 frame 29480 had a blocked cell at 233 only and is floor from 250 to 365, so it stays allowed. No place of the room's lattice has a blocked cell in the span (`cases.py`; 65 dashes left, 111 with 255 to 300).
    Dashes over a blocked edge alone (live126 frames 29837 and 30932) were not intended: a pit's outline must be crossed.
    No pit dash with a boon that changes the dash's range, or if the boons are not known. There are five in `TraitData.lua`, not two: ChaosCurseDashRangeTrait, SpearDashMultiStrike, FistDetonateTrait, RapidRushTrait, HermesPlannedRushTrait.
 2. **Rule 5.** The Catcher must be drawn in the present picture, or its row be one he remembers (`lastSeen`). Before the first picture nothing is done.
@@ -82,3 +82,12 @@ Base, seven visits: alive 58 s on average (22 to 106), 98 HP to butterflies, abo
 
 ### Checks
 `tests/test_over_pits.py` 23 passed. `mut.py` switches 13 parts of the fixes for points 1 to 5 off one at a time, in a copy: each time at least one test fails. With the pit, butterfly, catcher, last-seen, cue, combat-approach, room-search, Elysium, walking and env-combat tests 605 passed; `test_policy_heuristic.py` 288 passed. `pyflakes scripts agent tests/test_over_pits.py` clean. Full suite: left to the lead.
+
+### Third review, by a fresh Claude session of `a5a7a479` (29 December): merge after fixes
+All six earlier points are fixed in the code; nothing changed in two other rooms (700 looks of `C_Boss01`, 150 of `D_Mini08`). Fixes by the lead, tested, not reviewed again:
+1. **A posing Shade far above him.** The box in which poses are read ends 450 units up, and a dash up lands 250 to 365 off, so a drawn Shade beyond the box passed for one that does nothing. No pit dash now to within 350 of an enemy whose place is in the picture but whose pose is not read. Only its drawn place is used.
+2. **A press the game does not take** (5 of 145) cost 8 s of going round. If he has not moved 130 units 0.18 s after the press, he may try once more. No pit dash during the surge of Ares' Call.
+3. **Tests** for these and for the wall within his width, a drawn shot, the sword's second swing, a remembered Catcher, the one room, and mirrored rooms; each fails with its part undone. Still without one: the check of the two end cells (the span's own check covers it), a shot or a stall on the steps, the cast that comes first, the saving of 0.8 s in the policy's call, the flags against a sidestep, zones in a mirrored room.
+4. What the game does with a short floor: the dash's range is 300, stretched to 400 at the most. With no valid place at 300 he went on to 305 to 394 or stopped at 220 to 290 on the near side, unhurt.
+
+After these fixes the model on seeds 9800 to 9807: 89 s to the kill without the dashes, 48 s with them, shorter in all eight.

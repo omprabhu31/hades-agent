@@ -1213,6 +1213,8 @@ _OVER_LANDS = 0.35  # by then a dash that was sent has carried him over, or it c
 _OVER_PAUSE = 8.0  # then he goes round for so long
 _OVER_NEARER, _OVER_NO_NEARER, _OVER_GOAL_MOVED = 0.1, 1.0, 100.0  # seconds of way, seconds of walking, units
 _OVER_BLOWS = {**_MELEE_CUE_REACH, _BOW_POSE: _BOW_RANGE}  # how far off a wind-up counts
+_OVER_UNREAD = 350.0  # how far off one counts whose pose the picture is too low to read: the slam of a shield Shade
+_OVER_IGNORED = (0.18, 130.0)  # so long after a press he has come farther than this, or the game took no dash
 _OVER_TOUCHES = 0.5  # butterflies expected before the next dash
 # Boons that change how far a dash goes (TraitData.lua, WeaponRange of the rush weapons), by 0.5 to 1.5 times.
 _DASH_RANGE_TRAITS = {"ChaosCurseDashRangeTrait", "SpearDashMultiStrike", "FistDetonateTrait",
@@ -3017,6 +3019,7 @@ class HeuristicPolicy:
         self._over_dash = None
         self._over_walk = None  # (least seconds left, seconds walked since, last heading, the Catcher's place)
         self._over_pause = -math.inf  # until then he goes round them
+        self._over_ignored = -math.inf  # when a dash over a pit last did not move him at all
         self._dash_wait = 0
         self._blade_near = False
         self._dash_from = self._game_place = None  # where he pressed it, and where he is
@@ -7896,6 +7899,9 @@ class HeuristicPolicy:
             self._over_dash = None  # another rule or the navigator took it back: it was never sent so
         elif self._game_now - when < _OVER_LANDS:
             self._over_dash = place, when, move, True
+            if (self._game_now - when >= _OVER_IGNORED[0] and math.dist(place, position) < _OVER_IGNORED[1]
+                    and self._game_now - self._over_ignored > _OVER_PAUSE):
+                self._over_ignored, self._over_dash = self._game_now, None  # 5 of 145 presses: once more
         else:
             self._over_dash = None
             if not aligned or next(grid._intersecting_polygons(
@@ -7928,6 +7934,8 @@ class HeuristicPolicy:
         traits = (obs.get("hero") or {}).get("traits")
         if traits is None or any(trait.get("name") in _DASH_RANGE_TRAITS for trait in traits):
             return None
+        if self._call is not None and self._call.trait == "AresShoutTrait":
+            return None  # in its surge the game takes no dash
         _, _, (aligned, mirror) = self._combat_approach.terrain_view(obs)
         if not aligned:
             return None
@@ -7941,6 +7949,11 @@ class HeuristicPolicy:
                   _OVER_BLOWS.get(row[3]["windup"].get("name"), 450.0))
                  for row in threats if row[3].get("name") not in _CATCHERS and not row[3].get("lastSeen")
                  and (row[3].get("windup") or row[3].get("id") in self._blades)]
+        # Far up or down the picture shows an enemy whose pose is not read: it may be posing.
+        blows += [(planner.transform(unit_position(row[3]), mirror), _OVER_UNREAD) for row in threats
+                  if row[3].get("name") not in _CATCHERS and row[3].get("name") != SEARCH_NAME
+                  and not row[3].get("lastSeen") and self._cue_view.lost_sight(row[3].get("id"))
+                  and self._cue_view.drawn(unit_position(row[3]))]
         ready = self._protective_dash_ready and self._previous_button != DASH
         step = ways.step(
             planner.transform(position, mirror), planner.transform(goal, mirror), _OVER_REACH,

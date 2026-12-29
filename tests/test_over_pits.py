@@ -101,7 +101,7 @@ def test_an_ordinary_catcher_is_approached_as_before():
 
 def test_a_dash_that_comes_to_nothing_is_not_repeated_at_once():
     _, dashes = play("FlurrySpawnerElite", lands=False, decisions=60)
-    assert len(dashes) == 1
+    assert len(dashes) == 2  # once more, as the game sometimes takes no dash; then he goes round
 
 
 def test_the_way_over_is_taken_only_where_it_saves_enough():
@@ -253,8 +253,10 @@ def after_a_dash(room, *, button=DASH, move=None, place=None, looks=5):
 
 
 def test_he_goes_round_only_after_a_dash_that_was_sent_and_failed():
-    assert after_a_dash(Room(here=EDGE).built())
-    assert after_a_dash(Room(here=EDGE).built(), place=(760.0, 680.0))  # moved, but on the same side
+    again = Room(here=EDGE).built()
+    assert not after_a_dash(again, looks=10)  # not moved at all: the game took no dash
+    assert after_a_dash(again)  # but only once
+    assert after_a_dash(Room(here=EDGE).built(), place=(900.0, 680.0))  # moved, but on the same side
     assert not after_a_dash(Room(here=EDGE).built(), button=0)  # the navigator took it back
     assert not after_a_dash(Room(here=EDGE).built(), move=1)  # or sent it another way
     assert not after_a_dash(Room(here=EDGE).built(), place=(700.0, 412.0))  # across
@@ -296,3 +298,95 @@ def test_the_ways_are_reckoned_a_few_places_at_a_time_before_the_fight():
     planner.pit_ways.cache_clear()
     assert Room(here=EDGE).decide()[1] != DASH  # not ready: the ordinary approach
     planner.pit_ways.cache_clear()
+
+
+def asked_as(monkeypatch, room, row):
+    """What the way over says with `row` about, the reflexes aside."""
+    room.others, seen = [row] if row else [], []
+    over = HeuristicPolicy._over_pits
+    monkeypatch.setattr(HeuristicPolicy, "_over_pits", lambda self, *a: seen.append(over(self, *a)) or seen[-1])
+    room.decide()
+    monkeypatch.undo()
+    return (seen[-1] or (0, 0))[1] if seen else None
+
+
+@pytest.mark.parametrize("mirror", [None, 3400.0])
+def test_an_enemy_whose_pose_cannot_be_read_counts_as_posing(monkeypatch, mirror):
+    """Its place is in the picture, 480 units up; the box for poses ends at 450."""
+    def at(*place):
+        x, y = planner.transform(place, mirror)
+        return shade(place=(x, y))
+
+    assert asked_as(monkeypatch, Room(here=EDGE, mirror=mirror).built(), at(700.0, 200.0)) != DASH
+    assert asked_as(monkeypatch, Room(here=EDGE, mirror=mirror).built(), at(1300.0, 200.0)) == DASH  # far to the side
+    assert asked_as(monkeypatch, Room(here=EDGE, mirror=mirror).built(), at(700.0, 260.0)) == DASH  # read: no pose
+
+
+@pytest.mark.parametrize("mirror", [None, 3400.0])
+def test_no_dash_between_a_swords_two_swings(monkeypatch, mirror):
+    x, y = planner.transform((760.0, 300.0), mirror)
+    row = shade(name="ShadeSwordUnit", place=(x, y))
+    room = Room(here=EDGE, mirror=mirror).built()
+    room.decide(enemies=False)
+    assert asked_as(monkeypatch, room, row) == DASH
+    room = Room(here=EDGE, mirror=mirror).built()
+    room.decide(enemies=False)
+    room.policy._blades = {7: object()}
+    assert over_with(room, row) != DASH
+
+
+def over_with(room, *rows):
+    """The rule itself, for what a whole decision would take away again."""
+    here, there = (planner.transform(place, room.mirror) for place in (room.here, room.there))
+    room.policy._cue_view.lost_sight = lambda ident: False
+    room.policy._cue_view.drawn = lambda place: place != (0.0, 0.0)
+    rows = [(math.dist(here, (enemy["x"], enemy["y"])), 0, 0, enemy) for enemy in (
+        {"id": 1, "name": "FlurrySpawnerElite", "x": there[0], "y": there[1]}, *rows)]
+    room.policy._previous_button = 0
+    step = room.policy._over_pits({"room": {"name": "C_MiniBoss02", "depth": 30}, "hero": {"traits": []}}, here, rows[0], rows)
+    return (step or (0, 0))[1]
+
+
+def ready_room(**options):
+    room = Room(here=EDGE, **options).built()
+    room.decide(enemies=False)
+    assert over_with(room) == DASH
+    return room
+
+
+def test_no_dash_into_a_drawn_shot():
+    room = ready_room()
+    room.policy._enters_shot = lambda position, move, button=0: button == DASH
+    assert over_with(room) != DASH
+
+
+def test_a_remembered_catcher_will_do():
+    room = ready_room()
+    room.policy._cue_view.drawn = lambda place: False
+    here, there = room.here, room.there
+    for row, goes in (({}, False), ({"lastSeen": True}, True)):
+        enemy = {"id": 1, "name": "FlurrySpawnerElite", "x": there[0], "y": there[1], **row}
+        rows = [(math.dist(here, there), 0, 0, enemy)]
+        step = room.policy._over_pits({"room": {"name": "C_MiniBoss02", "depth": 30}, "hero": {"traits": []}}, here, rows[0], rows)
+        assert ((step or (0, 0))[1] == DASH) is goes
+
+
+def test_no_dash_in_ares_surge():
+    room = ready_room()
+    room.policy._call = type("Call", (), {"trait": "AresShoutTrait"})()
+    assert over_with(room) != DASH
+
+
+def test_only_in_the_one_room():
+    policy = Room(here=EDGE).built().policy
+    for name, there in (("C_MiniBoss02", True), ("C_Combat05", False)):
+        policy._watch_over_pits({"room": {"name": name, "depth": 30}}, EDGE)
+        assert (policy._over_ways is not None) is there
+
+
+def test_no_dash_past_a_wall_within_his_width():
+    beside = room_of()
+    ways = planner.PitWays(planner.RoomGrid({
+        **beside.geometry, "blocking_polygons": [*beside.geometry["blocking_polygons"],
+                                                 {"id": 50, "kind": "wall", "vertices": box(705, 520, 760, 560)}]}))
+    assert planner.PitWays(beside).landing(EDGE, 2) and ways.landing(EDGE, 2) is None
