@@ -543,3 +543,62 @@ def test_a_row_missing_for_one_look_does_not_end_a_bomb_he_knows():
         assert bomb.origin is not None and bomb.latest == pytest.approx(flight(1000))
     seen(bombs, flight(1000) - 0.2)
     assert not bombs._bombs
+
+
+def through_act(place, lands, monkeypatch=None, meant=None):
+    """What a whole decision makes of one bomb; `meant` stands for the action the rules before it chose."""
+    policy = HeuristicPolicy()
+    obs, position = under(policy, place, lands)
+    monkeypatch.setattr(policy._pest_bombs, "observe", lambda *a, **k: None)
+    seen, real = [], policy._out_of_marks
+
+    def marked(obs, at, move, button, *rest, **more):
+        if meant is not None:
+            move, button = meant
+            policy.reflex_movement = True
+        seen.append(real(obs, at, move, button, *rest, **more))
+        return seen[-1]
+    monkeypatch.setattr(policy, "_out_of_marks", marked)
+    policy.act(obs)
+    return seen[-1], policy, position
+
+
+def test_the_real_call_leaves_early_and_turns_a_walk_under_a_bomb(monkeypatch):
+    (move, button), policy, _ = through_act((0.0, 0.0), 0.85, monkeypatch)
+    assert move and button == IDLE
+    (move, button), policy, _ = through_act((-371.0, 24.0), 0.26, monkeypatch, meant=(5, IDLE))
+    assert button == IDLE and combat_direction(move - 1)[0] > -0.1
+
+
+def test_one_bomb_does_not_drive_him_into_another_attack():
+    """A heading that `check_walk` refuses weighs two bombs, as in 306, though one turns a walk (review of 325)."""
+    policy = HeuristicPolicy()
+    obs, position = under(policy, (0.0, 0.0), 0.6)
+    refuse = policy._out_of_marks(obs, position, 0, IDLE, policy._pest_bombs, 1, 1, lambda move: False, 0.2, refused=2)
+    assert refuse == (0, IDLE)
+    policy = HeuristicPolicy()
+    obs, position = under(policy, (0.0, 0.0), 0.6)
+    assert policy._out_of_marks(obs, position, 0, IDLE, policy._pest_bombs, 1, 1, lambda move: True, 0.2, refused=2)[0]
+
+
+def test_the_hold_after_a_dash_through_a_bomb_ends_with_the_decision():
+    policy = HeuristicPolicy()
+    obs, position = under(policy, (0.0, 0.0), 0.2)
+    assert marks(policy, obs, position, 0, IDLE)[1] == DASH and policy._mark_due
+    policy._stadium_threats(obs, position, [])
+    assert not policy._mark_due
+
+
+def test_out_of_a_beam_he_does_not_walk_under_a_bomb(monkeypatch):
+    from agent.policy import heuristic
+    from agent.policy.snakestones import Fan
+
+    def walk(weight):
+        monkeypatch.setattr(heuristic, "_FAN_BOMB", weight)
+        policy = HeuristicPolicy()
+        obs, position = under(policy, (0.0, -200.0), 0.2)
+        monkeypatch.setattr(HeuristicPolicy, "_protective_dash_ready", False)
+        policy._fans.fans = {9: Fan(policy._game_now - 0.8, policy._game_now, (-500.0, 60.0), [0.0])}
+        return policy._out_of_fans(obs, position, 3, IDLE)[0]
+    assert combat_direction(walk(12.0) - 1)[1] >= -0.1
+    assert walk(0.0) == 3

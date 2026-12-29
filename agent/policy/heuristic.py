@@ -4412,7 +4412,7 @@ class HeuristicPolicy:
             if not self._call_protected and bombs.live(self._game_now):
                 meant = movement, button
                 movement, button = self._out_of_marks(raw_obs, position, movement, button, bombs, 1, 1, check_walk,
-                                                      _BOMB_EARLY)
+                                                      _BOMB_EARLY, refused=2)
                 dodging |= (movement, button) != meant
         shielded = (self._dash_through and self._dash_at is not None
                     and 0 <= self._game_now - self._dash_at < _DASH_SHIELD - 1e-6)
@@ -11953,14 +11953,14 @@ class HeuristicPolicy:
         self._combat_approach.interrupt()
         return best, DASH if dash else IDLE
 
-    def _out_of_marks(self, obs, position, movement, button, marks, worth, over, check_walk=None, early=0.0):
+    def _out_of_marks(self, obs, position, movement, button, marks, worth, over, check_walk=None, early=0.0, refused=None):
         """Out from under strikes whose place and time he knows: Theseus' Wrath
         (handoff 274) and the armoured Pest's bombs (275).
 
         `marks.strikes` counts those that hit him on a given way; a dash must
         save `worth` of them, and a walk out of another attack goes on unless
         it costs `over`. As many strikes weighs a way that `check_walk` refuses:
-        it leads into another attack.
+        it leads into another attack (`refused`, if that is to weigh something else).
 
         What he meant to do stays if it costs no strike more than the best way:
         a swing fits in when he can still leave its marks in time. With `early`
@@ -12020,7 +12020,7 @@ class HeuristicPolicy:
             return min((move - wish) % AIM_SECTORS, (wish - move) % AIM_SECTORS) if wish else 0
 
         def other(move):
-            return over if check_walk is not None and not check_walk(move) else 0
+            return (over if refused is None else refused) if check_walk is not None and not check_walk(move) else 0
 
         steps = {move: cost(leg(position, move, 0.05), _WRATH_LEG) + other(move) for move in range(1, AIM_SECTORS + 1)
                  if (move not in self._failed_moves and not self._enters_shot(position, move)
