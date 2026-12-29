@@ -46,6 +46,7 @@ _EDGE = 220.0  # farther inside the picture than this, nobody leaves it between 
 
 HERO = 35.0  # room for the hero's own size
 WALK = 540.0
+_SWING_HOLD = 0.6  # with Flurry Slash: no swing from here, or it holds the dash back
 _HOLD = 0.45  # a dodge that needs the dash: fight on until this long before the blow
 _DASH = (0.05, 0.29)  # the dash protects from then until then after the decision
 _SPIN_LUNGE, _SPIN_SPEED, _ARC_LUNGE = 405.0, 1350.0, 200.0  # the spin: at most, 0.3 s without friction
@@ -96,6 +97,7 @@ class _Blow:
     follows: bool = False  # no walk gets out of its way
     early: float = 0.0  # dash this much sooner than for others
     leave: bool = False  # more blows follow: get away from the start
+    hold: bool = False  # Hades' cast: like his melee, no swing just before its dash
 
 
 def _place(unit):
@@ -140,6 +142,7 @@ class StyxFights:
         self._urns_at = -math.inf
         self.urn_escape: list = []
         self.wall_dash_offer = None  # (melee zone, seconds until contact)
+        self.hold_weapon = False  # a blow of Hades is so close that a swing of Flurry Slash could block the dash
 
     # What is drawn -------------------------------------------------------
 
@@ -326,7 +329,8 @@ class StyxFights:
         # It turns after him and is faster than his dash, so the dash goes
         # across its way or to meet it: the way out leads off a circle behind him.
         behind = _ahead(position, _bearing(attack.place, position), width)
-        return [_Blow(left, self._zone(behind, 2 * width), follows=True, early=0.04)]
+        return [_Blow(left, self._zone(behind, 2 * width), follows=True, early=0.04,
+                      hold=attack.name == HADES and attack.kind == "cast")]
 
     def _three_darts(self, attack, position, now):
         """Three straight darts 30 degrees apart, 0.1 s one after the other.
@@ -529,6 +533,7 @@ class StyxFights:
         self.fan, self._now, self.dash_for = None, now, math.inf
         self.urn_escape = []
         self.wall_dash_offer = None
+        self.hold_weapon = False
         if position is None:
             return [], False
         before, self._step_from = self._step_from, (now, position)
@@ -578,6 +583,10 @@ class StyxFights:
                 self.wall_dash_offer = blow.zone, blow.left
             if inside and (blow.follows or walk >= blow.left - step):
                 self.dash_for = min(self.dash_for, blow.left)
+            if ((blow.hold or melee) and inside and not urgent and blow.left <= _SWING_HOLD
+                    and (blow.follows or walk >= blow.left - step)
+                    and dash_ready_in(blow.left - latest)):
+                self.hold_weapon = True
             # Too deep to walk out: the dash is for the blow. Until then he fights on.
             if (not inside or urgent or blow.left <= _HOLD or walk < blow.left - step
                     or blow.leave or not dash_ready_in(blow.left - latest)) and (urgent or not blow.follows):

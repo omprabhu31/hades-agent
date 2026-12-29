@@ -1060,3 +1060,98 @@ def test_a_dash_that_was_never_sent_holds_nothing_back(monkeypatch):
     policy._previous_button, policy._dash_through = DASH, True
     policy.note_applied_button(IDLE)
     assert not policy._dash_through
+
+
+def test_his_cast_arms_the_swing_hold_before_its_dash():
+    watch = Watch()
+    # No blow to come: free to swing. (His cast is due 0.6 s after its first picture.)
+    watch(unit(at=(100.0, 0.0)))
+    assert not watch.fights.hold_weapon
+    # Nearer, and before the dash window: hold weapons so a swing cannot block the dash.
+    watch(unit(at=(100.0, 0.0), pose="HadesBattleAttackRange_StartHold", ago=0.12))
+    watch(unit(at=(100.0, 0.0), pose="HadesBattleAttackRange_StartHold", ago=0.22))
+    assert watch.fights.hold_weapon
+    # Without a dash ready in time, do not hold weapons.
+    watch_no_dash = Watch()
+    watch_no_dash(unit(at=(100.0, 0.0), pose="HadesBattleAttackRange_StartHold", ago=0.22), dash=False)
+    assert not watch_no_dash.fights.hold_weapon
+    # Once urgent, the dash takes over so hold_weapon clears.
+    watch(unit(at=(100.0, 0.0), pose="HadesBattleAttackRange_StartHold", ago=0.32))
+    _, due = watch(unit(at=(100.0, 0.0), pose="HadesBattleAttackRange_StartHold", ago=0.42))
+    assert due and not watch.fights.hold_weapon
+
+
+FLURRY = [{"name": "SwordTwoComboTrait"}]
+
+
+def with_traits(frame, traits=FLURRY):
+    """As the bridge sends them: `hud` says whether it shows, the tray is the hero's."""
+    return frame | {"hud": True, "hero": frame["hero"] | {"traits": traits}}
+
+
+def test_satyr_dart_does_not_hold_weapons():
+    watch = Watch()
+    satyr = {"id": 2, "name": "SatyrRangedElite", "x": 400.0, "y": 0.0, "los": True,
+             "angle": 180.0, "windup": {"kind": "pose", "name": "SatyrRangedAttack_Start", "ago": 0.3}}
+    watch(satyr)
+    assert not watch.fights.hold_weapon
+
+
+@pytest.mark.parametrize("room, wants, expected", [
+    ("D_Boss01", ATTACK, IDLE),
+    ("D_Boss01", SPECIAL, IDLE),
+    ("D_Boss01", CAST, IDLE),
+    ("D_Boss01", DASH, DASH),
+    ("D_Combat01", ATTACK, ATTACK),
+])
+def test_the_swing_hold_stops_weapons_only_in_his_room(monkeypatch, room, wants, expected):
+    policy = HeuristicPolicy(infer_stalls=False)
+
+    def fake_choose(*args):
+        policy._styx.hold_weapon = True
+        return 0, wants, 1
+
+    monkeypatch.setattr(policy, "_choose", fake_choose)
+    policy._sword_chain = ((0, 0, 0, True), 1, 0.0)
+    frame = obs(unit(at=(100.0, 0.0)), room=room)
+    action = policy.act(with_traits(frame))
+    assert action[1] == expected
+    if room == "D_Boss01" and wants in (ATTACK, SPECIAL, CAST):
+        assert policy._sword_chain is None
+
+
+def test_the_swing_hold_needs_flurry_slash_on_a_tray_that_shows():
+    row = unit(at=(100.0, 0.0), pose="HadesBattleAttackRange_StartHold", ago=0.22)
+    pressed = []
+    # Only Flurry Slash's swings keep a dash back: without it he swings on.
+    for traits in (FLURRY, [], [{"name": "SwordCriticalTrait"}]):
+        policy = HeuristicPolicy(infer_stalls=False)
+        pressed.append(policy.act(with_traits(obs(row), traits))[1])
+        assert policy._styx.hold_weapon
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(with_traits(obs(row)) | {"hud": False})  # hidden: no tray to read, and no error
+    assert pressed == [IDLE, ATTACK, ATTACK]
+
+
+def test_his_spin_holds_flurry_swings_from_the_step_that_blocks_the_dash():
+    # live126, 5962.74: the swing 0.53 s before the spin's blow ate the dash 0.11 s before it.
+    held = []
+    for ago in (0.02, 0.12, 0.22, 0.32):
+        watch = Watch()
+        watch(unit(at=(150.0, 0.0), pose="HadesSpinPreview", ago=ago))
+        held.append(watch.fights.hold_weapon)
+    assert held == [False, False, True, True], held
+
+
+def test_the_swing_hold_keeps_the_call(monkeypatch):
+    policy, free = HeuristicPolicy(HeuristicConfig(use_call=True), infer_stalls=False), []
+
+    def fake_choose(*args):
+        policy._styx.hold_weapon = True
+        return 0, ATTACK, 1
+
+    monkeypatch.setattr(policy, "_choose", fake_choose)
+    monkeypatch.setattr(policy, "_call_press", lambda *args: free.append(args[4]))
+    action = policy.act(with_traits(obs(unit(at=(100.0, 0.0)))))
+    assert action[1] == IDLE
+    assert free == [True]
