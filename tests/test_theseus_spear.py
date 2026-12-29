@@ -187,4 +187,5 @@ def test_the_way_back_reaches_him_when_theseus_was_last_seen_farther_off_than_it
         act(policy, bull(0.0, -400.0), aimed=True)
     act(policy, bull(0.0, -400.0))  # let go
     assert policy._spear_back[1].clearance((0.0, 0.0), (0.0, 0.0)) < 1
+    assert policy._spear_back[1].clearance((-300.0, 0.0), (-300.0, 0.0)) < 1  # nor by backing off
     assert policy._spear_back[1].clearance((0.0, 160.0), (0.0, 160.0)) > 1

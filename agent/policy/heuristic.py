@@ -2061,6 +2061,7 @@ _PAIR_WIDTH = 120.0  # he strikes 200 to each side, but he aims anew as he flies
 _DASH_SHIELD = 0.25  # after a dash through a blow no weapon for so long: a press ends its protection (handoff 311)
 _SPEAR_RANGE = 1200
 _SPEAR_WIDTH = 100
+_SPEAR_BEHIND = 350  # farther than he walks before it is back at Theseus
 _SPEAR_SPEED = 4000
 # While Theseus aims, the game draws a marker on the hero. It ended with the
 # launch, 1.34 to 1.80 s after it appeared, in 31 of 31 throws (handoff 228).
@@ -4469,7 +4470,8 @@ class HeuristicPolicy:
         if position is not None and room == _STADIUM:
             self._wrath.observe(_room_visit(raw_obs), self._game_now, position, hud.get("hp"), next(
                 (enemy for enemy in raw_obs.get("enemies") or () if enemy.get("name") == "Theseus"
-                 and not enemy.get("lastSeen") and not self._cue_view.lost_sight(enemy.get("id"))), None))
+                 and not enemy.get("lastSeen") and not self._cue_view.lost_sight(enemy.get("id"))), None),
+                next((bar["hpFrac"] for bar in bars.values() if bar["name"] == "Theseus"), None))
             if not self._call_protected and self._wrath.live(self._game_now):
                 meant = movement, button
                 movement, button = self._out_of_marks(
@@ -11664,9 +11666,10 @@ class HeuristicPolicy:
             before = self._previous_position or position
             here = (before[0] + position[0]) / 2, (before[1] + position[1]) / 2
             if place is not None and lasted >= _SPEAR_BROKEN and math.dist(place, here) >= 1:
-                # It comes back to Theseus along the line of the throw. From
-                # over _SPEAR_RANGE off it comes too (recorded up to 1,480).
-                length = max(_SPEAR_RANGE, math.dist(place, here) + _SPEAR_WIDTH)
+                # It comes back to Theseus along the line of the throw. He may
+                # have come nearer since he was last seen, so the lane reaches past the
+                # hero, and too far for him to back out of its end.
+                length = max(_SPEAR_RANGE, math.dist(place, here) + _SPEAR_BEHIND)
                 self._spear_back = now + _SPEAR_BACK, _stadium_lane(
                     place, math.atan2(place[1] - here[1], here[0] - place[0]), length, _SPEAR_WIDTH)
 
