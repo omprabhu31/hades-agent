@@ -12417,7 +12417,20 @@ class HeuristicPolicy:
         reserve_dash = (walk_spear is not None and not release_dash
                         and walk_spear.clearance(position, position) < 1
                         and all(zone is walk_spear or zone.clearance(position, position) >= 1 for zone in ranged))
+        urns = ()
+        if (self._frame_room[0] == styx.HADES_ROOM and self._styx.urn_escape
+                and not release_dash and not shot_dash and not self._in_shot_lane
+                and not shield_due and all(zone.clearance(position, position) >= 1
+                                           for zone in (*ranged, *shield_spins))):
+            urns = self._styx.urn_escape
         dodge = evade(ranged, release_dash, rage_spokes=rage_spokes, reserve_dash=reserve_dash)
+        if dodge is None and urns:
+            flags = self.reflex_movement, self._ranged_walk, self._ranged_walk_check, self._gap_veto
+            dodge = evade([*ranged, *urns], False, reserve_dash=True, replan=True)
+            if dodge is not None and dodge[:2] == (0, IDLE):
+                # A blocked urn retreat must not take over the whole attack window.
+                self.reflex_movement, self._ranged_walk, self._ranged_walk_check, self._gap_veto = flags
+                urns, dodge = (), None
         if dodge is not None:
             dodge = self._alecto_saw_walk(dodge, obs, position, targets, fuses, threats=ranged)
             return self._witch_bolt_step(dodge, obs, position, targets, fuses, dodging=True)
@@ -12429,10 +12442,6 @@ class HeuristicPolicy:
             if shield_last and not shield_due and dodge is not None and dodge[:2] == (0, IDLE):
                 # He counted on walking out, but a wall is in the way.
                 dodge = evade([*ranged, *shield_spins], True, replan=True) or dodge
-            if dodge is not None:
-                return dodge
-        if self._frame_room[0] == styx.HADES_ROOM and not ranged and self._styx.urn_escape:
-            dodge = evade(self._styx.urn_escape, False, reserve_dash=True, replan=True)
             if dodge is not None:
                 return dodge
         dodge = self._out_of_mines(obs, position, hazards)
@@ -12490,9 +12499,10 @@ class HeuristicPolicy:
                 if not any(zone is mine and zone.clearance(position, position) >= 1 for mine in styx_zones))
             preferred = self._choose_combat(obs, hero, hud, position, facing, goals, hazards, fuses, lava,
                                             combined=crowded, adjacent=adjacent, threats=targets)
-        if ranged or self._shot_zones or shield_spins:
+        if ranged or self._shot_zones or shield_spins or urns:
             # Together, or the way round the one could lead into the other.
-            dodge = evade([*ranged, *shield_spins], False, preferred, rage_spokes=rage_spokes, replan=bool(shield_spins))
+            dodge = evade([*ranged, *shield_spins, *urns], False, preferred, rage_spokes=rage_spokes,
+                          replan=bool(shield_spins), reserve_dash=bool(urns))
             if dodge is not None and puddles and preferred[0] and dodge[:2] == (0, IDLE):
                 dodge = self._beside_puddles(obs, position, facing, targets, goals, fuses, ranged, evade) or dodge
             if dodge is not None:

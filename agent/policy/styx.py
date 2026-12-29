@@ -71,8 +71,8 @@ _SAME_STONE = 60.0  # they lie still
 _AMMO_FUSE = 5.1  # AttackAndDie waits 0.1 before the five it counts down
 _URN = "HadesTombstone"
 _HANDS_REACH, _HANDS_SCALE = 380.0, 0.55
-_HANDS_FUSE, _HANDS_SPEED = 0.3, 800.0
-_HANDS_LIVE = _HANDS_FUSE + (_HANDS_REACH + 2 * HERO) / _HANDS_SPEED
+_HANDS_LIVE = 0.3 + 1.0  # fuse and blast duration in EnemyProjectiles.sjson
+_HANDS_APPROACH = 600.0
 
 
 @dataclass
@@ -495,13 +495,12 @@ class StyxFights:
                                if ident not in visible and drawn(place))
         self._urns, self._urns_at = visible, now
 
-    def _hand_zones(self, position, now):
+    def _hand_zones(self, position):
         zones = []
         reach = _HANDS_REACH + HERO
-        for place, broke in self._hands:
+        for place, _ in self._hands:
             distance = math.hypot(position[0] - place[0], (position[1] - place[1]) / _HANDS_SCALE)
-            front = _HANDS_SPEED * (now - broke - _HANDS_FUSE)
-            if front - HERO <= distance < reach:
+            if distance <= _HANDS_APPROACH:
                 zones.append(self._zone(place, reach, y_scale=_HANDS_SCALE))
         return zones
 
@@ -556,6 +555,7 @@ class StyxFights:
         rings, ring_due = self._ring_ways(position, now, step, open_ways, dash_ready_in)
         zones.extend(rings)
         due |= ring_due
+        inside_windup = False
         for blow in blows:
             if blow.left < -0.05 - blow.lasts:
                 continue
@@ -571,8 +571,10 @@ class StyxFights:
             if (not inside or urgent or blow.left <= _HOLD or walk < blow.left - step
                     or blow.leave or not dash_ready_in(blow.left - latest)) and (urgent or not blow.follows):
                 zones.append(blow.zone)
+            elif blow.left > _HOLD and not blow.follows:
+                inside_windup = True
         # An existing dodge keeps its route and dash. An urn steers the walk
         # when there is no other attack to dodge at this decision.
-        if not zones and not due:
-            self.urn_escape = self._hand_zones(position, now)
+        if not due and not inside_windup and all(zone.clearance(position, position) >= 1 for zone in zones):
+            self.urn_escape = self._hand_zones(position)
         return zones, due

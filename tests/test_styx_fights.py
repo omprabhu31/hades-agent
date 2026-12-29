@@ -506,7 +506,7 @@ def test_a_due_spin_keeps_its_escape_when_an_urn_breaks():
     assert not watch.fights.urn_escape
 
 
-def test_hands_do_not_hold_him_back_once_the_front_has_passed():
+def test_hands_stay_live_behind_the_front_until_the_blast_ends():
     watch = Watch()
     urn = {"id": 2, "name": "HadesTombstone", "x": 100.0, "y": 0.0}
     watch.fights.look(0.1, STEP, (0.0, 0.0), [], lambda ident: False, lambda seconds: True,
@@ -514,9 +514,83 @@ def test_hands_do_not_hold_him_back_once_the_front_has_passed():
     watch.fights.look(0.2, STEP, (0.0, 0.0), [], lambda ident: False, lambda seconds: True,
                       breakables=[])
     assert watch.fights.urn_escape
-    watch.fights.look(0.7, STEP, (0.0, 0.0), [], lambda ident: False, lambda seconds: True,
+    watch.fights.look(1.49, STEP, (0.0, 0.0), [], lambda ident: False, lambda seconds: True,
+                      breakables=[])
+    assert watch.fights.urn_escape
+    watch.fights.look(1.51, STEP, (0.0, 0.0), [], lambda ident: False, lambda seconds: True,
                       breakables=[])
     assert not watch.fights.urn_escape
+
+
+@pytest.mark.parametrize("gap, expected", [(0.24, True), (0.26, False)])
+def test_an_urn_break_needs_two_recent_views(gap, expected):
+    fights = StyxFights(_RangedZone, _StoneRing)
+    urn = {"id": 2, "name": "HadesTombstone", "x": 100.0, "y": 0.0}
+    fights.look(0.0, STEP, (0.0, 0.0), [], lambda ident: False, lambda seconds: True, breakables=[urn])
+    fights.look(gap, STEP, (0.0, 0.0), [], lambda ident: False, lambda seconds: True, breakables=[])
+    assert bool(fights.urn_escape) == expected
+
+
+def test_hands_use_the_urn_ellipse_and_can_overlap_a_safe_styx_zone():
+    fights = StyxFights(_RangedZone, _StoneRing)
+    urn = {"id": 2, "name": "HadesTombstone", "x": 0.0, "y": 0.0}
+    spin = unit(at=(1200.0, 0.0), pose="HadesSpinPreview", ago=0.1)
+    fights.look(0.1, STEP, (0.0, 0.0), [spin], lambda ident: False, lambda seconds: True, breakables=[urn])
+    zones, due = fights.look(0.2, STEP, (0.0, 0.0), [spin], lambda ident: False, lambda seconds: True, breakables=[])
+    assert zones and not due
+    zone, = fights.urn_escape
+    assert zone.clearance((0.0, 224.0), (0.0, 224.0)) < 1
+    assert zone.clearance((0.0, 232.0), (0.0, 232.0)) > 1
+    assert zone.clearance((410.0, 0.0), (410.0, 0.0)) < 1
+
+
+def test_approach_cannot_walk_into_an_urn_burst_from_outside():
+    urn = {"id": 2, "name": "HadesTombstone", "x": 430.0, "y": 0.0}
+    boss = unit(at=(690.0, 0.0))
+    with_urn = HeuristicPolicy(infer_stalls=False)
+    without_urn = HeuristicPolicy(infer_stalls=False)
+    for _ in range(5):
+        act(with_urn, boss, breakables=[urn])
+        act(without_urn, boss, breakables=[])
+    assert act(without_urn, boss, breakables=[])[0] == 1
+    move, button, _ = act(with_urn, boss, breakables=[])
+    assert move != 1 and button != DASH
+
+
+def test_one_broken_urn_does_not_set_off_the_other():
+    fights = StyxFights(_RangedZone, _StoneRing)
+    left = {"id": 2, "name": "HadesTombstone", "x": -250.0, "y": 0.0}
+    right = left | {"id": 3, "x": 250.0}
+    fights.look(0.1, STEP, (0.0, 0.0), [], lambda ident: False, lambda seconds: True, breakables=[left, right])
+    fights.look(0.2, STEP, (0.0, 0.0), [], lambda ident: False, lambda seconds: True, breakables=[right])
+    assert [zone.origin for zone in fights.urn_escape] == [(-250.0, 0.0)]
+
+
+def test_urn_retreat_yields_inside_a_spin_that_is_still_winding_up():
+    fights = StyxFights(_RangedZone, _StoneRing)
+    urn = {"id": 2, "name": "HadesTombstone", "x": 250.0, "y": 0.0}
+    spin = unit(at=(200.0, 0.0), pose="HadesSpinPreview", ago=0.0)
+    fights.look(0.1, STEP, (0.0, 0.0), [spin], lambda ident: False, lambda seconds: True, breakables=[urn])
+    zones, due = fights.look(0.2, STEP, (0.0, 0.0), [spin], lambda ident: False, lambda seconds: True, breakables=[])
+    assert not zones and not due
+    assert fights._hands and not fights.urn_escape
+
+
+def test_a_blocked_urn_retreat_yields_to_a_swing(monkeypatch):
+    policy = HeuristicPolicy(infer_stalls=False)
+    urn = {"id": 2, "name": "HadesTombstone", "x": 250.0, "y": 0.0}
+    boss = unit(at=(190.0, 0.0))
+    evade = policy._evade_ranged
+
+    def blocked(threats, *args, **kwargs):
+        if threats and kwargs.get("reserve_dash"):
+            return 0, IDLE, 0
+        return evade(threats, *args, **kwargs)
+
+    monkeypatch.setattr(policy, "_evade_ranged", blocked)
+    for _ in range(5):
+        act(policy, boss, breakables=[urn])
+    assert act(policy, boss, breakables=[])[1] == ATTACK
 
 
 def test_the_two_skulls_thrown_aside_are_dodged_only_where_they_can_turn_to():
