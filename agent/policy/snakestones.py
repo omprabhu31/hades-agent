@@ -78,7 +78,8 @@ class Fans:
         # Near the picture's edge its launch cannot be read, but he sees where it
         # stands, also when a throw has just taken it there (handoff 339).
         bodies = {enemy["id"]: enemy for enemy in enemies or ()
-                  if enemy.get("id") not in shown and enemy.get("name") in SIDES and enemy.get("x") is not None
+                  if enemy.get("id") not in shown and enemy.get("name") in SIDES
+                  and None not in (enemy.get("id"), enemy.get("x"), enemy.get("y"))
                   and not enemy.get("lastSeen") and not gone(enemy.get("id"))}
         for ident, enemy in bodies.items():
             self._places[ident] = (float(enemy["x"]), float(enemy["y"])), enemy["name"]

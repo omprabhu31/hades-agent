@@ -512,3 +512,19 @@ def test_the_policy_blames_a_crystal_above_the_cue_box(monkeypatch):
         moves.append(tuple(map(int, policy.act(obs)[:2])))
         now += 0.1
     assert policy._fans.fans and any(move for move, _ in moves[3:])
+
+
+def test_a_known_fan_goes_with_its_crystal_to_the_edge():
+    """A throw moves the crystal, not the bearings of its beams; its empty old place ends nothing."""
+    fans = fired()
+    beams = list(fans.fans[1].beams)
+    watch_edge(fans, 10.0, (600, 0), crystal(x=0, y=-450), lost={1}, fell=True)
+    assert fans.fans[1].place == (0, -450) and fans.fans[1].beams == pytest.approx(beams)
+
+
+def test_a_remembered_row_is_no_body_at_the_edge():
+    fans = Fans()
+    watch_edge(fans, 10.0, (600, 0), crystal())
+    watch_edge(fans, 10.1, (600, 0), crystal(x=600, y=-450, lastSeen=True), lost={1})
+    fans.burnt(10.2, (600, 0), clear)
+    assert fans.fans[1].place == (0, 0)
