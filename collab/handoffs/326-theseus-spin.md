@@ -1,6 +1,6 @@
 # 326: Theseus' spin, the second strike
-Status: OPEN
-Owner: Codex
+Status: DONE, awaiting review
+Owner: Claude (taken over from Codex, which ran out of usage)
 
 ## Goal
 Fewer hits by Theseus' spin (`TheseusSpearSpin` and its forms with a god): in live127 16 of 43 spins hit, 236 of the 444 HP that his and Asterius' fight cost.
@@ -26,6 +26,40 @@ Fewer hits by Theseus' spin (`TheseusSpearSpin` and its forms with a god): in li
 - Tests that fail without the change; p99 of a decision not above 1 ms more; pyflakes clean.
 
 ## Live check (proposal)
-`spins.py` over 30 spins: base 16 of 43; pass at 0.15 hits a spin or fewer, revert at 0.40 or more.
+`spins.py` over at least 60 spins (two to four sessions). Base over nine sessions: 53 of 205 (0.26); live127 alone 16 of 43. Pass at 10 hits of 60 or fewer (0.17), revert at 16 or more (0.27); between them, go on to 120 with the same rates. At the old rate it passes by chance in 6% of cases; at 0.12 (the model gives 0.07 to 0.09, taken with a margin) it passes in 90% and is reverted in 0.2%. With 30 spins the two rates can not be told apart well enough. Look also at the hits by Asterius, the spear and the Wrath, which the model does not play.
 
 ## Report
+In a closed-loop model of the recorded spins the hits fall by more than half, also in the five sessions that were not used for tuning. Not yet seen live.
+
+### What was found
+- **The second strike is decided by where he is, not by when he dashes.** Of 59 spins with him within 445 units at the second strike, 50 hit. No dash ordered before 0.155 s after the launch was seen to cover both strikes reliably. A later one (0.155 to 0.19 s) might, but there are 3 such spins, and decisions are 0.1 s apart. Not used.
+- **He flies through the hero, but not always.** From 54 and 91 units away he still went 398; of 8 lunges from under 280 units, 4 ended short (live118 to live121). A first version that counted on the full lunge gave 4 hits of 78 if he passes and 22 if he stops at the hero (old policy: 17 and 18). The plan now needs a dash that is good in both cases.
+- The heading of the dash alone gains little: Codex's draft (17 of 78 against 18) was replaced. The gain comes from the walk in the wind-up.
+
+### Change
+- `agent/policy/theseus_spin.py` (new): how far a step gets before a wall, and for a walk in the wind-up the clearance at the second strike of the best dash after it.
+- `heuristic.py`, `_evade_ranged`: `spin_walk` takes another walk than the usual one only if it leaves clearly more room; `spin_dash` takes the heading that ends farthest outside the second strike, also one a wall cuts short. The zones of the spin carry the time left (`_SpinWindup`, `_SpinStrike`).
+- Both only in `C_Boss01` on a known floor, and not while Asterius' swing or charge is due, a shot lane or lightning is drawn, or the Wrath runs. Neither goes into another threat's zone.
+- Hard rule 5: his place, facing and wind-up while in view, and the room's map. Nothing new is read.
+
+### Checks (`runtime/analysis/326/claude/`: `sim.py`, `grid.sh`, `cover.py`)
+The model: from the first look at the wind-up the hero goes where the policy sends him, with walls; Theseus lunges at him from his recorded place; all else is as recorded. Spins with a hit:
+
+| | spins | real | old, passes / stops | new, passes / stops |
+|---|---|---|---|---|
+| live118 to live121 (tuned on) | 78 | 15 | 17 / 18 | 4 / 5 |
+| live123 to live127 (check) | 127 | 38 | 30 / 32 | 11 / 14 |
+
+- "Passes" and "stops": whether the lunge goes on through the hero.
+- Against what happened: the old policy in the model hits about as often as the record (47 to 50 against 53), but not always in the same spins (24 or 25 in both), as many are decided by a few units. Take the size as rough.
+- By session (check, passes): live123 4 to 1, live124 **4 to 6**, live125 6 to 1, live126 3 to 2, live127 13 to 1. Much of the gain is live127. In the check set 24 spins are saved and 5 or 6 newly hit.
+- First strikes: 4 before, 5 now.
+- Other threats: decisions inside another zone of the arena 5 to 4 (tuned on) and 16 to 15 (check). Asterius and the spear do not react to the new way in the model, so this shows only that he does not walk into what was there.
+- Time of a decision during a spin, p99: 0.83 to 0.97 ms (tuned on), 0.66 to 0.74 ms (check).
+- Tests: seven new cases (`tests/test_theseus_spin.py`), three of which fail with the old policy; the others guard what must not change. `pytest` over the spin, bull, swing, spear and Wrath tests: 263 passed. `pyflakes agent scripts`: clean. The full suite was not run.
+- The check sessions were run three times: with the design as frozen, with the Wrath excluded, and after a fault that a new test had found (dashes with a wall 300 to 390 units away were refused). No number was tuned on them.
+
+### Open
+- How often a lunge stops at the hero is known from 8 spins only.
+- live124 is no better in the model; the cause was not looked into.
+- A live game ran during the timings.

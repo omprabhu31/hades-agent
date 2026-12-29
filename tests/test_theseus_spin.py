@@ -5,7 +5,7 @@ import pytest
 
 from agent.env.actions import DASH, IDLE
 from agent.env.navigation import combat_direction
-from agent.policy import HeuristicPolicy
+from agent.policy import HeuristicPolicy, theseus_spin
 
 # As measured in live086 and live101, apart from the policy's own numbers.
 LAUNCH, BLOWS, LUNGE, SPEED = 0.6, (0.2, 0.4), 390.0, 1350.0
@@ -247,3 +247,97 @@ def test_out_of_the_picture_his_row_and_place_change_nothing():
             out.append(act(policy, *rows, at=(500.0, 0.0), view=-400))
         return out
     assert run(True) == run(False)
+
+
+class Floor:
+    """An open floor, known, between a north and a south wall."""
+    geometry = {"gap_polygons": []}
+
+    def __init__(self, north=-9000.0, south=9000.0):
+        self.north, self.south = north, south
+
+    def terrain_step_clear(self, start, end, **options):
+        return self.north < end[1] < self.south
+
+    def _intersecting_polygons(self, start, end, *, kind=None):
+        return [] if kind == "gap" or self.terrain_step_clear(start, end) else [object()]
+
+
+def looking():
+    policy = HeuristicPolicy(infer_stalls=False)
+    act(policy)  # one ordinary decision, for all that it sets up
+    return policy
+
+
+def on_floor(monkeypatch, *walls):
+    policy = looking()
+    monkeypatch.setattr(policy._combat_approach, "terrain_view", lambda _: (None, Floor(*walls), (True, None)))
+    return policy
+
+
+def evaded(policy, clock, start, axis):
+    """The policy's own answer to the spin at `clock`, the hero at (0, 0)."""
+    him, here = theseus(clock, start, axis), (0.0, 0.0)
+    policy._frame_room, policy._game_now = ("C_Boss01", 36), clock
+    row = [(math.dist(start, here), him["x"], him["y"], him)]
+    zones, due, _ = policy._stadium_threats({}, here, row)
+    return policy._evade_ranged(zones, {"room": {"name": "C_Boss01", "depth": 36}}, here, 0.0, row, [], [], due,
+                                reserve_dash=not due)
+
+
+def launched(policy, start, axis, clock=0.70):
+    for tick in range(6):
+        evaded(policy, tick / 10, start, axis)
+    return evaded(policy, clock, start, axis)[:2]
+
+
+def test_the_dash_ends_outside_the_second_strike(monkeypatch):
+    """To the south-east he would still be in reach of it."""
+    him, side = (300.0, 60.0), math.atan2(60.0, -300.0)
+    policy = on_floor(monkeypatch, -60.0, 9000.0)
+    move, button = launched(policy, him, side)
+    second = policy._stadium_threats({}, (0.0, 0.0), [(300.0, *him, theseus(0.70, him, side))])[0][-1]
+    dx, dy = combat_direction(move - 1)
+    way = theseus_spin.carried(second.left)
+    assert button == DASH and theseus_spin.room((dx * way, dy * way), second.origin) >= 1
+
+
+def test_a_wall_may_cut_the_dash_short_if_it_still_gets_out(monkeypatch):
+    # To the south there is room for a dash, but not for the longest one. The north is shut.
+    assert launched(on_floor(monkeypatch, -60.0, 360.0), (300.0, 0.0), math.pi) == (7, DASH)
+
+
+@pytest.mark.parametrize("busy", ["_bull_due", "_rush_due"])
+def test_another_attack_on_him_keeps_its_own_dash(monkeypatch, busy):
+    policy = on_floor(monkeypatch, -60.0, 360.0)
+    threats = policy._stadium_threats
+
+    def with_another(*args):
+        found = threats(*args)
+        setattr(policy, busy, True)
+        return found
+
+    monkeypatch.setattr(policy, "_stadium_threats", with_another)
+    assert launched(policy, (300.0, 0.0), math.pi) != (7, DASH)
+
+
+def test_the_walk_in_the_wind_up_leaves_room_for_the_dash(monkeypatch):
+    """Theseus stands north of him, the south wall is near: on to the wall there would be no way out."""
+    policy = on_floor(monkeypatch, -9000.0, 150.0)
+    clear = policy._combat_approach.terrain_view(None)[1].terrain_step_clear
+    start = (0.0, -200.0)
+    move, button, _ = evaded(policy, 0.1, start, -math.pi / 2)
+    ways = {way: theseus_spin.after_walk((0.0, 0.0), start, way, 0.5, clear) for way in range(1, 9)}
+    assert button == IDLE and ways[move] > ways[7] + 0.05 and ways[move] >= 1
+
+
+def test_an_ordinary_walk_that_leaves_room_is_kept(monkeypatch):
+    start = (300.0, 0.0)
+    assert evaded(on_floor(monkeypatch), 0.1, start, math.pi)[0] == evaded(looking(), 0.1, start, math.pi)[0]
+
+
+def test_a_wrath_goes_first(monkeypatch):
+    policy = on_floor(monkeypatch, -60.0, 360.0)
+    policy._wrath.until = 99.0
+    monkeypatch.setattr(policy._wrath, "live", lambda now: True)
+    assert launched(policy, (300.0, 0.0), math.pi) != (7, DASH)
