@@ -813,7 +813,8 @@ def pressed_after(monkeypatch, wants, seconds, flag="_styx_due"):
     act(policy, unit(at=(900.0, 0.0)))
     assert policy._previous_button == DASH
     monkeypatch.setattr(policy, "_choose", lambda *args: (0, wants, 1))
-    act(policy, unit(at=(900.0, 0.0)), frames=round(seconds / policy.frame_seconds))
+    policy._dash_at -= seconds - 2 * policy.frame_seconds  # finer than whole frames
+    act(policy, unit(at=(900.0, 0.0)), frames=2)
     return policy._previous_button
 
 
