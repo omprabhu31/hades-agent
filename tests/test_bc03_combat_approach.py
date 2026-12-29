@@ -544,6 +544,32 @@ def test_mapped_takeoff_does_not_merge_visible_lava_intervals(monkeypatch):
     assert checks == []
 
 
+def test_a_takeoff_over_lava_the_map_does_not_show_still_counts(monkeypatch):
+    # No mapped lava ahead of him: the visible lava alone makes the dash a crossing (review of 323).
+    grid = island_grid(width=60)
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    crossing = planner.Leg((312.5, 12.5), (12.5, 12.5))
+    monkeypatch.setattr(grid, "combat_search", lambda *args, **kwargs: iter(
+        [[crossing, planner.Leg((412.5, 12.5))]]))
+    start = -80, 12.5
+    near = navigation.LavaView.end(start, 1, planner.LAVA_DASH_DISTANCE * planner.LAVA_DASH_FRACTIONS[0])
+    mapped, intervals, live = grid.lava_intervals, navigation.LavaView.intervals, []
+    monkeypatch.setattr(grid, "lava_intervals", lambda a, b: iter(()) if (a, b) == (start, near) else mapped(a, b))
+
+    def visible(self, a, b, **kwargs):
+        if (a, b) == (start, near) and kwargs == {"live_only": True}:
+            live.append((a, b))
+            return [(0.4, 0.6)]
+        return intervals(self, a, b, **kwargs)
+
+    monkeypatch.setattr(navigation.LavaView, "intervals", visible)
+    enemy = spread_shot(1, 625)
+    obs = island_observation(start[0], [enemy], cast_ammo=0)
+    assert navigation.CombatApproach().move(
+        obs, start, enemy, 240, False, infer_stalls=False, island=True) == (1, DASH)
+    assert live
+
+
 def test_bank_search_can_take_more_than_eight_short_pulses():
     def safe_steps(point):
         # Model a corridor where only the forward sector is clear.
