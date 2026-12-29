@@ -25,7 +25,7 @@ Work only in `~/projects/hades-318` (branch `fix/318-theseus-flank`); own folder
 - The cause of the hits shown from the recorded fights (counts, distances, times), not assumed.
 - A change that is as small as it can be, with a model or replay in paired seeds before and after (HP lost, seconds of the fight, swings landed), and the standard error. If nothing pays, say so with the numbers and change nothing: that is a good result too.
 - Decision time: no slower than now by more than 2 ms at the 99th percentile.
-- Tests in a new file, each failing without its change; the suite and `python -m pyflakes scripts agent` clean.
+- Tests in a new file, failing without the change (26 of the first 31 do; the other five guard what must stay); the suite and `python -m pyflakes scripts agent` clean.
 - A live check with a base figure, a pass bar and a bar for going back, and a script that measures it from a log.
 - Commit on the branch. Do not edit `AGENTS.md`, `collab/STATUS.md`, `collab/LOG.md` or `README.md`.
 
@@ -110,10 +110,10 @@ live118 to live121 and live123 to live125, 441 fights, 22,798 s, 5,657 casts, re
 - Four of five sidesteps are false alarms, one for every 16 casts and 1.5% of the fighting time.
 - What it costs is time, not hits: he lost 0.34 HP a second in them against 0.97 over all fights.
 - "Signs of a real obstacle": at least two of the five steps with a move sent, under 15 units of way and no cast, swing or dash to explain it.
-- **Weapon** (`root.py`): the root is the same with sword and rail. At 0.3 s after the last cast he is moving in 9% and 3% of the cases, at 0.6 s in 89% and 71%, at 0.7 s in 91% and 85%. So one length, 0.62 s, for both. The rail's row rests on 11 to 86 cases a step.
+- **Weapon** (`root.py`): the root is the same with sword and rail. At 0.3 s after the last cast he is moving in 9% and 3% of the cases, at 0.6 s in 89% and 71%, at 0.7 s in 91% and 85%. So one length, 0.62 s, for both. The rail's row rests on 17 to 86 cases a step.
 
 ### Change
-- `rooted_by_cast`: his own last cast was less than 0.62 s ago, in any room, and casts have not held him without a break for 1.5 s or longer (`_CAST_ROOTS_LONGEST`). After that Unstick decides as before 318, until a break of 0.62 s without a cast.
+- `rooted_by_cast`: his own last cast was less than 0.62 s ago, in any room, and casts have not held him without a break for 1.5 s or longer (`_CAST_ROOTS_LONGEST`). After that Unstick decides as before 318, until a decision on which no cast holds him. (Until the review a press just after a root began the 1.5 s anew.)
 - `UnstickPolicy`: the root is now **cut out** of the trail instead of emptying it. The steps before and after it are joined, so evidence of a wall adds up over several casts. The first form began anew after each cast, and casts with fewer than five free steps between them would have hidden a wall.
 
 ### The risk: a real obstacle that is no longer noticed (`rules.py`, `four.py`; `real.py` runs the branch's own `UnstickPolicy`)
@@ -127,7 +127,7 @@ At each recorded sidestep the hero was held where he was and still sent the same
 
 - The three at 3 to 5 are no obstacles. In each a second cast, pressed within the first one's root, held him for up to 1.2 s (live120 A_MiniBoss03 frame 112334, live124 C_Boss01 102090, live125 C_Combat11 36125). In the last he stood on for three more decisions after the turn; in the others he was moving as it came. So every sidestep off a real obstacle still comes, at most one decision later.
 - In the last row nobody can tell a wall from the root while the root lasts, and a turn during it moves him nowhere. If there was a wall behind any of them, he turns at most 11 decisions (1.2 s) later than before.
-- Along the recorded way it turned him 508 more times within 1.3 s of a cast before, 2 times now; away from casts 138 times both.
+- Along the recorded way it turned him 508 more times within 1.3 s of a cast before, 3 times now; away from casts 138 times both.
 - **Casts without end at a wall:** five free steps in all are enough, however many casts lie between them (tests with one, two and three free decisions between casts). With none between them, the rule as first committed (`a6d64339`) never noticed the wall. The suite found that, see the next point.
 - **The gap the suite found, and the limit of 1.5 s** (`caps.py`, `ledge.py`): `test_recorded_ledge_frames_reach_the_spawner` failed on `a6d64339`. Its picture never changes, so his stones never ran out; he cast every second decision and the root never ended. In play his stones end it, but the longest unbroken root in 2,401 was still 3.75 s, and 29 were over 2 s. Hence the limit. Of the 347 false alarms 8 come back with a limit of 0.8 s, 3 with 1.0 s and none with 1.5 s; the table above is the same with it.
 - **That test's scene was changed, please look at it in review.** With the limit he does reach the spawner from all 12 poses with endless stones, but from three of them (frames 355750, 356250, 356750) after 197 decisions, where the test allows 120 and the old rule took 75. `walk` in `tests/test_combat_room_search.py` now takes a stone away for each cast, as the game does; the limit of 120 and what is asserted are as they were, and the old rule passes the changed test too. From the 12 poses with 1, 3 or 5 stones, with and without the root holding him (72 pairs), the new rule never takes more decisions than the old one. Casts without a break at a wall now have two tests of their own.
@@ -152,3 +152,9 @@ From the record alone, so its counts differ a little from the table above. Base:
 - Some false sidesteps may have carried him out of a blow by chance. That is not in any figure here.
 - The rule for a double cast is the same 0.62 s after the last press; three of 25 cases above lasted longer. Five free steps come on top, so a root of about 1.1 s still gives no false alarm.
 - `agent/learn/dataset.py` uses Unstick as a teacher, so labels made from now on differ after casts.
+
+## Reviews
+- Claude, of f9490c25: merge after fixes. Fixed by the lead (tested, not re-reviewed): a press 0.62 to 0.72 s after the last (56 of 5,657 casts) began the 1.5 s anew, so that casts every 0.65 s could hide a wall as long as they last; in the reviewer's model of the trail the fix brings back 2 of the 347 false sidesteps. A cast replaced by a wrapper no longer counts as a root, and a dash out of a root clears the trail.
+- Left as it was before 318: the navigator (`agent/env/navigation.py`) leaves out 0.4 s after a press, less than the root of 0.62 s, and `_note_stall` and `_observe_motion` make no exception for a cast. To be counted in the live check as reroutes after casts.
+- Antigravity, of f9490c25: merge after fixes. The same gap in the limit, and: a dash cuts the root short (354 of 5,645 casts have a dash within 0.62 s, and he moves in 83% of the steps after it), so it now ends the root here too. Two figures above corrected.
+- Known limits: Flurry Cast (`RapidCastTrait`) and Curse of Drowning (`PoseidonAresProjectileTrait`) shorten the root by the game's data; neither came up in live118 to live125, and with either a wall is noticed later by 1.5 s of casts at most. The casts of Beowulf and Hera have no root, but he plays neither weapon. A stand in which each decision is a reflex clears Unstick's trail, limit or not (12.8 s in the ledge scene with endless stones); that was so before.

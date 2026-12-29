@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from agent.env.actions import CAST, IDLE
+from agent.env.actions import CAST, DASH, IDLE
 from agent.policy import HeuristicPolicy, UnstickConfig, UnstickPolicy
 
 RIGHT = 1
@@ -168,3 +168,67 @@ def test_a_wall_is_noticed_under_casts_without_a_break():
     ahead = out[first][2] or RIGHT
     turn = next((k for k, (_, _, move) in enumerate(out) if k > first and move not in (0, ahead)), None)
     assert turn is not None and turn - first <= 25, out
+
+
+
+def pressing(policy, gap, decisions, frames):
+    """He presses a cast every `gap` seconds, whatever he would choose: (time since the first press, whether it holds him) at each look."""
+    last, first, out = None, None, []
+    for _ in range(decisions):
+        before = policy._game_now + frames * 0.05
+        due = last is None or before - last >= gap - 1e-9
+        policy._choose = lambda *a, due=due, **k: (RIGHT, CAST if due else IDLE, 0)
+        policy.act(frame(SHADE, room="C_Combat01", frames=frames))
+        if due:
+            last = policy._game_now
+            first = last if first is None else first
+        out.append((policy._game_now - first, policy.rooted_by_cast))
+    return out
+
+
+@pytest.mark.parametrize("gap, frames", [(0.65, 1), (0.7, 2)])
+def test_a_press_just_after_the_root_is_no_break(gap, frames):
+    # No decision between the end of a root and the next press: he has not been free (Claude's review).
+    out = pressing(HeuristicPolicy(infer_stalls=False), gap, 40, frames)
+    assert any(held for _, held in out) and not any(held for since, held in out if since >= 1.5), out
+
+
+def test_a_free_decision_between_two_roots_is_a_break():
+    out = pressing(HeuristicPolicy(infer_stalls=False), 1.0, 40, 2)
+    assert any(held for since, held in out if since > 3), out
+
+
+@pytest.mark.parametrize("sent", [IDLE, DASH])
+def test_a_cast_that_was_never_sent_holds_nobody(sent):
+    policy = HeuristicPolicy(infer_stalls=False)
+    pressing(policy, 9.0, 1, 2)
+    assert policy.rooted_by_cast
+    policy.note_applied_button(sent)
+    assert not policy.rooted_by_cast
+    # The next one counts from its own press.
+    policy._choose = lambda *a, **k: (RIGHT, CAST, 0)
+    policy.act(frame(SHADE, room="C_Combat01"))
+    assert policy.rooted_by_cast
+
+
+def test_a_dash_ends_the_root_and_the_next_cast_begins_a_new_one():
+    policy = HeuristicPolicy(infer_stalls=False)
+    pressing(policy, 9.0, 1, 2)
+    assert policy.rooted_by_cast
+    policy._choose = lambda *a, **k: (RIGHT, DASH, 0)
+    policy.act(frame(SHADE, room="C_Combat01"))
+    assert policy._dash_at == policy._game_now and not policy.rooted_by_cast
+    policy._choose = lambda *a, **k: (RIGHT, CAST, 0)
+    policy.act(frame(SHADE, room="C_Combat01"))
+    assert policy.rooted_by_cast and policy._root_since == policy._game_now
+
+
+def test_a_dash_in_the_root_leaves_the_wall_behind():
+    # Five decisions at a wall, a cast, a dash of 300 out of it, and one short step there.
+    base = Base()
+    policy = UnstickPolicy(base, UnstickConfig())
+    base.act = lambda obs: np.array([RIGHT, DASH if obs["dash"] else IDLE, 0])
+    sent = []
+    for x, base.rooted_by_cast, dash in [(0, False, 0)] * 5 + [(0, True, 0), (0, False, 1), (300, False, 0), (302, False, 0)]:
+        sent.append(int(policy.act({"hero": {"x": float(x), "y": 0.0}, "dash": dash})[0]))
+    assert sent == [RIGHT] * 9

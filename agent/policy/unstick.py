@@ -13,6 +13,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from agent.env.actions import DASH
+
 
 @dataclass(frozen=True)
 class UnstickConfig:
@@ -79,6 +81,9 @@ class UnstickPolicy:
             dx, dy = pos[0] - x, pos[1] - y
             self._trail = deque((((a + dx, b + dy), move) for (a, b), move in self._trail), maxlen=self.config.window)
         self._trail.append((pos, int(action[0])))
+        if was_rooted and action[1] == DASH:
+            self._trail.clear()  # what stopped him is behind him
+            return action
         if rooted:
             return action
         if len(self._trail) == self._trail.maxlen and all(m for _, m in self._trail):
