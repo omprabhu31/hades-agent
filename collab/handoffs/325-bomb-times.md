@@ -1,5 +1,5 @@
 # 325: the Pests' bombs, their time lost on the way
-Status: IN REVIEW
+Status: merged 29 December 2026 (the live check is open)
 Owner: Claude (lead)
 
 ## Goal
