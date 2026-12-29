@@ -58,17 +58,18 @@ class Fans:
         self._trail: deque = deque()  # (game time, the hero's place)
         self._places: dict = {}  # crystal id: where he last saw it, and its kind
         self._away: dict = {}  # its id: when its cues last could not be read
+        self._edge: set = set()  # ids last seen where their cues cannot be read
 
-    def observe(self, visit, now, hero, enemies, lost, fell, gone=None) -> None:
-        """`lost(id)`: its cues cannot be read. `gone(id)`: it is not even in the picture
-        (by default the same). `fell(place)`: cannot have left the view from there."""
-        gone = gone or lost
+    def observe(self, visit, now, hero, enemies, lost, fell, drawn=lambda place: False) -> None:
+        """`lost(id)`: its cues cannot be read. `drawn(place)`: what stands there shows for
+        certain. `fell(place)`: cannot have left the view from there."""
         if visit != self._visit or self._trail and now < self._trail[-1][0]:
             self._visit = visit
             self.fans.clear()
             self._trail.clear()
             self._places.clear()
             self._away.clear()
+            self._edge.clear()
         if not self._trail or now > self._trail[-1][0]:
             self._trail.append((now, hero))
         while now - self._trail[0][0] > FUSE + 0.5:
@@ -80,17 +81,23 @@ class Fans:
         bodies = {enemy["id"]: enemy for enemy in enemies or ()
                   if enemy.get("id") not in shown and enemy.get("name") in SIDES
                   and None not in (enemy.get("id"), enemy.get("x"), enemy.get("y"))
-                  and not enemy.get("lastSeen") and not gone(enemy.get("id"))}
+                  and not enemy.get("lastSeen") and drawn((enemy["x"], enemy["y"]))}
         for ident, enemy in bodies.items():
             self._places[ident] = (float(enemy["x"]), float(enemy["y"])), enemy["name"]
             if ident in self.fans:
                 self.fans[ident].place = self._places[ident][0]
+        self._edge = (self._edge | set(bodies)) - set(shown)
+
+        def struck(ident, place):
+            """Whether he sees that it is not there any more."""
+            return ident not in shown and ident not in bodies and (fell(place) or ident in self._edge and drawn(place))
+
         # From here on only what he has seen himself: whether a crystal he does
         # not see still has a row must not matter.
         for ident, (place, _) in list(self._places.items()):
             if ident not in shown:
                 self._away[ident] = now
-                if ident not in bodies and fell(place):
+                if struck(ident, place):
                     del self._places[ident]
         for ident, enemy in shown.items():
             if ident not in self._places:
@@ -105,7 +112,7 @@ class Fans:
             aim = _bearing(place, target)
             self.fans[ident] = Fan(launch, launch, place, _beams(aim, _gap(place, target), enemy["name"]))
         for ident, fan in list(self.fans.items()):
-            if now - fan.launch > FUSE or ident not in shown and ident not in bodies and fell(fan.place):
+            if now - fan.launch > FUSE or struck(ident, fan.place):
                 del self.fans[ident]
                 continue
             while fan.turned < now:

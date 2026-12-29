@@ -469,7 +469,8 @@ def test_a_loss_that_is_explained_does_not_count_towards_an_unseen_fan(monkeypat
 
 
 def watch_edge(fans, now, hero, *enemies, lost=(), gone=(), fell=False):
-    fans.observe(1, now, hero, enemies, lambda ident: ident in lost, lambda place: fell, lambda ident: ident in gone)
+    """`gone`: heights at which nothing shows for certain."""
+    fans.observe(1, now, hero, enemies, lambda ident: ident in lost, lambda place: fell, lambda place: place[1] not in gone)
 
 
 def test_a_crystal_at_the_pictures_edge_is_blamed_where_it_stands():
@@ -484,7 +485,7 @@ def test_a_crystal_at_the_pictures_edge_is_blamed_where_it_stands():
 def test_a_crystal_out_of_the_picture_stays_where_he_last_saw_it():
     fans = Fans()
     watch_edge(fans, 10.0, (600, 0), crystal())
-    watch_edge(fans, 10.1, (600, 0), crystal(x=600, y=-450), lost={1}, gone={1})
+    watch_edge(fans, 10.1, (600, 0), crystal(x=600, y=-450), lost={1}, gone={-450})
     fans.burnt(10.2, (600, 0), clear)
     assert fans.fans[1].place == (0, 0)
 
@@ -528,3 +529,26 @@ def test_a_remembered_row_is_no_body_at_the_edge():
     watch_edge(fans, 10.1, (600, 0), crystal(x=600, y=-450, lastSeen=True), lost={1})
     fans.burnt(10.2, (600, 0), clear)
     assert fans.fans[1].place == (0, 0)
+
+
+def test_one_that_is_gone_from_the_edge_is_not_blamed_later():
+    fans = Fans()
+    watch_edge(fans, 10.0, (600, 0), crystal(x=600, y=-450), lost={1})
+    watch_edge(fans, 10.1, (600, 0))  # he sees its place empty
+    fans.burnt(10.2, (600, 0), clear)
+    assert not fans.fans
+
+
+@pytest.mark.parametrize("y, blamed", [(-480, True), (-600, False), (-750, False)])
+def test_only_a_crystal_that_shows_for_certain_is_blamed(monkeypatch, y, blamed):
+    policy, hp = policy_with_intent(monkeypatch), 200
+    for step, loss in enumerate((0, 0, 6, 6, 6)):
+        obs = scene(step / 10, hero=(600, 0))
+        obs["enemies"][0].pop("firedAgo", None)
+        obs["enemies"][0].update(x=600, y=y)
+        obs["view"] = {"x": 600, "y": 0, "halfWidth": 1129, "halfHeight": 635}
+        hp -= loss
+        obs["hero"].update(hp=hp)
+        obs["elapsed_frames"] = 2
+        policy.act(obs)
+    assert bool(policy._fans.fans) is blamed
