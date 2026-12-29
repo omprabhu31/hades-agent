@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from agent.env.actions import ATTACK, CAST, DASH
+from agent.env.actions import ATTACK, CAST, DASH, IDLE
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
 from agent.policy.puddles import _LASTS, _SHAKEN, CLEAR, Y_SCALE, Puddles
@@ -279,6 +279,35 @@ def on_map(room):
 
 
 CURE, TAKEOFF, LANDING = (6975.3, 8523.9), (7337.5, 8337.5), (7337.5, 8650.0)  # in D_Mini08, a pit between
+
+
+def test_he_sees_the_glow_of_a_pool_near_the_top_of_the_picture():
+    at = (10400.0, 11732.0)
+    pool = (10433.0, 11198.0)
+    edge = (10433.0, 11145.0)
+    policy = HeuristicPolicy(infer_stalls=False)
+    obs = scene(at, room="D_Combat02", pools=(pool, edge))
+    obs["view"] = {"x": at[0], "y": at[1], "halfWidth": 1000.0, "halfHeight": 660.0}
+    assert tuple(policy.act(obs)[:2]) == (3, IDLE)
+    assert policy._pools_seen == {99}
+
+
+@pytest.mark.parametrize("dx, dy, seen", [(-940, 0, False), (940, 0, False), (0, 620, False), (0, 300, True)])
+def test_to_the_sides_and_below_a_pool_counts_as_seen_only_as_before(dx, dy, seen):
+    policy = HeuristicPolicy(infer_stalls=False)
+    obs = scene((10400.0, 11732.0), room="D_Combat02", pools=((10400.0 + dx, 11732.0 + dy),))
+    obs["view"] = {"x": 10400.0, "y": 11732.0, "halfWidth": 1000.0, "halfHeight": 640.0}
+    policy.act(obs)
+    assert bool(policy._pools_seen) is seen
+
+
+@pytest.mark.parametrize("margin, seen", [(114.0, False), (116.0, True)])
+def test_a_spent_pool_near_the_upper_edge_is_known_as_spent_from_the_same_height_on(margin, seen):
+    policy = HeuristicPolicy(infer_stalls=False)
+    obs = scene((10400.0, 11732.0), room="D_Combat02", pools=((10400.0, 11732.0 - 640.0 + margin),), ready=False)
+    obs["view"] = {"x": 10400.0, "y": 11732.0, "halfWidth": 1000.0, "halfHeight": 640.0}
+    policy.act(obs)
+    assert bool(policy._pools_seen) is bool(policy._pools_spent) is seen
 
 
 def scene(at, *, frames=2, room="D_Mini08", pools=(CURE,), enemies=(), poisoned=True, view=True, ready=True):

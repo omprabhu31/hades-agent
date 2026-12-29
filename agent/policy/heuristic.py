@@ -13,7 +13,7 @@ from agent.env import navigation
 from agent.env.actions import AIM_RADIUS_FRACTION, AIM_SECTORS, ATTACK, CALL, CAST, DASH, IDLE, SPECIAL, SECTOR_ANGLE, aim_sector
 from agent.env.last_seen import LastSeen, SEARCH_ID, SEARCH_NAME, boss_bars
 from agent.env.camera_view import CueView, cue_in_view, EDGE_MARGIN as _VIEW_EDGE_MARGIN, on_screen as _in_view
-from agent.env.lightning import cue_box, in_box, landing_box, picture
+from agent.env.lightning import EDGE_HEIGHT, cue_box, in_box, landing_box, picture
 from agent.env.shot_view import BOX
 from agent.macro import planner, styx as temple, walkgraph
 from agent.macro.planner import blast_shape as _blast_shape
@@ -8352,10 +8352,16 @@ class HeuristicPolicy:
         """The bridge gives every pool of the room; he knows of those he has seen, and as they were then.
 
         Without the bridge's picture (before the first one, or while the camera moves) nobody can say what shows."""
-        if picture(obs.get("view")) is None:
+        shown = picture(obs.get("view"))
+        if shown is None:
             return
+        left, right, top, bottom = self._cue_view.box
+        # A pool lies on the ground: it shows higher up than the pose of an enemy can be read. The margin
+        # allows for an error in the picture's centre, and for a camera that lags behind a dash.
+        pool_top = min(top, shown[1] - shown[3] + EDGE_HEIGHT)
+        pool_view = left, right, pool_top, bottom
         for row in obs.get("interactables") or ():
-            if row.get("kind") == "curePool" and cue_in_view(self._cue_view.box, unit_position(row)):
+            if row.get("kind") == "curePool" and cue_in_view(pool_view, unit_position(row)):
                 self._pools_seen.add(row.get("id"))
                 (self._pools_spent.discard if row.get("ready") else self._pools_spent.add)(row.get("id"))
 
