@@ -29,7 +29,7 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 
 ### Latest session: 29 December 2026 (live129)
 
-One short batch with the sword (normal speed, Heat 0, no God Mode): 23 of 23 fights won, Megaera and the Hydra among them, no death, 714 HP lost. It ended after 28 of 105 minutes, because the agent could not walk round a corner to the character in a story room of Elysium and then stopped the whole batch. Both are corrected (331). New for the next session: the agent sees the waves of the Hydra's side heads and dashes across them (327).
+One short batch with the sword (normal speed, Heat 0, no God Mode): 23 of 23 fights won, Megaera and the Hydra among them, no death, 714 HP lost. It ended after 28 of 105 minutes, because the agent could not walk round a corner to the character in a story room of Elysium and then stopped the whole batch. Both are corrected (331). The walking fault was not confined to that room: it stopped 37 of 525 random test walks. New for the next session: the agent sees the waves of the Hydra's side heads and dashes across them (327).
 
 ### 29 December 2026 (live128), the third win
 
