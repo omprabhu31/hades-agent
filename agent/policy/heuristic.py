@@ -11664,9 +11664,11 @@ class HeuristicPolicy:
             before = self._previous_position or position
             here = (before[0] + position[0]) / 2, (before[1] + position[1]) / 2
             if place is not None and lasted >= _SPEAR_BROKEN and math.dist(place, here) >= 1:
-                # It comes back to Theseus along the line of the throw.
+                # It comes back to Theseus along the line of the throw. The
+                # place he was last seen at may be farther off than it flies.
+                length = max(_SPEAR_RANGE, math.dist(place, here) + _SPEAR_WIDTH)
                 self._spear_back = now + _SPEAR_BACK, _stadium_lane(
-                    place, math.atan2(place[1] - here[1], here[0] - place[0]), _SPEAR_RANGE, _SPEAR_WIDTH)
+                    place, math.atan2(place[1] - here[1], here[0] - place[0]), length, _SPEAR_WIDTH)
 
     def _plain_approach(self, movement) -> bool:
         """Whether the chosen step is just the planner's walk to an enemy.

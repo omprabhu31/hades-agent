@@ -48,8 +48,9 @@ def test_a_dash_covers_the_bursts_within_it():
     assert wrath.strikes(1.0, lambda at: (0.0, 0.0), 0.3, (0.0, 0.3)) == 0 < still
 
 
-def ticks(*losses, every=0.15):
+def ticks(*losses, every=0.15, bar=0.5):
     wrath, hp = Wrath(), 100
+    wrath.observe(VISIT, -0.1, (0, 0), hp, {"id": 1, "hpFrac": bar})
     wrath.observe(VISIT, 0.0, (0, 0), hp, None)
     for k, loss in enumerate(losses, 1):
         hp -= loss
@@ -84,6 +85,12 @@ def test_begun_out_of_sight_two_equal_ticks_tell():
     assert ticks(10, 10) and ticks(10, 0, 10)
     assert not ticks(10) and not ticks(10, 20) and not ticks(10, 10, every=0.5)
     assert not ticks(-10, -10)  # healing
+
+
+def test_before_his_bar_is_half_empty_two_equal_losses_tell_nothing():
+    """Two of Asterius' blows with Theseus out of the picture (live131, handoff 338)."""
+    assert not ticks(10, 10, bar=0.94) and not ticks(10, 10, bar=None)
+    assert ticks(10, 10, bar=0.52)  # he may have lost the rest out of view
 
 
 def test_another_fight_starts_anew():
@@ -128,7 +135,8 @@ def test_a_hidden_bar_tells_nothing(hud):
     policy = HeuristicPolicy()
     for k, hp in enumerate((100, 90, 80)):
         obs = {**stadium(0.1 * k, hp=hp), "hud": hud}
-        obs["enemies"][0].update(x=3000.0)
+        if k:  # seen at first, with his bar half empty, then out of the picture
+            obs["enemies"][0].update(x=3000.0)
         policy.act(obs)
     assert policy._wrath.live(policy._game_now) is hud
 
