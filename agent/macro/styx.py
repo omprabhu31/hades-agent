@@ -49,6 +49,10 @@ SLOW_WALK = 115.0  # world units per second on the road the first time
 # 1920x1080 UI: the close buttons (RunClearScreen.lua:36-45, StoreScripts.lua:523-525,
 # MetaUpgrades.lua). These screens block the pause menu (UIScripts.lua:2486).
 RUN_CLEAR_CLOSE = (1600, 990)
+# A click goes to whatever window lies on top, and in live125 a small floating bar
+# of another app lay over this button's upper half: 68 clicks went to it (314).
+# So its lower edge first (it is a circle of radius 33), the middle last.
+RUN_CLEAR_CLICKS = ((1600, 1015), (1580, 1010), (1620, 1010), RUN_CLEAR_CLOSE)
 BLOCKING_SCREENS = {RUN_CLEAR: RUN_CLEAR_CLOSE, "Store": (960, 980), PACT: (520, 996), "TraitTrayScreen": None,
                     "SellTraitMenu": None, "Codex": None}
 SACK = (7554.0, 8013.0)  # its place on the map of the sack room

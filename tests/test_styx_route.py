@@ -589,7 +589,8 @@ def test_each_blocking_screen_is_closed_its_own_way(monkeypatch, name, closes, l
     monkeypatch.setattr(driver.Macro, "close_screen", escape)
     monkeypatch.setattr(driver.Macro, "click_ui", click)
     assert macro.close_blocking_screens() is not left
-    assert set(clicks) == ({styx.BLOCKING_SCREENS[name]} if closes != "escape" and name != "TraitTrayScreen" else set())
+    buttons = set(styx.RUN_CLEAR_CLICKS) if name == styx.RUN_CLEAR else {styx.BLOCKING_SCREENS[name]}
+    assert set(clicks) <= buttons and bool(clicks) == (closes != "escape" and name != "TraitTrayScreen")
     assert world.now < 15
 
 
@@ -974,6 +975,22 @@ def test_the_run_clear_click_goes_out_only_while_the_screen_is_there(play, monke
     monkeypatch.setattr(driver.Macro, "click_ui", click)
     play.run(scene("D_Boss01", 51, screens=["RunClear"]))
     assert held == [(True, False, False)]
+
+
+def test_the_run_clear_clicks_do_not_all_go_to_one_place(play, monkeypatch):
+    """live125: another app's window lay over half of the button."""
+    places = []
+
+    def click(_self, x, y, *, ready):
+        places.append((x, y))
+        if len(places) == 5:
+            play.scene = HOUSE
+        return True
+
+    monkeypatch.setattr(driver.Macro, "click_ui", click)
+    play.run(scene("D_Boss01", 51, screens=["RunClear", "TraitTrayScreen"]))
+    assert places == [*styx.RUN_CLEAR_CLICKS, styx.RUN_CLEAR_CLICKS[0]]
+    assert len(set(places)) == 4 and places[3] == styx.RUN_CLEAR_CLOSE
 
 
 def test_a_pact_menu_that_reopens_gets_no_new_clicks(play, courtyard, batch):

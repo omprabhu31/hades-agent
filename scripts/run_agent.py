@@ -1445,8 +1445,9 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         # case that the boon list beside it takes the key. The
                         # room watchdog bounds the tries.
                         if temple.end_presses % 2:
-                            macro.click_ui(*styx.RUN_CLEAR_CLOSE, ready=lambda seen: styx.RUN_CLEAR in (
-                                seen.get("screens") or ()))
+                            clicks = styx.RUN_CLEAR_CLICKS
+                            macro.click_ui(*clicks[temple.end_presses // 2 % len(clicks)],
+                                           ready=lambda seen: styx.RUN_CLEAR in (seen.get("screens") or ()))
                         else:
                             macro.close_screen()
                         temple.end_presses += 1
