@@ -1428,6 +1428,175 @@ class RoomGrid:
         yield from _simplify(hero, points, clear, checks=checks, prefix=prefix)
 
 
+class PitWays:
+    """The time to a place from which an enemy is in reach, with and without dashes over pits (handoff 322).
+
+    `RoomGrid.combat_search` leads round a pit, also where a dash would cross it.
+    Two bands of pits cut C_MiniBoss02 in three: round them a way takes four
+    seconds, over them less than one. All points are in map orientation.
+    """
+
+    SPACING = 50.0
+    PACE = 540.0  # units a second on foot
+    DASH_SECONDS = 0.4  # the decision, the dash and the stop after it
+    STEP = 54.0  # what he walks from one decision to the next
+    # 149 dashes of seven visits to C_MiniBoss02 that met no pit went 256 to
+    # 282 units (10% and 90%), 20 over a pit 233 to 324 with the steps round them.
+    LANDINGS = (255.0, 270.0, 285.0, 300.0)
+    MAX_STEPS = 400  # places looked at in one decision
+
+    def __init__(self, grid):
+        self._grid = grid
+        self._floor = {}
+        self._walks: dict = {}
+        self._hops = defaultdict(list)  # place -> the dashes that land there
+        self._leapt: set = set()  # places whose dashes have been looked at
+        self._fields: dict = {}
+        # Floor is what `grid.cells` leaves free: they keep his width off all outlines.
+        xs, ys = zip(*grid.cells)
+        left, right = (int(edge * CELL // self.SPACING) for edge in (min(xs), max(xs)))
+        top, bottom = (int(edge * CELL // self.SPACING) for edge in (min(ys), max(ys)))
+        self._box = left, right, top, bottom
+
+    def _at(self, node):
+        return node[0] * self.SPACING, node[1] * self.SPACING
+
+    def _free(self, node):
+        known = self._floor.get(node)
+        if known is None:
+            left, right, top, bottom = self._box
+            known = self._floor[node] = (left <= node[0] <= right and top <= node[1] <= bottom
+                                         and cell_at(*self._at(node)) not in self._grid.cells)
+        return known
+
+    def _walk_links(self, node):
+        links = self._walks.get(node)
+        if links is None:
+            here, links = self._at(node), []
+            for dx, dy, _ in NEIGHBOURS:
+                other = node[0] + dx, node[1] + dy
+                if self._free(other) and self._grid.walk_clear(here, self._at(other)):
+                    links.append((other, math.hypot(dx, dy) * self.SPACING / self.PACE))
+            self._walks[node] = links
+        return links
+
+    def landing(self, start, sector):
+        """Where a dash that crosses a pit comes down, None if it may end in one or at a wall."""
+        from agent.env.navigation import combat_direction
+
+        dx, dy = combat_direction(sector)
+        cells = self._grid.cells
+
+        def at(far):
+            return start[0] + dx * far, start[1] + dy * far
+
+        # Even a hair-thin pit takes up 75 units of `cells`: with nothing at these places he can walk there.
+        if (any(cell_at(*at(far)) in cells for far in self.LANDINGS)
+                or not any(cell_at(*at(far)) in cells for far in (50, 100, 150, 200))):
+            return None
+        end = at(self.LANDINGS[-1])
+        sides = (0.0, HERO_RADIUS, -HERO_RADIUS)  # no wall in the way of his width, so what is in it is a pit
+        if not all(self._grid.dash_clear((start[0] - dy * side, start[1] + dx * side),
+                                         (end[0] - dy * side, end[1] + dx * side)) for side in sides):
+            return None
+        return at(self.LANDINGS[1])
+
+    def _hop_links(self, floor):
+        """{place: [(takeoff, seconds)]} of the dashes from this floor that come down beside each place."""
+        fresh = floor.keys() - self._leapt  # nearly always all of it the first time and nothing later
+        self._leapt |= fresh
+        for start in sorted(fresh):
+            for sector in range(8):
+                land = self.landing(self._at(start), sector)
+                if land is None:
+                    continue
+                x, y = (math.floor(value / self.SPACING) for value in land)
+                gap, near = min(((math.dist(land, self._at(place)), place)
+                                 for place in ((x + dx, y + dy) for dx in (0, 1) for dy in (0, 1))
+                                 if self._free(place)), default=(0.0, None))
+                if near is not None:
+                    self._hops[near].append((start, self.DASH_SECONDS + gap / self.PACE))
+        return self._hops
+
+    def field(self, goal, reach, hops):
+        """{place: seconds} to where a swing meets `goal`; an enemy that has hardly moved keeps its field."""
+        key = round(goal[0] / self.SPACING), round(goal[1] / self.SPACING), reach, hops
+        known = self._fields.get(key)
+        if known is not None:
+            return known
+        # Off the floor joined to the goal's on foot there is nothing but the outside of the room.
+        jumps = self._hop_links(self.field(goal, reach, False)) if hops else {}
+        goal, span = (key[0] * self.SPACING, key[1] * self.SPACING), int(reach // self.SPACING) + 1
+        best, queue = {}, []
+        for dx in range(-span, span + 1):
+            for dy in range(-span, span + 1):
+                node = key[0] + dx, key[1] + dy
+                at = self._at(node)
+                if math.dist(at, goal) <= reach and self._free(node) and self._grid.attack_clear(at, goal):
+                    best[node] = 0.0
+                    queue.append((0.0, node))
+        while queue:
+            cost, node = heappop(queue)
+            if cost > best[node]:
+                continue
+            for other, seconds in self._walk_links(node) + jumps.get(node, []):
+                total = cost + seconds
+                if total < best.get(other, math.inf):
+                    best[other] = total
+                    heappush(queue, (total, other))
+        if len(self._fields) >= 64:
+            self._fields.clear()
+        self._fields[key] = best
+        return best
+
+    def seconds(self, field, point):
+        """The time from any point, by way of the places round it."""
+        x, y = math.floor(point[0] / self.SPACING), math.floor(point[1] / self.SPACING)
+        return min((field[node] + math.dist(point, self._at(node)) / self.PACE
+                    for node in ((x + dx, y + dy) for dx in (-1, 0, 1, 2) for dy in (-1, 0, 1, 2)) if node in field),
+                   default=math.inf)
+
+    def step(self, start, goal, reach, zones=(), *, wait=0.0, least=0.0):
+        """(heading, whether to dash) towards `goal`, a heading of None to wait for the
+        dash at the takeoff; None where the dashes save less than `least` seconds.
+
+        `wait` is the time until he can dash. Walks and landings keep off `zones`."""
+        from agent.env.navigation import combat_direction
+
+        field = self.field(goal, reach, True)
+        saved = self.seconds(self.field(goal, reach, False), start) - self.seconds(field, start)
+        if not saved >= least:  # also if neither field knows a way
+            return None
+        # He cannot stop between two decisions, so a takeoff counts only where one of his steps
+        # ends: heading for the nearest place of the lattice he walks to and fro beside it.
+        queue, seen, count = [(self.seconds(field, start), 0, 0, start, None, None)], set(), 0
+        while queue and len(seen) < self.MAX_STEPS:
+            cost, _, steps, point, first, dash = heappop(queue)
+            if dash is not None:  # nothing else is as quick
+                return (first, False) if first is not None else (dash, True) if wait <= 0 else (None, False)
+            if first is not None and math.dist(point, goal) <= reach and self._grid.attack_clear(point, goal):
+                return first, False
+            key = round(point[0] / 12), round(point[1] / 12)
+            if key in seen:
+                continue
+            seen.add(key)
+            spent = steps * self.STEP / self.PACE
+            for sector in range(8):
+                dx, dy = combat_direction(sector)
+                land = self.landing(point, sector)
+                if land is not None and self._grid.zones_clear(land, land, zones, tight=True):
+                    count += 1
+                    heappush(queue, (max(spent, wait) + self.DASH_SECONDS + self.seconds(field, land),
+                                     count, steps, point, first, sector))
+                end = point[0] + dx * self.STEP, point[1] + dy * self.STEP
+                if (self._grid.terrain_step_clear(point, end)
+                        and self._grid.zones_clear(point, end, zones, escape=True, tight=True)):
+                    count += 1
+                    heappush(queue, (spent + self.STEP / self.PACE + self.seconds(field, end), count, steps + 1, end,
+                                     sector if first is None else first, None))
+        return None
+
+
 def simplify(start, legs, clear):
     """Combine walk legs with line of sight, keeping learned dash endpoints."""
     return next(_simplify(start, legs, clear))
