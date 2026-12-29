@@ -1,4 +1,4 @@
-"""Enemy shots drawn on screen, as rows for the policy (handoffs 163, 168, 174, 196, 199, 200 and 290).
+"""Enemy shots drawn on screen, as rows for the policy (handoffs 163, 168, 174, 196, 199, 200, 290 and 327).
 
 No script call returns a live shot's position, so it is calculated from the
 launch in the logging-only `info.probe163`. The launch itself is hidden
@@ -38,6 +38,8 @@ BOX = (810.0, 350.0)  # half width and height round the centre of the picture
 WAVE_BOX = (CAMERA_HALF_WIDTH, CAMERA_HALF_HEIGHT)
 DELAY = 0.1           # game seconds in the box before the first row
 POSITION_STEP = 25
+FLOOR = 0.65          # how flat the tilted floor is drawn (ProjectileAngleOffsetScaleY of the Hydra's Roars)
+SLANT = 0.35          # and how much shorter a length straight up or down it
 DIRECTION_STEP = 10
 # The Witch and the Spreader draw the same sprite (EnemyProjectileIn with
 # EnemyProjectileLight, EnemyProjectiles.sjson), so a player can't tell them apart.
@@ -69,17 +71,30 @@ class Weapon:
     turn: float = 0.0              # it follows the hero, turning this many degrees a second
     trusted: float = math.inf      # its place was right in the live check up to this age only
     box: tuple[float, float] = BOX  # gate 1 for this weapon
+    floor: bool = False            # the fan lies on the tilted floor, and its shots start slower up and down it
 
     @property
     def lifetime(self) -> float:
-        if not self.acceleration:
-            return min(self.fuse, self.delay + self.range / self.speed)
-        end = math.sqrt(self.speed ** 2 + 2 * self.acceleration * self.range)
-        return min(self.fuse, self.delay + (end - self.speed) / self.acceleration)
+        return self.flight(1.0)
 
-    def travelled(self, age: float) -> float:
+    def flight(self, start: float) -> float:
+        """How long a shot flies that starts at this share of its speed."""
+        speed = self.speed * start
+        if not self.acceleration:
+            return min(self.fuse, self.delay + self.range / speed)
+        end = math.sqrt(speed ** 2 + 2 * self.acceleration * self.range)
+        return min(self.fuse, self.delay + (end - speed) / self.acceleration)
+
+    def travelled(self, age: float, start: float = 1.0) -> float:
         age = max(0.0, age - self.delay)
-        return self.speed * age + self.acceleration * age * (age + _STEP) / 2
+        return self.speed * start * age + self.acceleration * age * (age + _STEP) / 2
+
+    def heading(self, facing: float, offset: float) -> float:
+        """The way one shot of the fan flies, in degrees as drawn."""
+        if not self.floor:
+            return facing + offset
+        angle = math.radians(facing + offset)
+        return math.degrees(math.atan2(FLOOR * math.sin(angle), math.cos(angle)))
 
 
 # The models scored by scripts/shot_probe_report.py; a test keeps them equal.
@@ -123,10 +138,19 @@ BALLISTA = "ballista"
 SAW = "saw"
 TRAPS = {"ArcherTrapWeapon": Weapon(180, 500, 9999, 8, (0,), BALLISTA),
          "SawTrapWeapon": Weapon(180, 700, 9999, 8, (0,), SAW)}
+# The three waves of a side head of the Hydra (handoff 327). It stops turning to him
+# 0.5 s before they leave, so they go to where he was then, flattened like their
+# fan (ProjectileAngleOffsetScaleY); the facing in the launch row is often a later
+# one. Up and down the picture they start slower. On 417 deaths of seven sessions
+# not used for this model it was 31 units off at the 90th percentile.
+# The main head's Roars are other weapons, not checked, and are left out.
+ROAR = "roar"
+ROARS = {"HydraRoar": Weapon(0, 300, 1600, 8.5, (0, -10, 10), ROAR, 0.08, 450, aim=0.5, floor=True)}
 # The allow-list: only these give rows. All passed the live check: the bolts in
 # live096, the waves on 82 held-out launches of live097 and live098 (handoff 173),
-# the darts and the ballista as in their handoffs (196, 199, 200), the saw blades as in 290.
-WEAPONS = {**BOLTS, **WAVES, **DARTS, **BURROWERS, **TRAPS}
+# the darts and the ballista as in their handoffs (196, 199, 200), the saw blades as
+# in 290, the Hydra's waves as in 327.
+WEAPONS = {**BOLTS, **WAVES, **DARTS, **BURROWERS, **TRAPS, **ROARS}
 # Boons that change a shot's speed, or its shooter's clock, as Frenzy does, by an
 # amount that was not checked live. The first two slow the shots themselves
 # (Powers.lua:753, TraitData.lua). The others set ElapsedTimeMultiplier on
@@ -226,6 +250,11 @@ class Shot:
     checked: int = 0  # steps of the path already checked for walls
 
     @property
+    def start(self) -> float:
+        """The share of its speed it starts with: the picture is tilted."""
+        return 1 - SLANT * abs(math.sin(math.radians(self.angle))) if self.model.floor else 1.0
+
+    @property
     def leaves(self) -> float:
         """When this pellet of the volley is fired. Until then nothing is drawn."""
         return self.launched + self.index * self.model.interval
@@ -252,7 +281,7 @@ class Shot:
     def at(self, now: float) -> tuple[float, float]:
         if self.path:  # the nearest step, at most 5 units off
             return min(self.path, key=lambda point: abs(point[0] - now))[1:]
-        travelled = self.model.travelled(now - self.leaves)
+        travelled = self.model.travelled(now - self.leaves, self.start)
         angle = math.radians(self.angle)
         return (self.muzzle[0] + travelled * math.cos(angle),
                 self.muzzle[1] - travelled * math.sin(angle))
@@ -457,9 +486,10 @@ class ShotView:
                     continue
             # The picture is tilted, so the barrel is shorter up and down it.
             angle = math.radians(facing)
-            barrel = weapon.barrel * (1 - 0.35 * abs(math.sin(angle)))
+            barrel = weapon.barrel * (1 - SLANT * abs(math.sin(angle)))
             muzzle = x + barrel * math.cos(angle), y - barrel * math.sin(angle)
-            self.shots.extend(Shot(row["weapon"], weapon, owner, volley, index, t, muzzle, facing + offset)
+            self.shots.extend(Shot(row["weapon"], weapon, owner, volley, index, t, muzzle,
+                                   weapon.heading(facing, offset))
                               for index, offset in enumerate(weapon.fan))
 
     def _ended_by_death(self, ending: Ending) -> list[Shot]:
@@ -523,7 +553,7 @@ class ShotView:
             shot.visible = False
             if now < shot.leaves:  # and if the caster is stopped first, it never is
                 continue
-            if now - shot.leaves >= shot.model.lifetime:
+            if now - shot.leaves >= shot.model.flight(shot.start):
                 self._drop([shot], "range")
                 continue
             if now - shot.leaves >= shot.model.trusted:

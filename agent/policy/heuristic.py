@@ -39,6 +39,7 @@ from agent.policy.pest_bombs import MARKER, THROWERS, PestBombs
 from agent.policy.puddles import GasClouds, Puddles
 from agent.policy.wrath import Wrath
 from agent.policy import rail
+from agent.policy import roar_waves
 from agent.policy.pellet_timing import WALKS, expected_hits, walk_path
 from agent.policy.witch_bolts import WitchBolts
 
@@ -1340,6 +1341,15 @@ _HYDRA_ROAR_DASH = 0.3  # dash this long before the front arrives
 # nets 60 to 80 units, a bite 130 or more (34 Roars, 26 bites).
 _HYDRA_ROAR_AGE = 0.1
 _HYDRA_ROAR_PULL = 95.0
+# A Wavemaker stops turning to him 0.5 s before a Roar and turns again just
+# before its fire cue can be read. Its facing before the cue is the way the
+# waves go: right within 1 degree for all of 242 Roars; 0.05 s after the launch
+# for 134 of 240 (327).
+_HYDRA_ROAR_AIMED = 0.45
+# A drawn wave and one followed from its cue are the same if this close.
+_HYDRA_ROAR_SAME = 200.0
+_HYDRA_ROAR_SAME_TURN = math.radians(12)
+_HYDRA_ROAR_SIGHT = 1000.0  # how far ahead of a drawn wave its lane is kept clear
 
 
 @dataclass(frozen=True)
@@ -1387,6 +1397,7 @@ class _HydraHead:
     stalls: int = 0
     gap: float = math.inf  # distance at the last of them
     seen: tuple[float, tuple[float, float]] | None = None  # when and where at the last decision
+    facing: tuple[float, float] | None = None  # when and which way, in radians, at the last decision
 
 
 @dataclass
@@ -2920,6 +2931,7 @@ class HeuristicPolicy:
         self._hydra_drawn: list = []  # _HydraDart rows, from the picture
         self._hydra_shielded = False  # side heads live, so the main head takes no damage
         self._hydra_roars: list = []  # _HydraRoar rows
+        self._hydra_waves: list = []  # RoarWave rows, from the picture
         self._stadium_spear: _StadiumSpear | None = None
         self._spear_aimed: float | None = None  # since when Theseus aims at him
         self._spear_flies = -math.inf  # until when his spear can still come
@@ -3283,6 +3295,7 @@ class HeuristicPolicy:
             self._hydra_heads.clear()
             self._hydra_darts.clear()
             self._hydra_roars.clear()
+            self._hydra_waves.clear()
             self._stadium_spear = self._stadium_bull = None
             self._bull_pair = self._bull_leaps = self._bull_pose = None
             self._rush = self._throw = self._bull_at = self._theseus_at = None
@@ -8439,6 +8452,8 @@ class HeuristicPolicy:
                 elif name == "HydraHeadSlammer":
                     self._hydra_side_fire(head, origin, position, launch)
                 elif name.startswith("HydraHeadWavemaker"):
+                    if head.facing is not None and launch - head.facing[0] <= _HYDRA_ROAR_AIMED:
+                        axis = head.facing[1]
                     self._hydra_wave_fire(head, enemy, origin, axis, position, launch)
                 elif name == "HydraHeadDartmaker":
                     self._hydra_dart_fire(head, enemy, row[0], axis, launch, firing)
@@ -8459,6 +8474,7 @@ class HeuristicPolicy:
                     self._hydra_roars.append(_HydraRoar((x, y), axis, head.onset, _HYDRA_ROAR_HALF, enemy.get("id")))
                 head.wave = None
             head.seen = now, origin
+            head.facing = None if enemy.get("angle") is None else (now, math.radians(enemy["angle"]))
             if head.opening is not None and now - head.onset >= _HYDRA_PULL_AGE:
                 (x, y), (ux, uy) = head.opening
                 if (origin[0] - x) * ux + (origin[1] - y) * uy >= -_HYDRA_PULL_BACK:
@@ -8484,7 +8500,7 @@ class HeuristicPolicy:
                 dash |= blast.clearance(position, position) < 1
         self._hydra_roars = [roar for roar in self._hydra_roars
                              if roar.centre(now) - _HYDRA_ROAR_TAIL <= _HYDRA_ROAR_RANGE]
-        for roar in self._hydra_roars + self._hydra_due_roars(targets):
+        for roar in self._hydra_undrawn_roars() + self._hydra_due_roars(targets):
             # A dash ends about 0.2 s from now, when the waves are that much further out.
             zone = _RoarZone(roar.origin, _HYDRA_ROAR_CLEARANCE, ((math.sin(roar.drawn), math.cos(roar.drawn)),),
                              forward_reach=_HYDRA_ROAR_RANGE,
@@ -8496,8 +8512,43 @@ class HeuristicPolicy:
             dash |= inside < 1 and arrives
         reach = max(self.config.dash_distance * _LANDING_FRACTIONS[-1],
                     _HERO_SPEED * self._decision_seconds + COMBAT_GUARD_STEP)
+        for wave in self._hydra_waves:
+            # One that has passed him, or that no step or dash can meet, must not even be in
+            # the list: that it holds anything changes how he walks.
+            if (wave.along(position) < -_HYDRA_ROAR_TAIL
+                    or wave.aside(position) > reach + _HYDRA_ROAR_CLEARANCE):
+                continue
+            tail = wave.travel(0.2) - _HYDRA_ROAR_TAIL  # as for the lanes above
+            zone = _RangedZone(wave.point, _HYDRA_ROAR_CLEARANCE, ((math.sin(wave.heading), math.cos(wave.heading)),),
+                               forward_reach=_HYDRA_ROAR_SIGHT, near=tail + _HYDRA_ROAR_CLEARANCE)
+            threats.append(zone)
+            arrives = wave.travel(_HYDRA_ROAR_DASH) + _HYDRA_ROAR_FRONT >= wave.along(position)
+            dash |= zone.clearance(position, position) < 1 and arrives
         return [zone for zone in threats if math.dist(position, zone.origin) <= reach + zone.margin
                 or zone.normals], dash
+
+    def _hydra_undrawn_roars(self):
+        """The Roars followed from a cue, without the waves that are drawn.
+
+        A drawn wave takes the place of its own one of the three. The others
+        may be out of the box for the rows, so they are still followed."""
+        rows = []
+        for roar in self._hydra_roars:
+            if roar.half != _HYDRA_ROAR_HALF or not self._hydra_waves:
+                rows.append(roar)
+                continue
+            left = [replace(roar, axis=roar.axis + turn, half=0.0) for turn in (-roar.half, 0.0, roar.half)]
+            flown, age = roar.centre(self._game_now), max(0.0, self._game_now - roar.launch - _HYDRA_ROAR_DELAY)
+            for wave in self._hydra_waves:
+                own = min(left, key=lambda one: abs(math.remainder(one.drawn - wave.heading, math.tau)), default=None)
+                if (own is not None and abs(math.remainder(own.drawn - wave.heading, math.tau)) <= _HYDRA_ROAR_SAME_TURN
+                        and wave.aside(roar.origin) <= _HYDRA_ROAR_SAME
+                        and abs(-wave.along(roar.origin) - flown) <= _HYDRA_ROAR_SAME):
+                    left.remove(own)
+                    if not wave.followed:
+                        wave.followed, wave.speed = True, 300.0 + 450.0 * age
+            rows.extend(left if len(left) < 3 else [roar])
+        return rows
 
     def _hydra_pose_kind(self, enemy, pose, targets):
         """The attack that a head's drawn pose announces."""
@@ -12513,6 +12564,8 @@ class HeuristicPolicy:
         self._asphodel_zones, asphodel_dash = self._asphodel_threats(position, obs, targets)
         ranged.extend(self._asphodel_zones)
         release_dash |= asphodel_dash
+        if (self._frame_room[0] or "").startswith("B_Boss"):
+            self._hydra_waves = roar_waves.follow(self._hydra_waves, obs.get("shots"), self._game_now)
         hydra_threats, hydra_dash = self._hydra_threats(position, targets)
         self._see_hydra_darts(obs)
         ranged.extend(hydra_threats)

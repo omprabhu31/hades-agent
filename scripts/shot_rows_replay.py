@@ -2,7 +2,7 @@
 """Run the shot filter (agent/env/shot_view.py) over recorded logs.
 
     python -m scripts.shot_rows_replay [--geometry DIR] [--waves] [--circle] [--darts] [--traps]
-        [--burrowers] LOG [LOG...]
+        [--burrowers] [--roars] LOG [LOG...]
 
 Prints the rows it would have given the policy, why shots were dropped, and
 how many recorded hits by those weapons had a row at least 0.3 s before.
@@ -12,7 +12,8 @@ live session can show that.
 --waves adds the Wave-Makers' waves (handoff 174), --circle the Cone and Radial
 of the Witches' Circle (handoff 191), --darts the Hydra's aimed dart (handoff
 196), --traps Elysium's ballista bolts and the Temple's saw blades (handoffs 199
-and 290), --burrowers the Dracons' darts (handoff 200). All are for logs with `info.probe163`.
+and 290), --burrowers the Dracons' darts (handoff 200), --roars
+the waves of the Hydra's side heads (handoff 327). All are for logs with `info.probe163`.
 
 Logs with `info.probe163` (live096 on) are replayed as they are. Older logs
 have no volleys, deaths or Frenzy flags, so launches are rebuilt from
@@ -32,7 +33,7 @@ from pathlib import Path
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from agent.env.shot_view import BOLTS, BURROWERS, CIRCLE, DARTS, TRAPS, WAVE, WAVES, Shot, ShotView
+from agent.env.shot_view import BOLTS, BURROWERS, CIRCLE, DARTS, ROAR, ROARS, TRAPS, WAVE, WAVES, Shot, ShotView
 from agent.macro import planner
 
 WARNING = 0.3
@@ -65,11 +66,11 @@ def _old_probe(info: dict, room: str | None, known: dict) -> dict | None:
 
 class Replay:
     def __init__(self, path: str, waves: bool = False, circle: bool = False, darts: bool = False,
-                 traps: bool = False, burrowers: bool = False) -> None:
+                 traps: bool = False, burrowers: bool = False, roars: bool = False) -> None:
         self.path = path
         self.weapons = {**BOLTS, **(WAVES if waves else {}), **(CIRCLE if circle else {}),
                         **(DARTS if darts else {}), **(TRAPS if traps else {}),
-                        **(BURROWERS if burrowers else {})}
+                        **(BURROWERS if burrowers else {}), **(ROARS if roars else {})}
         self.count = Counter()
         self.drops = Counter()
         self.shots: list[Shot] = []  # every pellet seen lately, live or ended
@@ -183,7 +184,7 @@ class Replay:
         self.pending = waiting
 
     def _by_death(self, hit: dict) -> Shot | None:
-        if self.weapons[hit["weapon"]].kind == WAVE:  # it goes through him and flies on
+        if self.weapons[hit["weapon"]].kind in (WAVE, ROAR):  # it goes through him and flies on
             near = [(math.dist(shot.at(hit["t"]), (hit["x"], hit["y"])), -shot.launched, shot) for shot in self.shots
                     if shot.weapon == hit["weapon"] and 0 < hit["t"] - shot.launched < shot.model.lifetime
                     and hit["x"] is not None]
@@ -215,7 +216,7 @@ class Replay:
         return shot
 
 
-def _replay(job: tuple[str, str | None, bool, bool, bool, bool]):
+def _replay(job: tuple[str, str | None, bool, bool, bool, bool, bool, bool]):
     path, geometry, *kinds = job
     if geometry:
         planner.load.__defaults__ = (Path(geometry),)
@@ -244,11 +245,12 @@ def main() -> None:
     parser.add_argument("--darts", action="store_true", help="add the Hydra's aimed dart")
     parser.add_argument("--traps", action="store_true", help="add Elysium's ballista bolts and the Temple's saw blades")
     parser.add_argument("--burrowers", action="store_true", help="add the Dracons' darts")
+    parser.add_argument("--roars", action="store_true", help="add the waves of the Hydra's side heads")
     parser.add_argument("--jobs", type=int, default=4)
     args = parser.parse_args()
     with ProcessPoolExecutor(args.jobs) as pool:
         results = list(pool.map(_replay, [(path, args.geometry, args.waves, args.circle, args.darts, args.traps,
-                                          args.burrowers)
+                                          args.burrowers, args.roars)
                                        for path in args.logs]))
     _print("Probe logs, measured", [row for row in results if row[1]])
     _print("Older logs, estimated", [row for row in results if not row[1]])
