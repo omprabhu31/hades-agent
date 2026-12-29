@@ -1,5 +1,5 @@
 # 318: past Theseus' shield
-Status: READY FOR REVIEW
+Status: DONE (merged 29 December 2026; the live check is open)
 Owner: Claude (subagent); to be reviewed by two others
 
 ## Goal
