@@ -821,7 +821,7 @@ def pressed_after(monkeypatch, wants, seconds, flag="_styx_due"):
 def test_no_weapon_until_a_dash_through_a_blow_has_done_its_work(monkeypatch, flag):
     for wants in (ATTACK, SPECIAL, CAST):
         assert pressed_after(monkeypatch, wants, 0.1, flag) == IDLE
-        assert pressed_after(monkeypatch, wants, 0.2, flag) == IDLE
+        assert pressed_after(monkeypatch, wants, 0.24, flag) == IDLE
         assert pressed_after(monkeypatch, wants, 0.3, flag) == wants
 
 
