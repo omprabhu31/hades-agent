@@ -3548,5 +3548,5 @@ def test_a_fought_room_at_the_approach_cap_waits_for_the_room_watchdog(monkeypat
     assert len(talks) == ra.MAX_STORY_APPROACHES
     waiting = [line for line in printed if "waiting for the room watchdog" in line]
     assert len(waiting) == 1, printed
-    assert not any("approaches; stopping" in line for line in printed), printed
+    assert not any("giving up the escape" in line for line in printed), printed
     assert any(line.startswith("stuck in") for line in printed), printed

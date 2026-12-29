@@ -339,3 +339,34 @@ def test_only_a_running_escape_is_tried_again():
     assert not stall_recovery.still_in_run(None)
     assert not stall_recovery.still_in_run("PROFILE 1 FILES CHANGED during recovery")
     assert not stall_recovery.still_in_run("x; could not reach a quit-ready screen after the pause step")
+
+
+def test_a_story_room_that_stays_locked_costs_the_escape_and_not_the_batch(batch, monkeypatch):
+    # live129: twelve failed approaches to Patroclus ended the session after 28 minutes.
+    story = {**ESCAPE, "room": {"name": "C_Story01", "depth": 31, "combat": False, "exitsUnlocked": False},
+             "doors": [{"id": 1, "x": 900.0, "y": 0.0, "lit": False}], "pickups": [], "interactables": [],
+             "npcs": [{"id": 2, "x": 300.0, "y": 0.0, "usePrompt": False}]}
+    state, recovered, started, talks = story, [], [], []
+    batch.args.runs = 10
+    batch.args.max_minutes = 2
+    monkeypatch.setattr(run_agent.HouseVisits, "pending", lambda *a: False)
+    monkeypatch.setattr(driver.Macro, "walk_with_detours", lambda *a, **k: None)
+    monkeypatch.setattr(driver.Macro, "talk_to", lambda *a, **k: bool(talks.append(1)))
+
+    def interact(_):
+        started.append(True)
+
+    def recover(_, bridge, wid, room, slot):
+        nonlocal state
+        recovered.append(room)
+        state = HOUSE
+        batch.clock.now += 5.0  # the menus take a while, and the next frame shows the House
+        return None
+
+    monkeypatch.setattr(driver.Macro, "interact", interact)
+    monkeypatch.setattr(run_agent, "return_to_house", recover)
+    monkeypatch.setattr(run_agent, "running_game_pids", lambda: [] if started else [1])
+    assert batch.run(ScriptedBridge(batch.clock, lambda: state)) == 0
+    assert recovered == [("C_Story01", 31)] and started  # back in the House he sets out again
+    assert len(talks) == run_agent.MAX_STORY_APPROACHES
+    assert [f["event"] for name, f in batch.logs if name == "stalls"] == ["talk_give_up", "stall_recovery"]

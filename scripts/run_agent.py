@@ -1635,9 +1635,16 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             # (Claude review of 481d6b9).
                             if story:
                                 print(label + ": exit still locked after", sum(tried.values()),
-                                      "approaches; stopping", flush=True)
+                                      "approaches; giving up the escape", flush=True)
                                 if give_up_styx(room.get("name"), "talk"):
                                     continue
+                                # Elsewhere too it costs the escape and not the
+                                # session (live129 ended after 28 minutes here).
+                                if not styx.on_route(room.get("name")):
+                                    _run_log(rec, "stalls", event="talk_give_up", room=room.get("name"),
+                                             depth=room.get("depth"))
+                                    if give_up_run(o):
+                                        continue
                                 break
                             # A fought room: stop approaching and leave the stop
                             # to the room watchdog, which can give up the run and
