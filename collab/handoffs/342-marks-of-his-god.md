@@ -75,3 +75,20 @@ After enabling verified kinds, compare comparable phase-two fights and report ea
 - A salvo whose launch callbacks come only after several requests publishes nothing for any god if the event's target is zero, as documented for `FireWeaponFromUnit`. It fails closed and `info.probe163` still holds the launches and strikes, so it does not stop the logging. `groundWarningDiagnostics` now counts `eventTarget`; after the session read `request`, `published`, `desync` and `eventTarget`. If salvos are lost, pair by volley or use the fixed slots before opening a god.
 - A state table left by an older bridge in the same room no longer breaks the snapshot. `GodMarks` skips a kind that is not a string.
 - **Condition for opening any god:** the dodge's dash is checked against walls, traps and shots, but `check_walk` vets only a short walk. The reviewer's cases dashed across a spear lane at 250 units and through Asterius 240 units away (`runtime/analysis/342/review-antigravity/check_harm.py`). The landing and the way of a dash need a check against the spear, the bull, the spin and both bodies first, with tests in which both stand near.
+
+## Visible ages from old clips (342b, Codex, 29 December)
+
+`runtime/analysis/342/age/report.md`: 87 of 123 examined marks could be timed; the rest lay at the edge, behind a wall or prop, or under other rings. No mark on clear floor failed to appear. The candidate is the latest clear frame plus the alignment allowance (0.12 s; Ares 0.24 s), rounded up.
+
+| God | Timed / examined | First clear age, median / max (s) | Candidate age (s) | Left before the strike (s) |
+| --- | ---: | ---: | ---: | ---: |
+| Athena | 14 / 25 | 0.339 / 0.405 | 0.55 | 0.20 |
+| Artemis | 16 / 20 | 0.161 / 0.307 | 0.45 | 0.55 |
+| Demeter | 10 / 11 | 0.109 / 0.184 | 0.35 | 1.15 |
+| Poseidon | 9 / 15 | 0.085 / 0.178 | 0.30 | 0.45 |
+| Aphrodite | 10 / 16 | 0.130 / 0.211 | 0.35 | 0.40 |
+| Ares | 9 / 10 | 0.043 / 0.138 | 0.40 | 0.60 |
+| Zeus | 8 / 11 | 0.064 / 0.109 | 0.25, but no centre | |
+| Dionysus | 11 / 15 | 0.138 / 0.239 | 0.40, but no centre | |
+
+The drawn rings and the strikes share the same floor patch, 6 to 56 units apart as measured through the camera model, which cannot settle the 25-unit criterion. The live session settles it exactly: `groundWarnings` gives the requested centre and `groundWarningImpacts` the strike. Zeus and Dionysus have no place that is known before the ring is drawn, so they stay closed. Poseidon had 13 delays of 0.84 to 0.90 s in live130, past the 0.75 s fuse, still unexplained.
