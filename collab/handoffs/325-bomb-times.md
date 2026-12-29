@@ -32,7 +32,10 @@ Open: dashes that other rules choose without `_safe_dash` (the one at 2762.9 s) 
 | time open | 18 | 12 |
 | still held at the last look before the landing | 23 | 26 |
 
-The 12 left are throws he did not see. What it saves in HP cannot be told from a replay.
+Measured to the last row of each ring, not to the projectile's own end (one of the 26 ended 0.14 s before its last row, see the reviews). The 12 left are throws he did not see. What it saves in HP cannot be told from a replay.
 
 ## Live check
 `runtime/analysis/306/known.py LIVE`: bombs that hit him; the count of 306 starts again (base 20 of 69; live127 before this change is given in STATUS). Pass at 3 of 20 or fewer.
+
+## Reviews
+Codex, of 5356b34e and b417d573: do not merge as they stand. Fixed by the lead: the bridge took the wrong row away when the first of a pair from 2,000 units off ended nearer to the other's marker (its slack is 90 units now, was 40, and the time decides as before); a dash another rule chose that meets a bomb under way holds the weapons back too; bombs of the last room turned a dash on the first look; a row missing for one look ended a bomb whose time he knew; the beams' search asked for bombs only up to the end of the fan. Not done: matching a pair on one spot by a common shift of the clock (needs a look over 0.4 s with the clock 0.09 s off). Its replay: `LATEST` alone changes 8 walks and no button in 1,363 looks; 4 swings fewer in two rooms; `_out_of_marks` p95 9.7 to 12.5 ms.

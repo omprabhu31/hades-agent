@@ -30,6 +30,7 @@ MARKED = 0.06  # a ring and a throw closer than this may belong together
 NEAR = 300.0  # and so may a ring this near to where the throw should come down (0.3 s between looks: up to 274)
 STEADY = 0.03  # ages are rounded to 0.01 s
 DRIFT = 0.09  # a ring's time of throwing from one look to the next: his clock counts whole frames of 0.05 s
+MISSED = 0.3  # seconds before its time in which a ring that is gone means it has come down
 KEPT = 3.0  # longer than any bomb flies
 MARKER = "GrenadierWeapon"
 RING = VISIBLE_AGE[MARKER]  # its age when it is surely drawn: younger ones are not passed on
@@ -131,9 +132,11 @@ class PestBombs:
                 bomb.thrown += later
                 bomb.soonest += later
                 bomb.latest += later
-        # A ring that is gone although it would show: the bomb has come down.
+        # A ring that is gone although it would show: the bomb has come down. Not one whose time he knows
+        # and that is well before it: a row was missing for a look.
         self._bombs = [bomb for bomb in self._bombs
-                       if bomb.ring is None or id(bomb) in still or not shows(bomb.place)]
+                       if bomb.ring is None or id(bomb) in still or not shows(bomb.place)
+                       or bomb.origin is not None and bomb.soonest > now + MISSED]
         # A ring that was drawn since the last look, at a place he could see then too, was thrown when its age says.
         # Any other came into the picture with its floor, and its age is not used.
         ages = {ring: ring[1] + RING > self._looked - STEADY and self._showed is not None and self._showed(ring[0])
@@ -166,8 +169,9 @@ class PestBombs:
             if (id(bomb) in still or bomb.ring in before) and (bomb.origin is None or bomb.latest <= now):
                 bomb.latest = max(bomb.latest, now + 0.1)
 
-    def live(self, now) -> bool:
-        return any(now < bomb.latest for bomb in self._bombs)
+    def live(self, now, visit=None) -> bool:
+        """Whether any is still to come down; with `visit`, in that room."""
+        return visit in (None, self._visit) and any(now < bomb.latest for bomb in self._bombs)
 
     def strikes(self, now, way, until, shielded=None, early=0.0) -> int:
         """Bombs that come down on him within `until` seconds if he goes `way(seconds from now)`;

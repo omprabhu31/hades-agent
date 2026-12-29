@@ -512,3 +512,34 @@ def test_a_dash_out_of_another_blow_rather_lands_clear_of_a_bomb():
     assert combat_direction(policy._safe_dash(obs, position, rank) - 1)[0] < 0.9
     policy._pest_bombs._bombs = []
     assert combat_direction(policy._safe_dash(obs, position, rank) - 1)[0] > 0.9
+
+
+def test_a_bomb_of_the_last_room_turns_no_dash():
+    policy = HeuristicPolicy()
+    obs, position = under(policy, (300.0, 0.0), 0.6)
+    obs["room"]["depth"] = 47
+
+    def rank(move):
+        return -combat_direction(move - 1)[0]
+
+    assert combat_direction(policy._safe_dash(obs, position, rank) - 1)[0] > 0.9
+
+
+def test_any_dash_that_a_bomb_meets_on_its_way_holds_the_weapons_back():
+    policy = HeuristicPolicy()
+    obs, position = under(policy, (300.0, 0.0), 0.2)
+    assert policy._dash_meets_bomb(obs, position, 1)
+    policy._pest_bombs._bombs[0].soonest = policy._pest_bombs._bombs[0].latest = policy._game_now + 0.6
+    assert not policy._dash_meets_bomb(obs, position, 1)
+
+
+def test_a_row_missing_for_one_look_does_not_end_a_bomb_he_knows():
+    bombs = PestBombs()
+    for look in range(1, 12):
+        now = 0.1 * look
+        rings = [((-BARREL, 0.0), now - 0.1 * look)] if look >= 2 and look != 5 else []
+        seen(bombs, now, *rings, throwers=[(5, (1000.0, 0.0), now)] if look < 5 else [])
+        bomb, = bombs._bombs
+        assert bomb.origin is not None and bomb.latest == pytest.approx(flight(1000))
+    seen(bombs, flight(1000) - 0.2)
+    assert not bombs._bombs

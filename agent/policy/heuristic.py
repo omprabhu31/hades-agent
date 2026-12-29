@@ -4505,7 +4505,7 @@ class HeuristicPolicy:
             self._dash_wait = self.config.dash_cooldown_steps
             self._dash_at, self._dash_from = self._game_now, self._game_place
             self._dash_through = (self._rush_due or self._styx_due or self._spin_due or self._bull_due
-                                  or self._mark_due)
+                                  or self._mark_due or movement and self._dash_meets_bomb(raw_obs, position, movement))
             if self._throw_due and self._throw is not None:
                 self._throw.spent, self._throw.stands = True, None
             self._reset_skirt()  # a dash bypasses the trap filter and moves him far: start afresh (review 028)
@@ -11080,13 +11080,25 @@ class HeuristicPolicy:
         ux, uy = combat_direction(move - 1)
         return any(abs(ux * line[1] - uy * line[0]) < _BOW_ACROSS / 2 for line in self._arrow_lines if line)
 
+    def _dash_meets_bomb(self, obs, position, move) -> bool:
+        """Whether only the dash's protection carries him through a Pest's bomb (handoff 325)."""
+        now, bombs = self._game_now, self._pest_bombs
+        if position is None or not self._in_styx() or not bombs.live(now, _room_visit(obs)):
+            return False
+        end = LavaView.end(position, move, self.config.dash_distance)
+
+        def way(at):
+            part = min(1.0, max(0.0, at - 0.05) / 0.21)
+            return tuple(a + (b - a) * part for a, b in zip(position, end))
+        return bombs.strikes(now, way, 0.29) > 0
+
     def _safe_dash(self, obs, position, rank) -> int:
         """The first heading by `rank` whose dash and landing are safe, or 0."""
         hazards = nearest_units(obs.get("hero") or {}, [*(obs.get("traps") or ()), *(obs.get("breakables") or ())])
         fuses = _fuse_rows(hazards)
         landing, reach = _landing_rows(hazards), self.config.dash_distance * _LANDING_FRACTIONS[-1]
         now, bombs = self._game_now, self._pest_bombs
-        if self._in_styx() and bombs.live(now):
+        if self._in_styx() and bombs.live(now, _room_visit(obs)):
             first = rank
 
             def rank(move):
@@ -11850,7 +11862,7 @@ class HeuristicPolicy:
                 # The first dose comes at once, unless he has it already.
                 cost += _FAN_DOSE * (spent / _GAS_DOSES + (spent > 0 and not inside))
             if bombs:  # and the Pests' bombs (handoff 325)
-                cost += _FAN_BOMB * bombs.strikes(now, way, until, shielded)
+                cost += _FAN_BOMB * bombs.strikes(now, way, _FAN_AHEAD, shielded)
             return cost
 
         def room(start, move):
