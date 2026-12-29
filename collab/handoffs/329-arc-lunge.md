@@ -5,7 +5,7 @@ Branch on top of `fix/328-hades-stones`.
 ## Cause
 live128: four arc-combo hits, 101 HP (five fights before: 86 HP, with one of the first swing). In all three combos (2341.3, 2345.7 and 2363.2, launch of the first swing) he was clear of the first swing, turned back towards Hades 0.18 to 0.35 s after it and was hit by the second at 0.45 and 0.48 s (the third at about the same). Replayed (`runtime/analysis/328/lead/arcdbg.py`), the policy did the same thing:
 - `StyxFights._blows` counted on a lunge of 200 only until 0.05 s before the swing. Then the zone went back to where Hades stood and the hero, now "outside", walked in, while Hades lunged 200 units again.
-- Both swings lunge, along the line of the first (`arcmove.py`, twelve combos: 155 to 192 units after about 0.24 s, 355 to 405 after both, unless something stops him; the second launch 0.31 to 0.36 s after the first). The rule put the end 200 units ahead of him, not 400, at the first launch.
+- Both swings lunge, along the line of the first (`arcmove.py`, eleven combos: 144 to 192 units after about 0.24 s, one of 51 stopped short, 355 to 405 after both, unless something stops him; the second launch 0.31 to 0.36 s after the first). The rule put the end 200 units ahead of him, not 400, at the first launch.
 - Where Hades left the picture before the first launch (2341.3: 483 units up), the combo was never taken as launched, so the second swing was forgotten.
 ## Change (`agent/policy/styx.py`)
 - What is left of each swing's lunge is worked out from the time since its launch (`_arc_way_left`, 200 units over 0.28 s) and both are added up for the second.
@@ -21,4 +21,4 @@ Model (`tests/offline_hades_fight.py`, same seeds, against 328, HP a minute):
 At the second bar the total does not show a gain: the beam is 478 of 830 there and went up by 58.7 (SE 33.6), about 1.7 standard errors. Live the beam cost 92 HP in five fights, so the model makes far too much of it; whether the rise is chance is open. The model has no arc combo at the first bar.
 Tests: two (seen and out of the picture); both fail without the change.
 ## Live check
-Second swings that hit, for each combo he saw begin: base 4 of 12 (live121 1 of 3, live125 1 of 5, live128 2 of 4 by `arcmove.py`; the third hit of live128 is missing there because Hades' wind-up had left the view). Pass: at most 1 in the next 10 combos. Revert: 4 in 10, or more beam hits than before (7 in five fights) in the next two fights.
+Second swings that hit, for each combo he saw begin: base 5 of 12 (live121 1 of 3, live125 1 of 5, live128 3 of 4; `arcmove.py` lists eleven of them and leaves out live128's combo of 2363.2). Pass: at most 1 in the next 10 combos. Revert: 4 in 10, or more beam hits than before (7 in five fights) in the next two fights.
