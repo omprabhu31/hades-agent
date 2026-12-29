@@ -2220,6 +2220,69 @@ def test_wave_hits_are_scored_at_the_front_edge(tmp_path):
     assert "hits 2, with a wave in flight 1" in result["text"]
 
 
+ROAR = "HydraRoar"
+
+
+def _roar_deaths(wave, path, *, slant=0.35, flat=0.65, facing=None, t=1.5):
+    """Where three waves end `t` seconds after the launch, worked out here and not by the report."""
+    out = []
+    for index, offset in enumerate((0, -10, 10)):
+        floor = math.radians(facing + offset)
+        angle = math.atan2(flat * math.sin(floor), math.cos(floor))
+        start, steps, x, y = 300 * (1 - slant * abs(math.sin(angle))), round((t - 0.08) * 60), 0.0, 0.0
+        for step in range(1, steps + 1):
+            speed = start + 450 * step / 60
+            x, y = x + speed / 60 * math.cos(angle), y - speed / 60 * math.sin(angle)
+        out.append({"seq": 100 + index, "t": wave["t"] + 0.08 + steps / 60, "name": ROAR, "weapon": ROAR,
+                    "volley": wave["volley"], "owner": wave["owner"], "fireIndex": index, "deflected": False,
+                    "onHero": False, "x": wave["x"] + x, "y": wave["y"] + y, "angle": math.degrees(angle)})
+    return out
+
+
+@pytest.mark.parametrize("facing", [0.0, 40.0, 90.0, 200.0])
+def test_the_roars_fan_lies_on_the_floor_and_starts_slower_up_and_down(facing):
+    a = math.radians(facing)
+    path = [(0.0, 1000 * math.cos(a), -1000 * math.sin(a)), (20.0, 1000 * math.cos(a), -1000 * math.sin(a))]
+    wave = _wave(ROAR, 10.0, y=0.0)  # its logged facing, 77, does not count
+    for death in _roar_deaths(wave, path, facing=facing):
+        x, y, alive, angle = report.fly(WEAPONS[ROAR], wave, death["fireIndex"], death["t"], path, cap=False)
+        assert alive and (x, y) == pytest.approx((death["x"], death["y"]), abs=0.5)
+        assert (angle - death["angle"] + 180) % 360 - 180 == pytest.approx(0, abs=0.01)
+
+
+def test_a_roar_drawn_otherwise_scores_an_error():
+    path = [(0.0, 0.0, -1000.0), (20.0, 0.0, -1000.0)]  # straight up
+    wave = _wave(ROAR, 10.0, y=0.0)
+    for change, least in (({"slant": 0.0}, 140), ({"flat": 1.0}, 40)):
+        errors = [math.dist(report.fly(WEAPONS[ROAR], wave, d["fireIndex"], d["t"], path, cap=False)[:2], (d["x"], d["y"]))
+                  for d in _roar_deaths(wave, path, facing=90.0, **change)]
+        assert max(errors) > least
+
+
+def test_a_roar_is_not_missed_before_its_slowest_wave_has_ended():
+    spec = WEAPONS[ROAR]
+    t = report.range_time(spec) - 0.08
+    assert 300 * 0.65 * t + 225 * t * t == pytest.approx(1600)
+
+
+def test_only_the_side_heads_roar_lies_on_the_floor():
+    assert [name for name, spec in WEAPONS.items() if spec.get("floor")] == [ROAR]
+    for name, spec in WEAPONS.items():
+        if name != ROAR:
+            assert report.start_share(spec, 90.0) == 1.0
+            offsets = report.fan_offsets(spec["pellets"], spec["fan"], spec.get("order", "symmetric"))
+            assert report.pellet_angles(spec, 33.0, None) == list(enumerate(33.0 + offset for offset in offsets))
+
+
+def test_a_hit_by_the_side_wave_of_a_fan_is_scored_on_that_wave():
+    path = [(0.0, 800.0, 0.0), (9.9, 800.0, 0.0), (10.3, 800.0, 90.0), (20.0, 800.0, 90.0)]
+    wave = _wave(ROAR, 10.0, y=0.0)
+    t = 11.35
+    (_, _, contact), = report.score_wave_hits([{"t": t, "weapon": ROAR}], [wave], path, report.path_times(path))
+    side = report.wave_contact(WEAPONS[ROAR], wave, t, path, index=1)
+    assert contact == side and abs(side[1]) < abs(report.wave_contact(WEAPONS[ROAR], wave, t, path)[1])
+
+
 CONE, RADIAL, CROSS = (f"SpreadShotMiniboss{name}" for name in ("Cone", "Radial", "Cross"))
 STILL = [(0.0, 3000.0, 0.0), (30.0, 3000.0, 0.0)]
 
