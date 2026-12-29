@@ -628,7 +628,7 @@ def should_reroll_boon(menu: dict, hero: dict, *, biome: str | None,
         name = card.get("name")
         if name == _DIVINE_DASH:
             return False
-        if (card.get("duo") or card.get("rarity") == "Legendary") and not (
+        if (card.get("duo") or card.get("rarity") == "Legendary") and name not in _LAST_BOONS and not (
                 menu["subject"] == "PoseidonUpgrade" and name == "FishingTrait"):
             return False
     traits = _tray_by_name(hero.get("traits"))

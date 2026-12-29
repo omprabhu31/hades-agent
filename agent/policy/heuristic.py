@@ -10798,6 +10798,7 @@ class HeuristicPolicy:
                     and not (self._cast_holds() or self._crossing or self._spawn_walks is not None
                              or self._sword_chain is not None or reserve_dash)
                     and self._protective_dash_ready and self._previous_button != DASH
+                    and self._cue_view.pictured and not self._wave_lanes and self._wave_commitment is None
                     and all(any(zone is lane for lane in (*self._pellet_lanes, *self._shot_zones))
                             for zone in threats)):
                 reach = self.config.attack_range
@@ -10811,9 +10812,12 @@ class HeuristicPolicy:
                         continue
                     goal = unit_position(enemy)
                     mapped_goal = planner.transform(goal, mirror)
+                    # A second Spreader in reach is welcome there, anybody else is not.
+                    others = [unit_position(row[3]) for row in targets if row[3].get("name") not in _SPREAD_CHARGE_TIMES]
                     for choice in sorted(moves, key=lambda heading: math.dist(endpoint(heading, distance), goal)):
                         near, far = view.landing_span(position, choice, distance)
                         if (math.dist(near, goal) <= reach and math.dist(far, goal) <= reach
+                                and all(min(math.dist(near, at), math.dist(far, at)) > reach for at in others)
                                 and dash_score(choice) == start and view.dash_clear(position, choice, distance)
                                 and all(grid.attack_clear(planner.transform(end, mirror), mapped_goal)
                                         for end in (near, far))):

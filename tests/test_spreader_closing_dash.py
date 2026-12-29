@@ -4,7 +4,7 @@ import pytest
 
 from agent.env.actions import DASH, IDLE
 from agent.macro import planner
-from agent.policy.heuristic import HeuristicPolicy
+from agent.policy.heuristic import HeuristicPolicy, _WaveLane
 
 
 def scene(monkeypatch, *, lava_x=800, shot=True):
@@ -25,6 +25,7 @@ def scene(monkeypatch, *, lava_x=800, shot=True):
         "enemies": [{"id": 1, "name": "SpreadShotUnitElite", "x": 425, "y": 0,
                      "angle": 180, "hpFrac": 1, "los": True}],
         "elapsed_frames": 2,
+        "view": {"x": 0, "y": 0, "halfWidth": 1129, "halfHeight": 635},
         "shots": [{"kind": "bolt", "x": 108, "y": -175, "direction": 270, "age": 0}] if shot else [],
     }
     policy = HeuristicPolicy(infer_stalls=False)
@@ -43,7 +44,7 @@ def test_open_walk_keeps_the_dash_in_reserve(monkeypatch):
     assert tuple(policy.act(obs)[:2]) == (1, IDLE)
 
 
-@pytest.mark.parametrize("blocked", ["lava", "reach", "cooldown", "other_target"])
+@pytest.mark.parametrize("blocked", ["lava", "reach", "cooldown", "other_target", "melee_there", "wave", "no_picture"])
 def test_a_blocked_walk_does_not_force_a_dash(monkeypatch, blocked):
     obs, policy = scene(monkeypatch, lava_x=250 if blocked == "lava" else 800)
     if blocked == "reach":
@@ -53,4 +54,19 @@ def test_a_blocked_walk_does_not_force_a_dash(monkeypatch, blocked):
     if blocked == "other_target":
         obs["enemies"].append({"id": 2, "name": "SwarmerElite", "x": -150, "y": 0,
                                "angle": 0, "hpFrac": 1, "los": True})
+    if blocked == "melee_there":
+        obs["enemies"].append({"id": 2, "name": "SwarmerElite", "x": 420, "y": 60,
+                               "angle": 0, "hpFrac": 1, "los": True})
+    if blocked == "wave":  # its own dodge comes after the ranged one
+        lane = _WaveLane((300, 0), 80.0, ((0.0, 1.0),), near=-100.0, forward_reach=100.0, age=0.1, owner=99)
+        monkeypatch.setattr(policy, "_observe_waves", lambda *args: setattr(policy, "_wave_lanes", [lane]))
+        monkeypatch.setattr(policy, "_wave_sidestep", lambda *args, **kwargs: None)
+    if blocked == "no_picture":
+        del obs["view"]
     assert policy.act(obs)[1] != DASH
+
+
+def test_a_second_spreader_at_the_landing_is_welcome(monkeypatch):
+    obs, policy = scene(monkeypatch)
+    obs["enemies"].append({**obs["enemies"][0], "id": 2, "y": 60})
+    assert policy.act(obs)[1] == DASH

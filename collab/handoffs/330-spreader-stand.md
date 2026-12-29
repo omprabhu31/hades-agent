@@ -73,3 +73,7 @@ Pass if matched elite-room visits lose less Spreader HP, with no higher total HP
 
 ## Added by the lead (2026-12-29)
 The boon that slowed the pellets in this visit is the duo Slow Projectile (Athena and Dionysus), offered for the first time in the logged sessions and taken twice in live128 for its rarity. It switches off the rows of drawn shots (gate 5) and makes every timing for full speed wrong. HP a room with and without it (live116 to live128, without live122 and live124; episodes): Asphodel 106.7 (6 rooms) and 52.9 (155), Tartarus 20.6 (5) and 19.9 (323), Elysium 87.9 (13) and 99.0 (124). A small sample; it now ranks with the boons he takes only when nothing else is on offer (`rules._LAST_BOONS`).
+
+## Review by Antigravity (2026-12-29): merge after fixes
+- Fixed by the lead, each with a test: no closing dash while a Wave-Maker's wave is about (it also kept the wave's own dodge from running); none before the bridge has sent a picture; none to a landing with anybody but another Spreader within sword reach; weak cards beside a duo of `_LAST_BOONS` are rerolled.
+- Open, for the seed runs: with Slow Projectile the pellets are slower than the lanes say, so a landing can count as clear too early. All eight changed decisions of the replay were in that state.

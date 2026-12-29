@@ -40,6 +40,12 @@ def test_reroll_uses_the_drawn_god_offer_and_protects_core_cards(subject, name, 
     assert should_reroll_boon(menu, {"traits": tray}, biome="Tartarus") is want
 
 
+@pytest.mark.parametrize("duo, want", [("SlowProjectileTrait", True), ("PoisonCritVulnerabilityTrait", False)])
+def test_a_duo_he_never_wants_does_not_keep_weak_cards(duo, want):
+    menu = boon_menu(card("DionysusSecondaryTrait"), card(duo, duo=True, rarity="Legendary"), subject="DionysusUpgrade")
+    assert should_reroll_boon(menu, {"traits": []}, biome="Tartarus") is want
+
+
 def test_band_40_is_good_enough_to_keep():
     menu = boon_menu(card("LastStandHealTrait"), subject="AthenaUpgrade")
     assert not should_reroll_boon(menu, {"lastStands": 1}, biome="Tartarus")
