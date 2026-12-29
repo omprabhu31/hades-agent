@@ -8217,19 +8217,26 @@ class HeuristicPolicy:
         if not aligned:
             return [position, place]
         start, route = planner.transform(position, mirror), self._pool_route
-        if route is None or route[0] != pool.get("id") or self._game_now - route[2] > _POOL_REPLAN:
-            traps, puddles = walkgraph.trap_zones(obs), self._lying_poison()
-            around = self._off_pools(self._puddles.zones(), self._gas.zones(self._game_now, 100.0), [place])
-            zones = planner.transform_zones([*traps, *((*spot, clear, scale) for spot, clear, scale in around)], mirror)
-            legs = next(filter(None, (grid.plan(start, planner.transform(place, mirror), reach, zones,
-                                                allow_dash=False, approach=True) for reach in _POOL_REACH)), None)
-            points = [leg.point for leg in legs] if legs else []
-            route = self._pool_route = pool.get("id"), points, self._game_now, (traps, puddles)
-        points = route[1]
-        while points and math.dist(start, points[0]) < 45:
-            points.pop(0)
-        if not points and math.dist(position, place) > _POOL_REACH[-1] + 30:
-            return None
+        replan = route is None or route[0] != pool.get("id") or self._game_now - route[2] > _POOL_REPLAN
+        for _ in (0, 1):
+            if replan:
+                traps, puddles = walkgraph.trap_zones(obs), self._lying_poison()
+                around = self._off_pools(self._puddles.zones(), self._gas.zones(self._game_now, 100.0), [place])
+                zones = planner.transform_zones([*traps, *((*spot, clear, scale) for spot, clear, scale in around)], mirror)
+                legs = next(filter(None, (grid.plan(start, planner.transform(place, mirror), reach, zones,
+                                                    allow_dash=False, approach=True) for reach in _POOL_REACH)), None)
+                points = [leg.point for leg in legs] if legs else []
+                route = self._pool_route = pool.get("id"), points, self._game_now, (traps, puddles), bool(legs)
+            points = route[1]
+            while points and math.dist(start, points[0]) < 45:
+                points.pop(0)
+            if not points and math.dist(position, place) > _POOL_REACH[-1] + 30:
+                if not replan and route[4]:
+                    # The cached route ran out after he stepped away (e.g. a dodge): replan once.
+                    replan = True
+                    continue
+                return None
+            break
         return [position, *(planner.transform(point, mirror) for point in points), place]
 
     def _step_to_pool(self, obs, position, goal):

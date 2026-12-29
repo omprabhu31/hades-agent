@@ -267,3 +267,60 @@ def test_he_knows_a_pool_only_as_he_last_saw_it():
     assert look(300.0, False) == 0
     assert look(3000.0, True) == 0   # and not that it is back either
     assert look(300.0, True) == 1
+
+
+def test_a_stale_emptied_pool_route_replans_when_he_steps_away(geometry, monkeypatch):
+    # live126 D_Mini07:52 (5764.40): after walking near pool 545469 (emptying the cached waypoints)
+    # and dodging back to 351 units, the cached route returned None and rested the pool for 1 s.
+    from agent.env.navigation import planner
+
+    pool = (7067.8, 8496.6)
+    grid = planner.load("D_Mini07")
+    policy = HeuristicPolicy(infer_stalls=False)
+    monkeypatch.setattr(Puddles, "observe", lambda self, *args: None)
+    monkeypatch.setattr(policy._combat_approach, "terrain_view", lambda obs: (("D_Mini07", 52), grid, (True, None)))
+
+    def view_at(at, now):
+        return {"room": {"name": "D_Mini07", "depth": 52, "combat": True}, "hud": {}, "enemies": [], "traps": [],
+                "hero": {"x": at[0], "y": at[1], "angle": 0, "hp": 200, "maxHp": 200, "poisoned": True},
+                "interactables": [{"id": 99, "kind": "curePool", "ready": True, "x": pool[0], "y": pool[1]}],
+                "doors": [], "elapsed_frames": 2,
+                "view": {"x": at[0], "y": at[1], "halfWidth": 1366, "halfHeight": 900}, "camera": {"time": now}}
+
+    near_obs = view_at((7034.0, 8643.0), 1.0)
+    policy.act(near_obs)
+    policy._pool_route = (99, [], policy._game_now, ([], []), True)
+    far_obs = view_at((7294.0, 8765.0), 1.2)
+    policy._pools_left = {}
+    policy.act(far_obs)
+    assert not policy._pools_left
+    assert policy._way_to_pool(far_obs, (7294.0, 8765.0), far_obs["interactables"][0]) is not None
+
+
+def test_a_failed_pool_plan_is_not_replanned_before_its_cooldown(geometry, monkeypatch):
+    from agent.env.navigation import planner
+
+    pool = (7067.8, 8496.6)
+    grid = planner.load("D_Mini07")
+    policy = HeuristicPolicy(infer_stalls=False)
+    monkeypatch.setattr(Puddles, "observe", lambda self, *args: None)
+    monkeypatch.setattr(policy._combat_approach, "terrain_view", lambda obs: (("D_Mini07", 52), grid, (True, None)))
+    obs = {"room": {"name": "D_Mini07", "depth": 52, "combat": True}, "hud": {}, "enemies": [], "traps": [],
+           "hero": {"x": 7734.6, "y": 8643.8, "angle": 0, "hp": 200, "maxHp": 200, "poisoned": True},
+           "interactables": [{"id": 99, "kind": "curePool", "ready": True, "x": pool[0], "y": pool[1]}],
+           "doors": [], "elapsed_frames": 2,
+           "view": {"x": 7734.6, "y": 8643.8, "halfWidth": 1366, "halfHeight": 900}, "camera": {"time": 1.0}}
+    policy.act(obs)
+    calls = 0
+    orig_plan = grid.plan
+
+    def counted_plan(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return orig_plan(*args, **kwargs)
+
+    monkeypatch.setattr(grid, "plan", counted_plan)
+    policy._pool_route = (99, [], 1.0, ([], []), False)
+    policy._game_now = 1.2
+    assert policy._way_to_pool(obs, (7734.6, 8643.8), obs["interactables"][0]) is None
+    assert calls == 0
