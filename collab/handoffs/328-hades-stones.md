@@ -1,5 +1,5 @@
 # 328: Hades' stones and casts
-Status: IN REVIEW
+Status: DONE (merged 2026-12-29; live check open)
 Owner: Antigravity (implementer)
 ## Goal
 Fewer HP lost to Hades' stones (their rings) and to the casts that bring them, with no less damage a second to him. He has been beaten in 2 of 5 fights; this fight decides a run.

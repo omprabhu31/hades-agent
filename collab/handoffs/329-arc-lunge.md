@@ -1,5 +1,5 @@
 # 329: the second swing of Hades' arc combo
-Status: IN REVIEW
+Status: DONE (merged 2026-12-29; live check open)
 Owner: Claude (lead)
 Branch on top of `fix/328-hades-stones`.
 ## Cause
@@ -28,3 +28,6 @@ Second swings that hit, for each combo he saw begin: base 5 of 14 (live121 1 of 
 - Fixed: Hades coming back into view just as the second swing left had that launch taken for the first, and a third swing was expected. Test added.
 - Left: where a wall stops him the expected end lies too far on (small, behind him only).
 - The beam's rise was chance: 100 fresh seeds -9.0 (SE 42.7) with the arc at -46.9 (5.6); beams and arcs only, 150 seeds, +27.4 (39.1) and -87.7 (5.1).
+
+## Second review by a Claude session (2026-12-29): merge
+All six recorded fights through the old and the new code: 9,171 decisions, no error, 36 changed by 329, all in arc combos; nothing changed in 13 other rooms of the Styx. In the model 26 of 112 second swings still hit (83 before), all within 0.8 s of a dash spent on the first. Small and left open: the end is up to 362 units off where something stops Hades (2 of 14 combos).
