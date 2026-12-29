@@ -126,6 +126,37 @@ def test_he_goes_on_making_room_with_theseus_out_of_the_picture(up):
     assert far[-1] > 550 and all(b > a - 1 for a, b in zip(far, far[1:]))
 
 
+def test_the_walk_is_over_when_asterius_is_the_target_again():
+    """Else a later aim takes it up again from a place Theseus has long left (second review of 337)."""
+    policy, windup = HeuristicPolicy(infer_stalls=False), {"name": "TheseusSpearThrow_Charge", "ago": 0.3}
+    act(policy, theseus())
+    assert policy._round_the_shield({}, (0.0, 0.0), 0, [(300.0, 1, 0, theseus(300.0, windup=windup))], [])
+    assert policy._shield_side
+    assert policy._round_the_shield({}, (0.0, 0.0), 0, [(150.0, 1, 0, bull(150.0, 0.0))], []) is None
+    assert not policy._shield_side
+
+
+@pytest.mark.parametrize("protected", [False, True])
+def test_out_of_the_picture_no_room_is_needed_behind_a_call(protected):
+    policy, windup = HeuristicPolicy(infer_stalls=False), {"name": "TheseusSpearThrow_Charge", "ago": 0.3}
+    act(policy, theseus())
+    row, aimed_at = [(300.0, 1, 0, theseus(300.0, windup=windup))], {"hero": {"targeted": True}}
+    policy._round_the_shield(aimed_at, (0.0, 0.0), 0, row, [])
+    policy._theseus_place, policy._call_protected = (300.0, 0.0), protected
+    policy._shield_off = lambda *_: None
+    assert (policy._round_the_shield(aimed_at, (0.0, 0.0), 0, row, []) is None) == protected
+
+
+def test_beside_a_wall_he_does_not_come_nearer():
+    """live126: along a curved wall the third choice led back to Theseus (second review of 337)."""
+    policy, windup = HeuristicPolicy(infer_stalls=False), {"name": "TheseusSpearThrow_Charge", "ago": 0.5}
+    act(policy, theseus())
+    row = [(400.0, 1, 0, theseus(400.0, windup=windup))]
+    policy._failed_moves = {move for move in range(1, 9) if combat_direction(move - 1)[0] < -0.1}
+    move, button, _ = policy._round_the_shield({}, (0.0, 0.0), 0, row, [])
+    assert button == IDLE and combat_direction(move - 1)[0] < 0.1
+
+
 def test_in_a_pocket_he_goes_square_across_the_line():
     policy, windup = HeuristicPolicy(infer_stalls=False), {"name": "TheseusSpearThrow_Charge", "ago": 0.8}
     act(policy, theseus())

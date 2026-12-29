@@ -18,13 +18,16 @@ Alone with Theseus, the hero has walked far enough off when the spear is let go 
 - Nothing new is read: his place, his angle and his drawn pose while he is in view, then the marker and his last place.
 ## Evidence
 - The real policy from the recorded start of each of the 203 throws, on the map's floor, Theseus standing still
-  (`runtime/analysis/337/lead/`, the reviewer's loop): median distance at the launch 452 to 579, under 480 units 144 to
-  15; less than 55 units across the line 69 to 37, and 28 to 12 not counting those with a dash at the release. The
+  (`runtime/analysis/337/lead/`, the reviewer's loop): median distance at the launch 452 to 646, under 480 units 144 to
+  3; less than 55 units across the line 28 to 7, not counting those with a dash at the release. The
   first version, without the remembered place, was no better there (32). Not hit rates: a real dash is often too late.
 - The analysis' own simpler model (38.5 hits before, 0 after) always has Theseus in view and does not run the policy.
-- Cost by the same model: 115 units farther off at the launch, about 0.21 s of a 9.25 s cycle.
+- Cost: about 190 units farther off at the launch, some 0.35 s of walking in a cycle of 9.25 s.
 - The new tests fail without the change. `test_stadium.py` had asked for a walk across the line at 197 units; now it asks
   for room, since he turns with the hero until the release.
+## Second review (Antigravity: merge after fixes; done, tested, not re-reviewed)
+The walk ends when Asterius is the target again (else a later aim took it up from an old place); no room behind a Call;
+straight away means the one heading, and beside a wall no way leads nearer to him while under 650 units.
 ## Live check (`runtime/analysis/337/audit_all.py`)
 At least 60 throws of Theseus alone; base 39 of 214 (0.182). Pass: at most 6 in 60, median distance at the launch 520
 or more, damage a second to Theseus alone not over 10% lower. Revert: 11 or more in 60, or over 15% lower.

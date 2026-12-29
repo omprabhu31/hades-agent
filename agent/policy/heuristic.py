@@ -7457,11 +7457,12 @@ class HeuristicPolicy:
         """Walk round Theseus instead of swinging at his shield, and make room for a dodge while he aims."""
         if (self._frame_room[0] != _STADIUM or position is None or not goals
                 or goals[0][3].get("name") != "Theseus"):
+            self._shield_side = 0  # a walk begun must not go on when Theseus is the target again
             return None
         distance, _, _, boss = goals[0]
         off, pose = self._shield_off(position, boss), boss.get("windup") or {}
         at = self._theseus_place
-        if (off is None and self._shield_side and at is not None and math.dist(at, position) >= 1
+        if (off is None and self._shield_side and not self._call_protected and at is not None and math.dist(at, position) >= 1
                 and (obs.get("hero") or {}).get("targeted") is True):
             # Room up or down the picture takes him out of it, but his marker is still on the
             # hero, so he goes on making it from where Theseus was last seen.
@@ -7507,8 +7508,10 @@ class HeuristicPolicy:
                 dx, dy = combat_direction(move - 1)
                 return dx * (goal[0] - position[0]) + dy * (goal[1] - position[1])
 
-            for move in sorted(range(1, AIM_SECTORS + 1), key=along, reverse=True)[:3]:
-                if (move not in self._failed_moves and move not in self._shield_blocked
+            for move in sorted(range(1, AIM_SECTORS + 1), key=along, reverse=True)[:3 if step else 1]:
+                dx, dy = combat_direction(move - 1)
+                nearer = dx * (position[0] - place[0]) + dy * (position[1] - place[1]) < -0.1 * distance
+                if (not (aims and distance < _SPEAR_ROOM and nearer) and move not in self._failed_moves and move not in self._shield_blocked
                         and self._dash_clears_pits(obs, position, move, reach=reach)
                         and self._heading_clear(obs, position, move, reach, fuses, (), ())):
                     self._shield_side, self._shield_step = side, (move, position, self._game_now)
