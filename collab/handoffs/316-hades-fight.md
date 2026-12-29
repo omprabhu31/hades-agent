@@ -1,6 +1,6 @@
 # 316: Damage in the Hades fight
 
-Status: DONE (reviewed twice and once more after the fixes; the last round of tests by the author, finished by the lead; the live check is open)
+Status: DONE (merged 29 December 2026; reviewed twice and once more after the fixes; the last round of tests by the author, finished by the lead; the live check is open)
 
 Owner: Codex
 
