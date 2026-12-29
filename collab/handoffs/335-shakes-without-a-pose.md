@@ -1,5 +1,5 @@
 # 335: puddles thrown without a pose
-Status: IN PROGRESS (built, model check to come, not reviewed)
+Status: DONE, for review (not merged)
 Owner: Claude (lead); finding by the Claude reviewer of 334
 ## Goal
 He leaves a puddle at the first dose also when the rat threw it without its wind-up pose.
@@ -12,4 +12,7 @@ He leaves a puddle at the first dose also when the rat threw it without its wind
 ## Checks so far
 - `runtime/analysis/335/check.py` on the recorded frames of live127, live128 and live130: of 265 launches told, 21 of 21 bites are taken for bites, 228 of 244 shakes for shakes; first doses marked at once 18 of 18 (17 before).
 - Replay on the recorded path (`335/rp.py`): 26 of 116 decisions change in the fatal room, the first at 2498.95 (a dash instead of standing), 1 of 132, 2 of 239, 0 of 168 and 0 of 264 in four other rooms.
-- Closed-loop model of 279 with 55% of the shakes without a pose (`335/sim.py`), 24 seeds in D_Combat02: poison 136 to 166 HP, +29.9 (SE 24.2). No gain shown; the full run (`335/pairs.sh`, with a narrower variant `b`, in which such a shake does not add ground to keep off) decides.
+- Closed-loop model of 279 with 55% of the shakes without a pose (`335/sim.py`), 24 seeds in D_Combat02: poison 136 to 166 HP, +29.9 (SE 24.2). Too few to tell.
+- The full run, 320 paired seeds a room, same model: D_Combat02 poison 164.6 to 146.2 HP (-18.4, SE 9.6), bites +1.6 (1.5), +0.6 s (0.4); D_Combat03 310.5 to 256.8 HP (-53.7, SE 9.9), bites +2.0 (1.8), +0.9 s (0.3). The narrower variant `b` (such a shake adds no ground to keep off) gains less: -10.5 (8.6) and -25.7 (7.8). So the change stays as built.
+## Live check
+`runtime/analysis/334/view_stats.py`, `324/check_live.py`: HP a spell together with 324 and 334 (base 27.8, revert bar 40), and the seconds he stands in a puddle before the first dodge.
