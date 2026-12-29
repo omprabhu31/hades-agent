@@ -1,5 +1,5 @@
 # 331: a walk that ended beside a bend, and a talk that ended the batch
-Status: DONE, for review (not merged, not yet live)
+Status: DONE, merged (reviewed by Codex and Antigravity); live check open
 Owner: Claude (lead)
 ## Goal
 A locked story room no longer ends a live batch, and the walk that failed in live129 works.
@@ -14,3 +14,11 @@ The route's first bend was 13.2 units away. Within `WAYPOINT_RADIUS` (15) that c
 `tests/test_corner_short.py` (the recorded place on the extracted map, and a synthetic corner) and `tests/test_stall_recovery.py::test_a_story_room_that_stays_locked_costs_the_escape_and_not_the_batch` fail without the change.
 ## Live check
 No `talk_give_up` in the next five story rooms of Elysium; any one is looked at.
+
+## Reviews (2026-12-29): both merge after fixes; the fixes by the lead, tested, not re-reviewed
+- Codex: a held key could run 55 units past the bend, into a pit, under 60 ms of delay. The step now goes in short checked pulses, and only if the way to the bend is clear (also Antigravity's first point).
+- Codex: the door could open between the last look and the give-up. He now looks again after 2 s and goes on if it did.
+- Codex: the test of a leg that stays blocked passed without the change; it no longer does.
+- Antigravity, on the first version, 525 random walks on 20 maps: 483 arrived with the old code, 520 with the new, none got worse. So the fault was not confined to this room.
+- The lead, on the final code (`runtime/analysis/331/sweep.py`, other pairs, a 15 s limit): 320 walks, 131 arrived before and 138 now, none got worse. Most of the others run out of time in the fake world in both versions; not looked into.
+- Left: the log line `talk_give_up` is also written when the limit of give-ups then refuses.

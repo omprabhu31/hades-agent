@@ -2474,9 +2474,20 @@ class Macro:
                         # ended where he stood (live129, C_Story01: 13 units
                         # short, twelve approaches in two seconds). Go onto it.
                         bend = legs[i - 1].point
-                        if 3 < math.dist(here, bend) <= 2 * planner.WAYPOINT_RADIUS:
+                        if (3 < math.dist(here, bend) <= 2 * planner.WAYPOINT_RADIUS
+                                and grid.walk_clear(here, bend, zones, escape=True)):
+
+                            def pulse_clear(seen, a, b):
+                                # The whole reach of each short step: a held key
+                                # runs past a point this near (Codex's review: 55
+                                # units, into a pit).
+                                a, b = planner.transform(a, mirror), planner.transform(b, mirror)
+                                hazards = planner.transform_zones(planner.live_zones(seen), mirror)
+                                return (valid(seen) and not any(grid._intersecting_polygons(a, b))
+                                        and grid.zones_clear(a, b, hazards, escape=True, tight=True))
+
                             self.walk_to(*planner.transform(bend, mirror), radius=3, until=arrived, sidestep=False,
-                                         timeout=min(1.0, remaining))
+                                         timeout=min(1.0, remaining), step_ok=pulse_clear, short_guarded=True)
                             current = self.obs()
                             if not valid(current):
                                 break
