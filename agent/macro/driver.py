@@ -1519,6 +1519,8 @@ class Macro:
                 return name in (seen.get("screens") or ()) and self._geometry_visit(seen) == visit
 
             button = styx.BLOCKING_SCREENS[name]
+            if name == styx.RUN_CLEAR:
+                button = styx.RUN_CLEAR_CLICKS[attempt // 2 % len(styx.RUN_CLEAR_CLICKS)]
             if attempt % 2 and button is not None:
                 self.click_ui(*button, ready=showing)
             else:
