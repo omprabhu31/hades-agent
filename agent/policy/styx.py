@@ -69,6 +69,10 @@ _HELD = 0.15  # a dart this much later than its pose says has no date
 _STONE_WORN = 0.5  # health of a stone: destroyed ones were last seen below it, burnt-out ones above (live119)
 _SAME_STONE = 60.0  # they lie still
 _AMMO_FUSE = 5.1  # AttackAndDie waits 0.1 before the five it counts down
+_URN = "HadesTombstone"
+_HANDS_REACH, _HANDS_SCALE = 380.0, 0.55
+_HANDS_LIVE = 0.3 + 1.0  # fuse and blast duration in EnemyProjectiles.sjson
+_HANDS_APPROACH = 600.0
 
 
 @dataclass
@@ -131,6 +135,11 @@ class StyxFights:
         self._ammo: dict = {}  # id -> (first seen, place, health, whether it had only just appeared then)
         self._ammo_at = -math.inf  # when he last looked for them
         self._rings: list = []  # (place, when it began, how far it grows)
+        self._urns: dict = {}
+        self._hands: list = []  # (place, when the urn broke on screen)
+        self._urns_at = -math.inf
+        self.urn_escape: list = []
+        self.wall_dash_offer = None  # (melee zone, seconds until contact)
 
     # What is drawn -------------------------------------------------------
 
@@ -470,6 +479,32 @@ class StyxFights:
             known = self._ammo.get(ident, (now, None, 0.0, gap < 0.4 and drawn(_place(unit), before=True)))
             self._ammo[ident] = known[0], _place(unit), unit.get("hpFrac") or 0.0, known[3]
 
+    def _watch_urns(self, now, breakables, drawn) -> None:
+        """A green urn breaking in view is the warning for the hands."""
+        self._hands = [(place, broke) for place, broke in self._hands if now - broke < _HANDS_LIVE]
+        if breakables is None:
+            self._urns.clear()  # a missing observation cannot confirm the break
+            return
+        visible = {}
+        for unit in breakables:
+            if unit.get("name") == _URN and unit.get("id") is not None:
+                place = _place(unit)
+                if place is not None and drawn(place):
+                    visible[unit["id"]] = place
+        if now - self._urns_at <= 0.25:
+            self._hands.extend((place, now) for ident, place in self._urns.items()
+                               if ident not in visible and drawn(place))
+        self._urns, self._urns_at = visible, now
+
+    def _hand_zones(self, position):
+        zones = []
+        reach = _HANDS_REACH + HERO
+        for place, _ in self._hands:
+            distance = math.hypot(position[0] - place[0], (position[1] - place[1]) / _HANDS_SCALE)
+            if distance <= _HANDS_APPROACH:
+                zones.append(self._zone(place, reach, y_scale=_HANDS_SCALE))
+        return zones
+
     # What to do ----------------------------------------------------------
 
     @staticmethod
@@ -483,14 +518,17 @@ class StyxFights:
         return min(last, first + step + 0.02) if last - first >= step + 0.02 else (first + last + step) / 2
 
     def look(self, now, step, position, units, lost_sight, dash_ready_in, box=None, drawn=lambda place, before=False: True,
-             open_ways=lambda: range(8)):
+             open_ways=lambda: range(8), breakables=None):
         """Zones to keep out of, and whether only a dash still helps.
 
         `units` are the enemies the bridge lists, `lost_sight` tells which of
         them the hero cannot see, `dash_ready_in(s)` whether he can dash by then,
         `box` the part of the picture in which he can, and `drawn(place)`
-        whether a thing lying there shows, which reaches farther."""
+        whether a thing lying there shows, which reaches farther. An empty
+        `breakables` list records a view of the floor with no urns left."""
         self.fan, self._now, self.dash_for = None, now, math.inf
+        self.urn_escape = []
+        self.wall_dash_offer = None
         if position is None:
             return [], False
         before, self._step_from = self._step_from, (now, position)
@@ -501,6 +539,7 @@ class StyxFights:
         him = next((unit for unit in seen.values() if unit.get("name") == HADES), None)
         self._watch_hades(now, him, box)
         self._watch_ammo(now, units, drawn)
+        self._watch_urns(now, breakables, drawn)
         self._follow(now, step, position, seen, box)
         zones, due, blows = [], False, []
         for attack in self.attacks.values():
@@ -511,14 +550,22 @@ class StyxFights:
                 zones.extend(beams)
                 due |= urgent
             elif not attack.held:
-                blows.extend(self._blows(attack, position, now))
+                melee = attack.name == HADES and attack.kind in ("spin", "arc", "thrust", "combo")
+                blows.extend((blow, melee) for blow in self._blows(attack, position, now))
         self._skulls = [skull for skull in self._skulls if now <= skull.launch + self._lasts(skull)]
         for skull in self._skulls:
-            blows.extend(self._blows(skull, position, now))
+            blows.extend((blow, False) for blow in self._blows(skull, position, now))
         rings, ring_due = self._ring_ways(position, now, step, open_ways, dash_ready_in)
         zones.extend(rings)
         due |= ring_due
-        for blow in blows:
+        inside_windup = False
+        # A wall-stopped dash may leave him in melee reach. It is only useful
+        # if there is no persistent hazard waiting for the protection to end.
+        wall_dash_safe = (not self._rings and not self._hands and not rings
+                          and not any(a.kind == "beam" for a in self.attacks.values())
+                          and not any(fresh and since + _AMMO_FUSE <= now + _DASH[1]
+                                      for since, _, _, fresh in self._ammo.values()))
+        for blow, melee in blows:
             if blow.left < -0.05 - blow.lasts:
                 continue
             gap = blow.zone.clearance(position, position)
@@ -527,10 +574,18 @@ class StyxFights:
             latest = self._latest(blow.lasts, step)
             urgent = inside and blow.left <= latest + blow.early
             due |= urgent
+            if wall_dash_safe and melee and urgent and blow.left >= 0:
+                self.wall_dash_offer = blow.zone, blow.left
             if inside and (blow.follows or walk >= blow.left - step):
                 self.dash_for = min(self.dash_for, blow.left)
             # Too deep to walk out: the dash is for the blow. Until then he fights on.
             if (not inside or urgent or blow.left <= _HOLD or walk < blow.left - step
                     or blow.leave or not dash_ready_in(blow.left - latest)) and (urgent or not blow.follows):
                 zones.append(blow.zone)
+            elif blow.left > _HOLD and not blow.follows:
+                inside_windup = True
+        # An existing dodge keeps its route and dash. An urn steers the walk
+        # when there is no other attack to dodge at this decision.
+        if not due and not inside_windup and all(zone.clearance(position, position) >= 1 for zone in zones):
+            self.urn_escape = self._hand_zones(position)
         return zones, due

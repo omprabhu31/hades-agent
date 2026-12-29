@@ -3,6 +3,7 @@ import math
 
 import pytest
 
+import agent.policy.heuristic as heuristic
 from agent.env.actions import ATTACK, CAST, DASH, IDLE, SPECIAL
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
@@ -461,6 +462,212 @@ def test_near_him_the_eighteen_beams_leave_no_gap():
     beams, middle = watch(row, at=(200.0, 0.0))[0]
     assert beams.margin >= 24 + 35  # never thinner than a beam and the hero
     assert not middle.normals and middle.margin == 340  # and the way out leads away from him
+
+
+@pytest.mark.parametrize("room", ["D_Boss01", "D_Combat01", "C_Boss01"])
+def test_he_walks_away_from_a_green_urn_he_saw_break(room):
+    policy = HeuristicPolicy(infer_stalls=False)
+    urn = {"id": 2, "name": "HadesTombstone", "x": 250.0, "y": 0.0}
+    boss = unit(at=(190.0, 0.0))
+    for _ in range(5):
+        act(policy, boss, room=room, breakables=[urn])
+    move, button, _ = act(policy, boss, room=room, breakables=[])
+    if room == "D_Boss01":
+        assert (move, button) == (5, IDLE)
+        assert policy._styx.urn_escape
+    else:
+        assert not policy._styx._hands
+
+
+@pytest.mark.parametrize("breakables", [[], None])
+def test_an_urn_leaving_the_picture_or_list_does_not_send_hands(breakables):
+    watch = Watch()
+    urn = {"id": 2, "name": "HadesTombstone", "x": 250.0, "y": 0.0}
+    watch.fights.look(0.1, STEP, (0.0, 0.0), [], lambda ident: False, lambda seconds: True,
+                      breakables=[urn])
+    watch.fights.look(0.2, STEP, (0.0, 0.0), [], lambda ident: False, lambda seconds: True,
+                      drawn=lambda place: breakables is None, breakables=breakables)
+    zones, due = watch.fights.look(0.3, STEP, (0.0, 0.0), [], lambda ident: False, lambda seconds: True,
+                                   breakables=[])
+    assert not zones and not due
+    assert not watch.fights.urn_escape
+
+
+def test_a_due_spin_keeps_its_escape_when_an_urn_breaks():
+    watch = Watch()
+    urn = {"id": 2, "name": "HadesTombstone", "x": 250.0, "y": 0.0}
+    spin = unit(pose="HadesSpinPreview", ago=0.7)
+    watch.fights.look(0.7, STEP, (0.0, 0.0), [], lambda ident: False, lambda seconds: True,
+                      breakables=[urn])
+    zones, due = watch.fights.look(0.8, STEP, (0.0, 0.0), [spin], lambda ident: False, lambda seconds: True,
+                                   breakables=[])
+    assert watch.fights._hands
+    assert due
+    assert len(zones) == 1 and zones[0].origin != (250.0, 0.0)
+    assert not watch.fights.urn_escape
+
+
+def test_hands_stay_live_behind_the_front_until_the_blast_ends():
+    watch = Watch()
+    urn = {"id": 2, "name": "HadesTombstone", "x": 100.0, "y": 0.0}
+    watch.fights.look(0.1, STEP, (0.0, 0.0), [], lambda ident: False, lambda seconds: True,
+                      breakables=[urn])
+    watch.fights.look(0.2, STEP, (0.0, 0.0), [], lambda ident: False, lambda seconds: True,
+                      breakables=[])
+    assert watch.fights.urn_escape
+    watch.fights.look(1.49, STEP, (0.0, 0.0), [], lambda ident: False, lambda seconds: True,
+                      breakables=[])
+    assert watch.fights.urn_escape
+    watch.fights.look(1.51, STEP, (0.0, 0.0), [], lambda ident: False, lambda seconds: True,
+                      breakables=[])
+    assert not watch.fights.urn_escape
+
+
+@pytest.mark.parametrize("gap, expected", [(0.24, True), (0.26, False)])
+def test_an_urn_break_needs_two_recent_views(gap, expected):
+    fights = StyxFights(_RangedZone, _StoneRing)
+    urn = {"id": 2, "name": "HadesTombstone", "x": 100.0, "y": 0.0}
+    fights.look(0.0, STEP, (0.0, 0.0), [], lambda ident: False, lambda seconds: True, breakables=[urn])
+    fights.look(gap, STEP, (0.0, 0.0), [], lambda ident: False, lambda seconds: True, breakables=[])
+    assert bool(fights.urn_escape) == expected
+
+
+def test_hands_use_the_urn_ellipse_and_can_overlap_a_safe_styx_zone():
+    fights = StyxFights(_RangedZone, _StoneRing)
+    urn = {"id": 2, "name": "HadesTombstone", "x": 0.0, "y": 0.0}
+    spin = unit(at=(1200.0, 0.0), pose="HadesSpinPreview", ago=0.1)
+    fights.look(0.1, STEP, (0.0, 0.0), [spin], lambda ident: False, lambda seconds: True, breakables=[urn])
+    zones, due = fights.look(0.2, STEP, (0.0, 0.0), [spin], lambda ident: False, lambda seconds: True, breakables=[])
+    assert zones and not due
+    zone, = fights.urn_escape
+    assert zone.clearance((0.0, 224.0), (0.0, 224.0)) < 1
+    assert zone.clearance((0.0, 232.0), (0.0, 232.0)) > 1
+    assert zone.clearance((410.0, 0.0), (410.0, 0.0)) < 1
+
+
+def test_approach_cannot_walk_into_an_urn_burst_from_outside():
+    urn = {"id": 2, "name": "HadesTombstone", "x": 430.0, "y": 0.0}
+    boss = unit(at=(690.0, 0.0))
+    with_urn = HeuristicPolicy(infer_stalls=False)
+    without_urn = HeuristicPolicy(infer_stalls=False)
+    for _ in range(5):
+        act(with_urn, boss, breakables=[urn])
+        act(without_urn, boss, breakables=[])
+    assert act(without_urn, boss, breakables=[])[0] == 1
+    move, button, _ = act(with_urn, boss, breakables=[])
+    assert move != 1 and button != DASH
+
+
+def test_one_broken_urn_does_not_set_off_the_other():
+    fights = StyxFights(_RangedZone, _StoneRing)
+    left = {"id": 2, "name": "HadesTombstone", "x": -250.0, "y": 0.0}
+    right = left | {"id": 3, "x": 250.0}
+    fights.look(0.1, STEP, (0.0, 0.0), [], lambda ident: False, lambda seconds: True, breakables=[left, right])
+    fights.look(0.2, STEP, (0.0, 0.0), [], lambda ident: False, lambda seconds: True, breakables=[right])
+    assert [zone.origin for zone in fights.urn_escape] == [(-250.0, 0.0)]
+
+
+def test_urn_retreat_yields_inside_a_spin_that_is_still_winding_up():
+    fights = StyxFights(_RangedZone, _StoneRing)
+    urn = {"id": 2, "name": "HadesTombstone", "x": 250.0, "y": 0.0}
+    spin = unit(at=(200.0, 0.0), pose="HadesSpinPreview", ago=0.0)
+    fights.look(0.1, STEP, (0.0, 0.0), [spin], lambda ident: False, lambda seconds: True, breakables=[urn])
+    zones, due = fights.look(0.2, STEP, (0.0, 0.0), [spin], lambda ident: False, lambda seconds: True, breakables=[])
+    assert not zones and not due
+    assert fights._hands and not fights.urn_escape
+
+
+def test_a_blocked_urn_retreat_yields_to_a_swing(monkeypatch):
+    policy = HeuristicPolicy(infer_stalls=False)
+    urn = {"id": 2, "name": "HadesTombstone", "x": 250.0, "y": 0.0}
+    boss = unit(at=(190.0, 0.0))
+    evade = policy._evade_ranged
+
+    def blocked(threats, *args, **kwargs):
+        if threats and kwargs.get("reserve_dash"):
+            return 0, IDLE, 0
+        return evade(threats, *args, **kwargs)
+
+    monkeypatch.setattr(policy, "_evade_ranged", blocked)
+    for _ in range(5):
+        act(policy, boss, breakables=[urn])
+    assert act(policy, boss, breakables=[])[1] == ATTACK
+
+
+@pytest.mark.parametrize("scene, expected", [
+    ("spin due", True), ("thrust due", True), ("arc due", True),
+    ("early", False), ("begun", False), ("skull", False), ("rat", False),
+    ("hands", False), ("ring", False), ("beam", False), ("stone soon", False), ("stone later", True),
+])
+def test_wall_dash_offer_requires_imminent_melee_and_no_persistent_hazard(scene, expected):
+    fights = StyxFights(_RangedZone, _StoneRing)
+    pose, age = {
+        "thrust due": ("HadesBattleBidentFlurry_Start", 0.3),
+        "arc due": ("HadesBattleAttackArcOne_Start", 0.6),
+        "early": ("HadesSpinPreview", 0.24),
+        "begun": ("HadesSpinPreview", 0.8),
+        "skull": ("HadesBattleAttackRange_StartHold", 0.5),
+        "rat": ("EnemyRatThugAttackBite_Start", 0.45),
+    }.get(scene, ("HadesSpinPreview", 0.65))
+    units = [unit(name="RatThug" if scene == "rat" else "Hades", pose=pose, ago=age)]
+    if scene == "hands":
+        fights._hands.append(((300.0, 0.0), 0.8))
+    if scene == "ring":
+        fights._rings.append(((900.0, 0.0), 0.8, 1600.0))
+    if scene == "beam":
+        units.append(unit(pose="HadesBattleCastBeam_Start") | {"id": 9})
+    if scene.startswith("stone"):
+        age = 4.9 if scene == "stone soon" else 4.0
+        fights._ammo[9] = 1.0 - age, (1250.0, 0.0), 1.0, True
+        units.append(unit(name="HadesAmmo", at=(1250.0, 0.0)) | {"id": 9})
+    zones, due = fights.look(1.0, STEP, (0.0, 0.0), units, lambda _: False, lambda _: True, breakables=[])
+    assert bool(fights.wall_dash_offer) == expected
+    if expected:
+        zone, left = fights.wall_dash_offer
+        assert due and zone in zones and 0 <= left <= 0.15
+
+
+@pytest.mark.parametrize("obstacle, button", [
+    ("wall", DASH), ("pit", IDLE), ("other attack", IDLE), ("not ready", IDLE), ("other room", IDLE),
+    ("trap", IDLE), ("shot", IDLE), ("fuse", IDLE), ("worse heading", IDLE), ("no wall", IDLE),
+    ("20 to walk", IDLE), ("50 to walk", IDLE), ("late walk", DASH),
+])
+def test_wall_stopped_hades_dash_requires_a_safe_exit_and_time_to_use_it(monkeypatch, obstacle, button):
+    class Arena:
+        geometry = {"gap_polygons": []}
+
+        def terrain_step_clear(self, start, end, **options):
+            length = math.dist(start, end)
+            return length < 130.0 and (obstacle != "worse heading" or end[0] < -0.5 * length)
+
+        def _intersecting_polygons(self, start, end, *, kind):
+            return [object()] if obstacle != "no wall" and math.dist(start, end) >= 130.0 else []
+
+    policy = HeuristicPolicy(infer_stalls=False)
+    frame = obs(room="D_Combat01" if obstacle == "other room" else "D_Boss01")
+    policy.act(frame)
+    assert policy._protective_dash_ready
+    wall = Arena()
+    monkeypatch.setattr(policy._combat_approach, "terrain_view", lambda _: (None, wall, (True, None)))
+    if obstacle == "pit":
+        monkeypatch.setattr(heuristic, "gap_step_clear", lambda *args: False)
+    if obstacle == "trap":
+        monkeypatch.setattr(heuristic, "_beam_step_clear", lambda start, end, *_: math.dist(start, end) < 200)
+    if obstacle == "not ready":
+        policy._dash_wait = 2
+    if obstacle == "shot":
+        policy._shot_zones = [_RangedZone((500.0, 0.0), 100.0)]
+    hazards = [(100.0, 100.0, 0.0, {"name": "BlastCubeFused", "fusing": True})] if obstacle == "fuse" else []
+    margin = {"20 to walk": 170.0, "50 to walk": 200.0, "late walk": 170.0}.get(obstacle, 500.0)
+    threat = _RangedZone((-150.0, 0.0), margin)
+    threats = [threat]
+    if obstacle == "other attack":
+        threats.append(_StoneRing((150.0, 0.0), 125.0, start=(0.0, 0.0), front=50.0))
+    policy._styx.wall_dash_offer = threat, 0.04 if obstacle == "late walk" else 0.14
+    action = policy._evade_ranged(threats, frame, (0.0, 0.0), 0.0, [], hazards, [], True)
+    assert action[1] == button
+    if obstacle.endswith("to walk"):
+        assert action[0] == 1
 
 
 def test_the_two_skulls_thrown_aside_are_dodged_only_where_they_can_turn_to():
