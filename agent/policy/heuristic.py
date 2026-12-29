@@ -10309,6 +10309,8 @@ class HeuristicPolicy:
                     or len(strikes) > 1 and strikes[0].left > _SPIN_COVER):
                 return None
             others = [(zone, gap) for zone, gap in zip(threats, initial) if not isinstance(zone, _SpinStrike)]
+            if any(gap < 1 for _, gap in others):
+                return None  # the ordinary dash gets him out of that one too
             way = theseus_spin.carried(strikes[-1].left)
             # Where he will be, and where he is if the hero should stop him.
             seen = self._spin.seen
@@ -10316,13 +10318,14 @@ class HeuristicPolicy:
             options = []
             for move in moves:
                 end = theseus_spin.reach(position, move, way, floor_clear)
-                if (dash_score(move) is None and (
+                free = dash_score(move) is not None
+                if (not free and (
                         landings or landing_fuses or not no_gap(move, self.config.dash_distance * _LANDING_FRACTIONS[-1])
                         or not _beam_step_clear(position, end, zones, fuses))
-                        or any(zone.clearance(end, end) < min(1.0, gap) for zone, gap in others)):
+                        or any(zone.clearance(end, end) < 1 for zone, _ in others)):
                     continue
-                options.append((round(min(theseus_spin.room(end, boss) for boss in bosses), 2),
-                                math.cos((move - 1 - away) * SECTOR_ANGLE), move))
+                space = min(theseus_spin.room(end, boss) for boss in bosses)
+                options.append((space >= 1, round(space, 2), free, math.cos((move - 1 - away) * SECTOR_ANGLE), move))
             return max(options)[-1] if options else None
 
         def spin_walk(chosen):
@@ -10343,7 +10346,8 @@ class HeuristicPolicy:
                 if best >= theseus_spin.ENOUGH:
                     break
                 if (move == chosen or (rank := walk_score(move, pairs=others)) is None or rank < before
-                        or bull is not None and theseus_spin.past(position, move, spin.left, unit_position(bull))):
+                        or bull is not None and theseus_spin.past(
+                            position, move, spin.left + theseus_spin.ORDER + theseus_spin.DASH_LAG, unit_position(bull))):
                     continue
                 gain = after(move, best=best + _SPIN_BETTER)
                 if gain > best + _SPIN_BETTER:

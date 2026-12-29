@@ -447,3 +447,37 @@ def test_the_walk_reckons_with_the_wall_behind_him():
         assert theseus_spin.after_walk((0.0, 0.0), start, 1, 0.1, shut.terrain_step_clear) != cut
     finally:
         theseus_spin.lunge = monkey
+
+
+def dash_from(monkeypatch, walls, *others):
+    """The dash with Theseus north of him, his second strike farther off, and `others` about."""
+    policy = on_floor(monkeypatch, *walls)
+    policy._frame_room, policy._game_now = ("C_Boss01", 36), 0.7
+    policy._spin = heuristic._Spin(0.0, (0.0, -350.0), axis=0.0)
+    strikes = [heuristic._SpinStrike(place, heuristic._SPIN_REACH, y_scale=heuristic._SPIN_FLAT, left=left)
+               for place, left in (((0.0, -240.0), 0.1), ((0.0, -350.0), 0.3))]
+    him = theseus(0.7, (0.0, -350.0), -math.pi / 2)
+    row = [(math.hypot(him["x"], him["y"]), him["x"], him["y"], him)]
+    return policy._evade_ranged([*strikes, *others], {"room": {"name": "C_Boss01", "depth": 36}}, (0.0, 0.0), 0.0, row,
+                                [], [], True, reserve_dash=False)
+
+
+def test_an_open_dash_goes_before_one_into_a_wall_that_gets_as_far(monkeypatch):
+    move, button, _ = dash_from(monkeypatch, (-9000.0, 20.0))
+    assert button == DASH and move in (1, 5)
+
+
+def test_a_dash_does_not_stay_in_another_attack(monkeypatch):
+    other = heuristic._RangedZone((0.0, -150.0), 250.0)
+    move, button, _ = dash_from(monkeypatch, (-9000.0, 20.0), other)
+    dx, dy = combat_direction(move - 1)
+    end = 265 * dx, 265 * dy
+    assert button == DASH and dy <= 0.01 and other.clearance(end, end) >= 1
+
+
+def test_the_walk_past_asterius_counts_on_until_the_dash(monkeypatch):
+    asked = []
+    past = theseus_spin.past
+    monkeypatch.setattr(theseus_spin, "past", lambda *args: asked.append(args[2]) or past(*args))
+    test_the_walk_in_the_wind_up_does_not_lead_into_asterius(monkeypatch)
+    assert asked and asked[0] > 0.6  # 0.5 s to the launch, and the time to the dash after it

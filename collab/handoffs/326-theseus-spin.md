@@ -1,5 +1,5 @@
 # 326: Theseus' spin, the second strike
-Status: DONE, reviewed by Claude, fixes in; second review (Antigravity) to come
+Status: DONE, merged (reviewed by Claude and Antigravity); live check open
 Owner: Claude (taken over from Codex, which ran out of usage)
 
 ## Goal
@@ -74,3 +74,11 @@ Fixes by the lead, in the commit after it:
 After the fixes, the reviewer's run of the model over all nine sessions: 14 of 205 spins hit (old policy 47, before the fixes 15); live124 4 (old 4).
 
 The reviewer varied the model: the gain holds each time, but depends on the delay from an order to its effect: at 0.08 s instead of 0.04 s 77 hits against 103. Expect less live than the model shows. The replay of two whole fights (4,074 decisions) differs in 138, all during a spin.
+
+### Second review, by Antigravity of `94b53ada` (29 December): merge after fixes
+Its own model on all 205 recorded spins, with the delay from order to effect and whether the lunge stops at the hero varied: second strikes down by 65 to 78% in all six cases; hits in all 47 to 14 at 0.04 s, 63 to 33 at 0.06 s, 103 to 76 at 0.08 s. What is left at the longer delays are first strikes, where nothing changes. Mirrored rooms and all eight headings are right. Fixes by the lead, tested, not reviewed again:
+1. While he is in another attack's zone too, the ordinary dash decides (as with the walk); a dash cut short by a wall could have left him in it.
+2. Of two dashes that get as far, the open one goes before the one into a wall, and one that gets clear before one that nearly does.
+3. The walk past Asterius is looked at until the dash, not only until the launch.
+
+After them: 14 of 205 in the first reviewer's model. Left: `spin_dash` plans with the full lunge where a wall would stop Theseus; the tests do not cover every guard (shots, floor unknown, the 0.22 s limit); before the first picture a spin's row is read (older than this, from 229).
