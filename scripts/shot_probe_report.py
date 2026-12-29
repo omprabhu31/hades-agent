@@ -124,6 +124,18 @@ WEAPONS["SawTrapWeapon"] = {
     "speed": 700.0, "accel": 0.0, "max_speed": 700.0,
     "range": 9999.0, "fuse": 8.0, "homing": False, "spread": 0.0, "offset_z": 40.0,
 }
+# The three waves of a side head of the Hydra (EnemyWeapons.sjson:918,
+# EnemyProjectiles.sjson:1730), handoff 327. "aim" as for the Wave-Makers' waves:
+# PreAttackEndDuration. "floor": see pellet_angles and start_share.
+# The drawing's OffsetZ is WaveFistFx's.
+WEAPONS["HydraRoar"] = {
+    "kind": "wave", "barrel": 0, "pellets": 3, "fan": 10.0, "order": "engine",
+    "speed": 300.0, "accel": 450.0, "max_speed": math.inf, "delay": 0.08,
+    "range": 1600.0, "fuse": 8.5, "homing": False, "spread": 0.0,
+    "offset_z": 60.0, "aim": 0.5, "floor": True,
+}
+FLOOR_Y = 0.65  # ProjectileAngleOffsetScaleY of HydraRoar: how flat the tilted floor is drawn
+SLANT = 0.35    # and how much a length straight up or down it loses
 
 PART_C = (
     ("Witch", "LightRangedWeapon"),
@@ -139,6 +151,7 @@ PART_C = (
     ("Circle radial", "SpreadShotMinibossRadial"),
     ("Ballista", "ArcherTrapWeapon"),
     ("Saw blade", "SawTrapWeapon"),
+    ("Side Roar", "HydraRoar"),
 )
 MIN_DEATHS = 50
 MIN_NOT_ON_HERO = 20
@@ -491,9 +504,14 @@ def fan_offsets(pellets, fan, order):
 
 
 def pellet_angles(spec, facing, fire_index, order="symmetric"):
-    """`order` is for weapons whose own order is not known from the game files."""
+    """`order` is for weapons whose own order is not known from the game files.
+
+    A "floor" weapon's fan lies on the tilted floor, so its angles are drawn flatter."""
     offsets = fan_offsets(spec["pellets"], spec["fan"], spec.get("order", order))
     angles = [facing + offset for offset in offsets]
+    if spec.get("floor"):
+        angles = [math.degrees(math.atan2(FLOOR_Y * math.sin(math.radians(angle)), math.cos(math.radians(angle))))
+                  for angle in angles]
     index = _num(fire_index)
     if index is None:
         return list(enumerate(angles))
@@ -506,7 +524,14 @@ def pellet_angles(spec, facing, fire_index, order="symmetric"):
 def barrel_length(spec, angle, full=False):
     if full:
         return spec["barrel"]
-    return spec["barrel"] * (1.0 - 0.35 * abs(math.sin(math.radians(angle))))
+    return spec["barrel"] * (1.0 - SLANT * abs(math.sin(math.radians(angle))))
+
+
+def start_share(spec, angle):
+    """The share of its speed a shot drawn along `angle` starts with. Only a
+    "floor" weapon starts slower up and down the picture; its acceleration is
+    the same every way (handoff 327)."""
+    return 1.0 - SLANT * abs(math.sin(math.radians(angle))) if spec.get("floor") else 1.0
 
 
 def aim_angle(spec, launch, path, times=None):
@@ -562,10 +587,10 @@ def link_chained(launches, visits=()):
             launch["_first"] = last.pop((owner, launch["weapon"]))
 
 
-def wave_contact(spec, launch, t, path, times=None):
+def wave_contact(spec, launch, t, path, times=None, index=0):
     """At a hit: (gap between the wave's front edge and the hero's body, how far
     he is to its side), or None. The gap is 0 when the front has just met him."""
-    flown = fly(spec, launch, 0, t, path, times=times, cap=False)
+    flown = fly(spec, launch, index, t, path, times=times, cap=False)
     hero = hero_at(path, t, times)
     if flown is None or hero is None:
         return None
@@ -584,12 +609,12 @@ def score_wave_hits(hits, launches, path, times):
         if spec is None or spec["kind"] != "wave" or t is None:
             continue
         near = []
-        for launch in launches:
+        for launch, index in ((launch, index) for launch in launches for index in range(spec["pellets"])):
             t0 = _num(launch.get("t"))
             if (launch.get("weapon") != hit["weapon"] or t0 is None
                     or not 0 < t - t0 < range_time(spec) + SNAP_SLACK):
                 continue
-            contact = wave_contact(spec, launch, t, path, times)
+            contact = wave_contact(spec, launch, t, path, times, index)
             if contact is not None:
                 near.append((abs(contact[0]) + contact[1], t - t0, contact))
         rows.append((hit["weapon"], *min(near)[1:]) if near else (hit["weapon"], None, None))
@@ -597,12 +622,12 @@ def score_wave_hits(hits, launches, path, times):
 
 
 def range_time(spec):
-    """Seconds from the launch to the end of the range."""
+    """Seconds from the launch to the end of the range, the slowest way for a "floor" weapon."""
     if not spec["speed"]:
         return spec["fuse"]
     if spec["max_speed"] <= spec["speed"]:
         return spec["range"] / spec["speed"]
-    v, a, reach = spec["speed"], spec["accel"], spec["range"]
+    v, a, reach = spec["speed"] * start_share(spec, 90.0), spec["accel"], spec["range"]
     return spec.get("delay", 0.0) + (math.sqrt(v * v + 2 * a * reach) - v) / a
 
 
@@ -640,7 +665,7 @@ def fly(spec, launch, fire_index, until_t, path, order="symmetric", full_barrel=
     y += barrel * dy
     chosen = pellet_angles(spec, facing, fire_index, order)
     angle = chosen[0][1]
-    speed = spec["speed"]
+    speed = spec["speed"] * start_share(spec, angle)
     travelled = 0.0
     t0 += pellet_delay(spec, chosen[0][0])
     t = t0 + spec.get("delay", 0.0)

@@ -8,6 +8,7 @@ from agent.env.actions import DASH
 from agent.env.shot_view import BOX, ROARS, WEAPONS, ShotView
 from agent.macro import planner
 from agent.policy import HeuristicPolicy, roar_waves
+from scripts import shot_probe_report as report
 from tests.test_dart_rows import act, warm
 from tests.test_hydra import FAR, ROAR, fight, step, wave
 from tests.test_shot_view import WITCH, Game, Grid, launch
@@ -29,6 +30,22 @@ def roar(**fields):
 def shots(game, t):
     game.until(t)
     return {shot.index: shot for shot in game.view.shots}
+
+
+@pytest.mark.parametrize("hero", [(0, 0), (-900, -700), (-400, 800), (-1700, 300)])
+def test_the_model_is_the_one_the_probe_report_scores(grid, hero):
+    spec, weapon = report.WEAPONS[NAME], ROARS[NAME]
+    assert WEAPONS[NAME] is weapon
+    assert (weapon.barrel, weapon.speed, weapon.range, weapon.fuse, weapon.delay, weapon.acceleration, weapon.aim,
+            weapon.floor) == tuple(spec[key] for key in (
+                "barrel", "speed", "range", "fuse", "delay", "accel", "aim", "floor"))
+    game, path = Game(roar(), x=hero[0], y=hero[1]), [(0.0, *hero), (20.0, *hero)]
+    found = shots(game, 12.0)
+    assert set(found) == {0, 1, 2}
+    for index, shot in found.items():  # two separate calculations of the place
+        x, y, alive, angle = report.fly(spec, roar(), index, game.t, path)
+        assert alive and math.dist(shot.at(game.t), (x, y)) < 3
+        assert (shot.angle - angle + 180) % 360 - 180 == pytest.approx(0, abs=1e-6)
 
 
 def test_the_waves_go_to_where_he_was_half_a_second_before_and_not_along_the_facing(grid):

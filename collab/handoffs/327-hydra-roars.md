@@ -20,7 +20,7 @@ Fewer HP lost to the waves of the Hydra's Wavemakers, without fewer swings a min
 - Tests that fail without the change; pyflakes clean; p99 of a decision not more than 1 ms up.
 - A live check with base, pass and revert bars.
 ## Decision (lead, 2026-12-29)
-The implementer may edit `agent/env/shot_view.py` for `HydraRoar` only: all six gates of 163 as they stand, the plain box (810 by 350) and not the wider one, first the log check on existing logs (they count as a session that only logs, as in 196), then a clip check in at least two fights. The main head's Roars stay out of the code. Scope widened to `scripts/shot_rows_replay.py`.
+The implementer may edit `agent/env/shot_view.py` for `HydraRoar` only: all six gates of 163 as they stand, the plain box (810 by 350) and not the wider one, first the log check on existing logs (they count as a session that only logs, as in 196), then a clip check in at least two fights. The main head's Roars stay out of the code. Scope widened to `scripts/shot_rows_replay.py`, and later the same day to `scripts/shot_probe_report.py` and its tests: the project's own check must pass before a weapon gives rows.
 
 ## Report
 Scripts and outputs: `runtime/analysis/327/claude/`.
@@ -55,7 +55,18 @@ live118, live120, live124 and live126, 59 hits, 592 HP: followed but no dash ask
 | live120 to live127 (not used for it) | 21 | 31 |
 | Limit | 40 | 80 |
 
-Only 6 of these died before 1.9 s; with the rule they are 2 to 3 units off. `shot_probe_report.py` itself (`score.py` adds the weapon) has no rule for the slower start: median 34 to 41, 90th percentile 179 to 200 in three groups of sessions, so **as it stands the report fails the weapon**. It joined all deaths and found no ghosts. The numbers in the table are from my script, not from the report. The report's file is outside the scope.
+Only 6 of these died before 1.9 s; with the rule they are 2 to 3 units off.
+
+**The project's own check** (`scripts/shot_probe_report.py`). At first it failed the weapon (90th percentile 179 to 200), because it had no rule for the slower start. The lead widened the scope to it (2026-12-29). It now knows a weapon marked `floor`, only `HydraRoar`: the fan flattened by 0.65, and a start of 1 - 0.35 |sin| of the drawn direction. It works the place out from the launch and his path by its own code and compares it with the recorded death; nothing comes from `ShotView`. The limits are as they were.
+
+| `HydraRoar` | Launches | Deaths joined | Scored | Median | 90th percentile | Ghosts | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| live120 to live127 (not used for the fit) | 145 | 435 of 435 | 417 | 21.7 | 31.7 | none | log limits met |
+| live112 to live115 (fitted) | 115 | 345 of 345 | 320 | 18.4 | 31.5 | none | log limits met |
+
+The deaths left out (18 and 25) were deflected. 414 of the 417 flew for over 1 s, nearly all to the end of their range, so the log says little about the middle of a flight: the clip check covers that. live122 has no such fight.
+
+Other weapons: the script before and after on the whole logs of live122 and live123. Only the `HydraRoar` lines, its new "Side Roar" candidates and the two counts of skipped candidates that include them differ. The scores of the other weapons, nine of them with a model in live123, are the same to the last digit.
 
 **Clip check** (`clip.py`, `mask.py`): the wave's pink within 40 units of the point.
 
@@ -73,7 +84,7 @@ The neighbouring waves of the fan are part of the last column.
 - `shot_view.py`: `ROARS` (`HydraRoar`, kind `roar`), all gates, plain box, not with a boon of Demeter. New for this weapon only: a fan laid out on the floor and the slower start.
 - `roar_waves.py`: follows the rows and measures a wave's speed and direction from them.
 - `heuristic.py`: a drawn wave is a lane, with a dash 0.3 s before it arrives. It takes the place of its own one of the three waves followed from a cue. A side head's Roar uses the facing from before the cue.
-- `shot_rows_replay.py`: `--roars`. `tests/test_roar_rows.py`: 24 tests; 15 deliberate faults, all caught.
+- `shot_rows_replay.py`: `--roars`. `shot_probe_report.py`: the weapon, and the `floor` rules for it. `tests/test_roar_rows.py`: 28 tests, one of which holds the model equal to the report's; 15 deliberate faults, all caught.
 
 ### 5. Gain and cost
 Closed-loop model (`sim.py`): the recorded fights, heads, launch times and map, the hero driven by the policy, only the side heads' waves hurt. Its hit rule gives 5, 7 and 6 hits on the recorded path of three fights with 4, 7 and 4 recorded. Three starts a fight. Boons with Demeter's name are taken out, so that the rows work; live126's boons of hers have other names and stayed, so its fight had no rows. Mean over the fights and its standard error.
