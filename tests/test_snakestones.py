@@ -466,3 +466,49 @@ def test_a_loss_that_is_explained_does_not_count_towards_an_unseen_fan(monkeypat
         monkeypatch.setattr(policy._fans, "pierced", lambda *_: False)
         policy.act(obs)
         assert len(asked) == step
+
+
+def watch_edge(fans, now, hero, *enemies, lost=(), gone=(), fell=False):
+    fans.observe(1, now, hero, enemies, lambda ident: ident in lost, lambda place: fell, lambda ident: ident in gone)
+
+
+def test_a_crystal_at_the_pictures_edge_is_blamed_where_it_stands():
+    """live131, D_Combat06: his cast threw it to the edge, and it fired from there."""
+    fans = Fans()
+    watch_edge(fans, 10.0, (600, 0), crystal())
+    watch_edge(fans, 10.1, (600, 0), crystal(x=600, y=-450), lost={1}, fell=True)  # its old place is empty
+    fans.burnt(10.2, (600, 0), clear)
+    assert fans.fans[1].place == (600, -450) and fans.fans[1].felt
+
+
+def test_a_crystal_out_of_the_picture_stays_where_he_last_saw_it():
+    fans = Fans()
+    watch_edge(fans, 10.0, (600, 0), crystal())
+    watch_edge(fans, 10.1, (600, 0), crystal(x=600, y=-450), lost={1}, gone={1})
+    fans.burnt(10.2, (600, 0), clear)
+    assert fans.fans[1].place == (0, 0)
+
+
+def test_its_launch_at_the_edge_stays_unknown():
+    fans = Fans()
+    watch_edge(fans, 10.0, (600, 0), crystal(y=-450, firedAgo=None), lost={1})
+    assert not fans.fans
+    watch_edge(fans, 10.1, (600, 0), crystal(y=-450, firedAgo=0.0), lost={1})
+    assert not fans.fans
+
+
+def test_the_policy_blames_a_crystal_above_the_cue_box(monkeypatch):
+    """The whole way through `act`: 480 above him, a picture 2,258 by 1,270."""
+    policy, hp, now, moves = policy_with_intent(monkeypatch), 200, 0.0, []
+    for loss in (0, 0, 6, 6, 6, 6):
+        obs = scene(now, hero=(600, 0))
+        enemy = obs["enemies"][0]
+        enemy.pop("firedAgo", None)
+        enemy.update(x=600, y=-480)
+        obs["view"] = {"x": 600, "y": 0, "halfWidth": 1129, "halfHeight": 635}
+        hp -= loss
+        obs["hero"].update(hp=hp)
+        obs["elapsed_frames"] = 2
+        moves.append(tuple(map(int, policy.act(obs)[:2])))
+        now += 0.1
+    assert policy._fans.fans and any(move for move, _ in moves[3:])

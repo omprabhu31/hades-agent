@@ -59,8 +59,10 @@ class Fans:
         self._places: dict = {}  # crystal id: where he last saw it, and its kind
         self._away: dict = {}  # its id: when its cues last could not be read
 
-    def observe(self, visit, now, hero, enemies, lost, fell) -> None:
-        """`lost(id)`: out of view. `fell(place)`: cannot have left the view from there."""
+    def observe(self, visit, now, hero, enemies, lost, fell, gone=None) -> None:
+        """`lost(id)`: its cues cannot be read. `gone(id)`: it is not even in the picture
+        (by default the same). `fell(place)`: cannot have left the view from there."""
+        gone = gone or lost
         if visit != self._visit or self._trail and now < self._trail[-1][0]:
             self._visit = visit
             self.fans.clear()
@@ -73,12 +75,21 @@ class Fans:
             self._trail.popleft()
         shown = {enemy.get("id"): enemy for enemy in enemies or ()
                  if enemy.get("name") in SIDES and enemy.get("x") is not None and not lost(enemy.get("id"))}
+        # Near the picture's edge its launch cannot be read, but he sees where it
+        # stands, also when a throw has just taken it there (handoff 339).
+        bodies = {enemy["id"]: enemy for enemy in enemies or ()
+                  if enemy.get("id") not in shown and enemy.get("name") in SIDES and enemy.get("x") is not None
+                  and not enemy.get("lastSeen") and not gone(enemy.get("id"))}
+        for ident, enemy in bodies.items():
+            self._places[ident] = (float(enemy["x"]), float(enemy["y"])), enemy["name"]
+            if ident in self.fans:
+                self.fans[ident].place = self._places[ident][0]
         # From here on only what he has seen himself: whether a crystal he does
         # not see still has a row must not matter.
         for ident, (place, _) in list(self._places.items()):
             if ident not in shown:
                 self._away[ident] = now
-                if fell(place):
+                if ident not in bodies and fell(place):
                     del self._places[ident]
         for ident, enemy in shown.items():
             if ident not in self._places:
@@ -93,7 +104,7 @@ class Fans:
             aim = _bearing(place, target)
             self.fans[ident] = Fan(launch, launch, place, _beams(aim, _gap(place, target), enemy["name"]))
         for ident, fan in list(self.fans.items()):
-            if now - fan.launch > FUSE or ident not in shown and fell(fan.place):
+            if now - fan.launch > FUSE or ident not in shown and ident not in bodies and fell(fan.place):
                 del self.fans[ident]
                 continue
             while fan.turned < now:
