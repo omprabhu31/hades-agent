@@ -48,12 +48,12 @@ def test_a_dash_covers_the_bursts_within_it():
     assert wrath.strikes(1.0, lambda at: (0.0, 0.0), 0.3, (0.0, 0.3)) == 0 < still
 
 
-def ticks(*losses, every=0.15):
+def ticks(*losses, every=0.15, bar=0.5):
     wrath, hp = Wrath(), 100
-    wrath.observe(VISIT, 0.0, (0, 0), hp, None)
+    wrath.observe(VISIT, 0.0, (0, 0), hp, None, bar)
     for k, loss in enumerate(losses, 1):
         hp -= loss
-        wrath.observe(VISIT, k * every, (0, 0), hp, None)
+        wrath.observe(VISIT, k * every, (0, 0), hp, None, bar)
     return wrath.live(len(losses) * every)
 
 
@@ -61,7 +61,7 @@ def test_in_view_only_the_pose_counts():
     """Two hits of his spin take the same as well (live117)."""
     wrath = Wrath()
     for k, hp in enumerate((100, 83, 66)):
-        wrath.observe(VISIT, 0.2 * k, (0, 0), hp, {"id": 1})
+        wrath.observe(VISIT, 0.2 * k, (0, 0), hp, {"id": 1}, 0.5)
     assert not wrath.live(0.4)
 
 
@@ -69,14 +69,14 @@ def test_in_view_only_the_pose_counts():
 def test_a_loss_before_a_death_defiance_or_a_hidden_bar_is_forgotten(between):
     wrath = Wrath()
     for k, hp in enumerate((30, 20, between, 40 if between else 20, 30 if between is None else 40)):
-        wrath.observe(VISIT, 0.05 * k, (0, 0), hp, None)
+        wrath.observe(VISIT, 0.05 * k, (0, 0), hp, None, 0.5)
     assert not wrath.live(0.2)
 
 
 def test_the_last_marks_of_a_spell_start_no_other():
     wrath = begun(stand=0.1)
     for t, hp in ((SPELL + 0.1, 90), (SPELL + 0.3, 80), (SPELL + FUSE + 0.2, 70), (SPELL + FUSE + 0.4, 60)):
-        wrath.observe(VISIT, t, (0, 0), hp, None)
+        wrath.observe(VISIT, t, (0, 0), hp, None, 0.5)
     assert not wrath.live(SPELL + FUSE + 0.4)
 
 
@@ -84,6 +84,12 @@ def test_begun_out_of_sight_two_equal_ticks_tell():
     assert ticks(10, 10) and ticks(10, 0, 10)
     assert not ticks(10) and not ticks(10, 20) and not ticks(10, 10, every=0.5)
     assert not ticks(-10, -10)  # healing
+
+
+def test_before_his_bar_is_half_empty_two_equal_losses_tell_nothing():
+    """Two of Asterius' blows with Theseus out of the picture (live131, handoff 338)."""
+    assert not ticks(10, 10, bar=0.94) and not ticks(10, 10, bar=None)
+    assert ticks(10, 10, bar=0.5)
 
 
 def test_another_fight_starts_anew():
@@ -128,7 +134,7 @@ def test_a_hidden_bar_tells_nothing(hud):
     policy = HeuristicPolicy()
     for k, hp in enumerate((100, 90, 80)):
         obs = {**stadium(0.1 * k, hp=hp), "hud": hud}
-        obs["enemies"][0].update(x=3000.0)
+        obs["enemies"][0].update(x=3000.0, boss=True)  # out of the picture, his bar still drawn
         policy.act(obs)
     assert policy._wrath.live(policy._game_now) is hud
 
