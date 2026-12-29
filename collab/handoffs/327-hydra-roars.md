@@ -1,5 +1,5 @@
 # 327: the Hydra's roars, the side heads' first
-Status: IN PROGRESS
+Status: DONE, for review (not merged, not yet live)
 Owner: Claude (implementer)
 ## Goal
 Fewer HP lost to the waves of the Hydra's Wavemakers, without fewer swings a minute at the heads.
@@ -19,4 +19,87 @@ Fewer HP lost to the waves of the Hydra's Wavemakers, without fewer swings a min
 - Hard rule 5: only what is on screen or was seen; no hidden timers; a head out of view gives nothing.
 - Tests that fail without the change; pyflakes clean; p99 of a decision not more than 1 ms up.
 - A live check with base, pass and revert bars.
+## Decision (lead, 2026-12-29)
+The implementer may edit `agent/env/shot_view.py` for `HydraRoar` only: all six gates of 163 as they stand, the plain box (810 by 350) and not the wider one, first the log check on existing logs (they count as a session that only logs, as in 196), then a clip check in at least two fights. The main head's Roars stay out of the code. Scope widened to `scripts/shot_rows_replay.py`.
+
 ## Report
+Scripts and outputs: `runtime/analysis/327/claude/`.
+
+### 1. The side heads: why they hit (`classes.py`)
+| Class | live120 to live127 | live112 to live115 |
+| --- | ---: | ---: |
+| Head out of view when it fired | 24 hits, 261 HP | 24 hits, 258 HP |
+| At the head, under 0.3 s after the launch | 6, 61 | 8, 72 |
+| A second hit within 0.65 s of one before | 4, 36 | 1, 11 |
+| In view and followed, no dash asked | 3, 33 | 2, 19 |
+| In view and followed, dash asked but not ready | 3, 29 | 1, 11 |
+| In view, not followed | 2, 22 | 1, 11 |
+| All | 42, 442 | 37, 382 |
+
+The policy had no sign of the waves of the first class. In most of these hits the dash was ready.
+
+### 2. The main head
+live118, live120, live124 and live126, 59 hits, 592 HP: followed but no dash asked 21 (218 HP), head out of view 21 (222), followed, asked and ready 6 (52), second hits 5 (43), not followed 4 (41), at the head 2 (16).
+
+197's live check (`due.py`, open loop, eight sessions; live118, 120, 124 and 126 had a main Wavemaker): 11 due Roars, and a launch followed all 11. 7 of 22 fan hits came within 250 units of the head (live105: 3 of 10 hits of all kinds). Keep the due Roars.
+
+### 3. Where a side head's wave flies
+- **Direction.** The head stops turning to him 0.5 s before the launch and turns on again as it fires. The facing in the launch row is often the later one: right within 1 degree for 136 of 244. Where he was 0.5 s before, flattened by 0.65, is right for 239 of 244. The drawn facing 0.05 to 0.25 s before the launch is right for all of 242; 0.05 s after it, for 134 of 240.
+- **Speed.** The start is slower up and down the picture, by the factor 1 - 0.35 |sin|, as for barrels. Fitted on live112 to live115.
+
+**Log check** (`speed.py`; 314 and 417 undeflected deaths at the end of the flight or on a wall, distance error along the path):
+
+| | Median | 90th percentile |
+| --- | ---: | ---: |
+| live112 to live115 (fitted) | 18 | 31 |
+| live120 to live127 (not used for it) | 21 | 31 |
+| Limit | 40 | 80 |
+
+Only 6 of these died before 1.9 s; with the rule they are 2 to 3 units off. `shot_probe_report.py` itself (`score.py` adds the weapon) has no rule for the slower start: median 34 to 41, 90th percentile 179 to 200 in three groups of sessions, so **as it stands the report fails the weapon**. It joined all deaths and found no ghosts. The numbers in the table are from my script, not from the report. The report's file is outside the scope.
+
+**Clip check** (`clip.py`, `mask.py`): the wave's pink within 40 units of the point.
+
+| Fight | Waves | Samples | On the point | Same place 2 or 3 s earlier or later | 130 units off |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| live121, room 54 | 42 | 652 | 87%, 94% a frame later | 1 to 4% | 20% |
+| live115, room 24 | 21 | 262 | 93% | 2 to 7% | 24% |
+| live115, room 60 | 31 | 441 | 99% | 1 to 3% | 24% |
+
+The neighbouring waves of the fan are part of the last column.
+
+**Is the plain box enough?** (`warn.py`) live112 to live115: 21 of 37 hits had a row 0.3 s or more before (24 with the wider box, for comparison only). live120 to live127: 15 of 21; the other 21 hits came while he held a boon of Demeter (`chill.py`), and gate 5 refuses all rows then until this weapon has passed a check with one.
+
+### 4. What changed
+- `shot_view.py`: `ROARS` (`HydraRoar`, kind `roar`), all gates, plain box, not with a boon of Demeter. New for this weapon only: a fan laid out on the floor and the slower start.
+- `roar_waves.py`: follows the rows and measures a wave's speed and direction from them.
+- `heuristic.py`: a drawn wave is a lane, with a dash 0.3 s before it arrives. It takes the place of its own one of the three waves followed from a cue. A side head's Roar uses the facing from before the cue.
+- `shot_rows_replay.py`: `--roars`. `tests/test_roar_rows.py`: 24 tests; 15 deliberate faults, all caught.
+
+### 5. Gain and cost
+Closed-loop model (`sim.py`): the recorded fights, heads, launch times and map, the hero driven by the policy, only the side heads' waves hurt. Its hit rule gives 5, 7 and 6 hits on the recorded path of three fights with 4, 7 and 4 recorded. Three starts a fight. Boons with Demeter's name are taken out, so that the rows work; live126's boons of hers have other names and stayed, so its fight had no rows. Mean over the fights and its standard error.
+
+| | Hits a fight | Against before | Swings a minute, against before |
+| --- | ---: | ---: | ---: |
+| Tuning, 9 fights: before | 5.4 | | |
+| facing only | 4.0 | -1.4 (0.4) | +0.5 (1.0) |
+| all | 2.4 | -3.0 (0.8) | -0.6 (1.2) |
+| Check, 10 fights: before | 6.8 | | |
+| facing only | 6.2 | -0.6 (0.3) | +0.1 (0.4) |
+| all | 4.5 | -2.4 (0.5) | -3.0 (1.7) |
+| Check, boons as recorded, two starts: all | 5.0, before 7.0 | -2.0 (0.7) | -2.5 (2.2) |
+
+**The goal of no fewer swings is not shown.** On the check fights they fall from 65.2 to 62.4 a minute. More than half of that is one fight (live124, room 24, -16.8), where the heads are mostly out of reach and the same code gives 25, 162 or 61 swings by the start alone. The other nine average -1.5. The model leaves the heads' health as recorded and lets no other attack hurt, so it favours the dodge.
+
+Open loop, eight sessions (`due.py`): 143 of 25,336 decisions differ by the rows, 630 dashes against 618, none landing on lava. 99th percentile of a decision 1.4 to 1.5 ms, 1.5 to 1.7 without the rows.
+
+### 6. Live check
+Over at least 40 Roars of side heads (`HydraRoar` launches), without a boon of Demeter:
+- **Base:** 42 hits of 145 launches (29%), live120 to live127.
+- **Pass:** at most 20%, and swings a minute in fights with a side Wavemaker not more than 5% lower.
+- **Revert** the rows (`**ROARS` in `WEAPONS`) at 29% or more, if those swings fall by 10% or more, or at any dash onto lava that answers a drawn wave. The facing from before the cue can stay.
+
+### 7. Open
+- Rows with a boon of Demeter: 21 of the 42 recent hits. They need the check of 282. 3 of the 21 also came with `DemeterRetaliateTrait`, which slows shots and stays out.
+- The main head's Roar2: the same stale facing, up to 10 degrees off in the launch row at the 90th percentile (33 launches), and right within 1 degree for all 33 by his place 0.5 s before. Not changed. A volley's first shot opens from the same pose and must be told apart first.
+- `ShotView` drops waves at walls of the map that the game lets them pass: in live112 to live115, 129 of its 345 waves ended "at a wall", though only 3 undeflected ones died before 1.9 s. It errs on the safe side and costs some warning.
+- The hits at the head within 0.3 s of the launch are not helped by the rows.
