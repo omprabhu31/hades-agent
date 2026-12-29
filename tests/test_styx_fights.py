@@ -463,6 +463,62 @@ def test_near_him_the_eighteen_beams_leave_no_gap():
     assert not middle.normals and middle.margin == 340  # and the way out leads away from him
 
 
+@pytest.mark.parametrize("room", ["D_Boss01", "D_Combat01", "C_Boss01"])
+def test_he_walks_away_from_a_green_urn_he_saw_break(room):
+    policy = HeuristicPolicy(infer_stalls=False)
+    urn = {"id": 2, "name": "HadesTombstone", "x": 250.0, "y": 0.0}
+    boss = unit(at=(190.0, 0.0))
+    for _ in range(5):
+        act(policy, boss, room=room, breakables=[urn])
+    move, button, _ = act(policy, boss, room=room, breakables=[])
+    if room == "D_Boss01":
+        assert (move, button) == (5, IDLE)
+        assert policy._styx.urn_escape
+    else:
+        assert not policy._styx._hands
+
+
+@pytest.mark.parametrize("breakables", [[], None])
+def test_an_urn_leaving_the_picture_or_list_does_not_send_hands(breakables):
+    watch = Watch()
+    urn = {"id": 2, "name": "HadesTombstone", "x": 250.0, "y": 0.0}
+    watch.fights.look(0.1, STEP, (0.0, 0.0), [], lambda ident: False, lambda seconds: True,
+                      breakables=[urn])
+    watch.fights.look(0.2, STEP, (0.0, 0.0), [], lambda ident: False, lambda seconds: True,
+                      drawn=lambda place: breakables is None, breakables=breakables)
+    zones, due = watch.fights.look(0.3, STEP, (0.0, 0.0), [], lambda ident: False, lambda seconds: True,
+                                   breakables=[])
+    assert not zones and not due
+    assert not watch.fights.urn_escape
+
+
+def test_a_due_spin_keeps_its_escape_when_an_urn_breaks():
+    watch = Watch()
+    urn = {"id": 2, "name": "HadesTombstone", "x": 250.0, "y": 0.0}
+    spin = unit(pose="HadesSpinPreview", ago=0.7)
+    watch.fights.look(0.7, STEP, (0.0, 0.0), [], lambda ident: False, lambda seconds: True,
+                      breakables=[urn])
+    zones, due = watch.fights.look(0.8, STEP, (0.0, 0.0), [spin], lambda ident: False, lambda seconds: True,
+                                   breakables=[])
+    assert watch.fights._hands
+    assert due
+    assert len(zones) == 1 and zones[0].origin != (250.0, 0.0)
+    assert not watch.fights.urn_escape
+
+
+def test_hands_do_not_hold_him_back_once_the_front_has_passed():
+    watch = Watch()
+    urn = {"id": 2, "name": "HadesTombstone", "x": 100.0, "y": 0.0}
+    watch.fights.look(0.1, STEP, (0.0, 0.0), [], lambda ident: False, lambda seconds: True,
+                      breakables=[urn])
+    watch.fights.look(0.2, STEP, (0.0, 0.0), [], lambda ident: False, lambda seconds: True,
+                      breakables=[])
+    assert watch.fights.urn_escape
+    watch.fights.look(0.7, STEP, (0.0, 0.0), [], lambda ident: False, lambda seconds: True,
+                      breakables=[])
+    assert not watch.fights.urn_escape
+
+
 def test_the_two_skulls_thrown_aside_are_dodged_only_where_they_can_turn_to():
     def due(at):
         watch = Watch()

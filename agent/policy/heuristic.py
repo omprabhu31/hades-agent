@@ -7738,10 +7738,12 @@ class HeuristicPolicy:
         if not self._in_styx():
             return [], False
         units = [unit for unit in obs.get("enemies") or () if isinstance(unit, dict)]
+        breakables = obs.get("breakables") if self._frame_room[0] == styx.HADES_ROOM else None
         return self._styx.look(self._game_now, self._decision_seconds, position, units,
                                self._cue_view.lost_sight, self._dash_ready_in, self._cue_view.box,
                                self._cue_view.drawn, lambda: [way for way in range(AIM_SECTORS) if self._heading_clear(
-                                   obs, position, way + 1, self.config.dash_distance * _LANDING_FRACTIONS[-1], (), (), ())])
+                                   obs, position, way + 1, self.config.dash_distance * _LANDING_FRACTIONS[-1], (), (), ())],
+                               breakables=breakables)
 
     def _open_walk(self, obs, position, order, reach):
         """The first of these headings that is open for that far, or 0."""
@@ -12427,6 +12429,10 @@ class HeuristicPolicy:
             if shield_last and not shield_due and dodge is not None and dodge[:2] == (0, IDLE):
                 # He counted on walking out, but a wall is in the way.
                 dodge = evade([*ranged, *shield_spins], True, replan=True) or dodge
+            if dodge is not None:
+                return dodge
+        if self._frame_room[0] == styx.HADES_ROOM and not ranged and self._styx.urn_escape:
+            dodge = evade(self._styx.urn_escape, False, reserve_dash=True, replan=True)
             if dodge is not None:
                 return dodge
         dodge = self._out_of_mines(obs, position, hazards)
