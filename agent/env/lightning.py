@@ -28,7 +28,8 @@ A row reaches the policy only when two gates say its ring is on screen
 
 The rings of the Hydra's falling rocks pass the same two gates (handoff 205),
 and so do the markers of the armoured Pest's bombs in the Temple of Styx
-(handoff 306).
+(handoff 306). The passive marks of Theseus' god stay in the logging ledger
+until the visibility age and centre are established for each kind (342).
 
 Only kind, centre and age pass. Rows failing either gate, other kinds and rows
 past the fuse never reach the policy.
@@ -63,10 +64,25 @@ VISIBLE_AGE = {
     # live117 and live123 aligned on the camera's motion, plus 0.07 s of
     # alignment uncertainty.
     "GrenadierWeapon": 0.20,
+    # Handoff 342: add each passive kind here once its draw age and centre
+    # have both been measured against the recording and the bridge rows.
 }
 FUSE = 0.75  # HarpyLightning Fuse, Game/Projectiles/EnemyProjectiles.sjson
+# EnemyWeapons.sjson:2528-2632 and EnemyProjectiles.sjson:4453-5187.
+# These are the strike fuse and damage radii, independent of decal artwork.
+THESEUS_STRIKES = {
+    "TheseusZeusUpgradePassive": (0.75, 250.0, 125.0),
+    "TheseusPoseidonUpgradePassive": (0.75, 325.0, 195.0),
+    "TheseusAphroditeUpgradePassive": (0.75, 450.0, 270.0),
+    "TheseusAthenaUpgradePassive": (0.75, 250.0, 150.0),
+    "TheseusArtemisUpgradePassive": (1.0, 150.0, 90.0),
+    "TheseusAresUpgradePassive": (1.0, 450.0, 270.0),
+    "TheseusDionysusUpgradePassive": (1.5, 150.0, 90.0),
+    "TheseusDemeterUpgradePassive": (1.5, 325.0, 195.0),
+}
 # A thrown bomb's marker stays until it lands; the bridge takes the row away then.
-FUSES = {"GrenadierWeapon": 3.2}  # the longest recorded flight, from 2,240 units: 2.86 s
+FUSES = {"GrenadierWeapon": 3.2,  # the longest recorded flight, from 2,240 units: 2.86 s
+         **{kind: fuse for kind, (fuse, _, _) in THESEUS_STRIKES.items()}}
 # Half view about 1066 by 600 units, less a 150-unit camera margin.
 CAMERA_HALF_WIDTH = 910.0
 CAMERA_HALF_HEIGHT = 450.0
@@ -168,6 +184,8 @@ def visible_lightning(rows, hero: dict | None, view: dict | None = None, last: d
         if not isinstance(row, dict):
             continue
         kind = row.get("kind")
+        if not isinstance(kind, str):
+            continue
         drawn = VISIBLE_AGE.get(kind)
         x, y, age = _number(row.get("x")), _number(row.get("y")), _number(row.get("age"))
         if drawn is None or x is None or y is None or age is None:

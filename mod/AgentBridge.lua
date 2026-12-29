@@ -292,6 +292,20 @@ local GroundWarningWeapons = {
   HydraSlamRockFallScattered2 = "HydraSlamRockFall",
   HydraSlamRockFallScatteredFrenzy = "HydraSlamRockFall",
 }
+-- The weapon distinguishes the passive from Wrath, which shares several bolts.
+-- Zeus and Dionysus spawn away from the requested point. Their targets are
+-- useful for calibration but do not locate a mark.
+local TheseusWarnings = {
+  TheseusZeusUpgradePassive = { projectile = "TheseusLightningBolt", fuse = 0.75, scattered = true },
+  TheseusPoseidonUpgradePassive = { projectile = "TheseusPoseidonBoltPassive", fuse = 0.75 },
+  TheseusAphroditeUpgradePassive = { projectile = "TheseusAphroditeBoltPassive", fuse = 0.75 },
+  TheseusAthenaUpgradePassive = { projectile = "TheseusAthenaBolt", fuse = 0.75 },
+  TheseusArtemisUpgradePassive = { projectile = "TheseusArtemisBolt", fuse = 1.0 },
+  TheseusAresUpgradePassive = { projectile = "TheseusAresBoltPassive", fuse = 1.0 },
+  TheseusDionysusUpgradePassive = { projectile = "TheseusDionysusBolt", fuse = 1.5, scattered = true },
+  TheseusDemeterUpgradePassive = { projectile = "TheseusDemeterBolt", fuse = 1.5 },
+}
+for weapon in pairs(TheseusWarnings) do GroundWarningWeapons[weapon] = weapon end
 -- The three lightning types and the Hydra's rocks have a visible floor graphic
 -- from spawn, stationary and with the same fuse (EnemyProjectiles.sjson:6983-7093, 1469).
 local GroundWarningFuse = 0.75
@@ -307,7 +321,7 @@ local GroundWarningQueueLimit = 8
 -- Kept on AB so handlers always use the current room's queues.
 local function resetGroundWarnings(room)
   local previous = AB.GroundWarnings
-  local state = { room = room, pending = {}, drawn = {}, diagnostics = {} }
+  local state = { room = room, pending = {}, drawn = {}, diagnostics = {}, impacts = {} }
   if previous then
     for source, counts in pairs(previous.diagnostics) do
       local queue = previous.pending[source]
@@ -324,6 +338,7 @@ local function groundWarningState()
   local room = CurrentRun and CurrentRun.CurrentRoom
   local state = AB.GroundWarnings
   if not state or state.room ~= room then return resetGroundWarnings(room) end
+  state.impacts = state.impacts or {}  -- a table left by an older bridge
   return state
 end
 
@@ -344,13 +359,26 @@ local function groundWarnings()
       -- No radii: the drawn decal's on-screen size is not yet mapped to the
       -- damage footprint, so it counts as hidden until the live check (rule 5).
       if warning.published then
-        rows[#rows + 1] = { kind = warning.kind, x = round1(warning.ringX or warning.x), y = round1(warning.ringY or warning.y),
-                            age = math.floor(age * 100 + 0.5) / 100 }
+        local row = { kind = warning.kind, age = math.floor(age * 100 + 0.5) / 100 }
+        local god = TheseusWarnings[warning.kind]
+        if not god or not god.scattered then
+          row.x, row.y = round1(warning.ringX or warning.x), round1(warning.ringY or warning.y)
+        end
+        if god then
+          row.targetX, row.targetY = round1(warning.x), round1(warning.y)
+          row.volley, row.owner, row.launchTime = warning.volley, warning.owner, warning.drawn
+        end
+        rows[#rows + 1] = row
       end
     end
   end
   state.drawn = keep
-  return rows, state.diagnostics
+  local impacts = {}
+  for _, impact in ipairs(state.impacts) do
+    if impact.time <= time and time - impact.time < 1 then impacts[#impacts + 1] = impact end
+  end
+  state.impacts = impacts
+  return rows, state.diagnostics, #impacts > 0 and impacts or nil
 end
 
 -- These map types spawn with the full graphic (Game/Obstacles/Gameplay.sjson).
@@ -1695,7 +1723,7 @@ function AB.Snapshot()
   -- Logging only until the live check confirms each row is on screen (the
   -- bridge has no camera check) and that the callback does not lag the decal
   -- (Codex review 050, P1 and P2). Then it moves to obs for the policy.
-  info.groundWarnings, info.groundWarningDiagnostics = groundWarnings()
+  info.groundWarnings, info.groundWarningDiagnostics, info.groundWarningImpacts = groundWarnings()
   info.windupDiagnostics = AB.WindupDiagnostics
   AB.HeroLedger(info)
   -- Probe 163, to info only (ShotView reads it). A failure here must not drop the snapshot.
@@ -2559,7 +2587,9 @@ local function stageGroundWarning(args, kind)
   countGroundWarning(state, source, "request")
   local queue = state.pending[source] or {}
   state.pending[source] = queue
-  if queue.suppression or #queue >= GroundWarningQueueLimit then
+  -- Artemis has 42 slots, so one complete salvo must fit before callbacks drain.
+  local limit = TheseusWarnings[kind] and 48 or GroundWarningQueueLimit
+  if queue.suppression or #queue >= limit then
     -- Untracked requests may still launch. Keep this source suppressed
     -- for the room because the remaining queue cannot prove it drained.
     queue.suppression = queue.suppression or "overflow"
@@ -2628,7 +2658,8 @@ local function confirmGroundWarning(owner, weapon, kind, args)
   local source = warningSource(owner, weapon)
   local volley = args.Volley
   countGroundWarning(state, source, "launchEvent")
-  if kind ~= args.ProjectileName then
+  local god = TheseusWarnings[kind]
+  if (god and god.projectile or kind) ~= args.ProjectileName then
     countGroundWarning(state, source, "projectileMismatch")
     return
   elseif type(volley) ~= "number" then
@@ -2663,7 +2694,12 @@ local function confirmGroundWarning(owner, weapon, kind, args)
     local current = weaponVolley({ Id = owner, Weapon = weapon })
     volleyMatches = volleyMatches and (current == volley or (current == nil and volley == 1))
   end
-  if queue.suppression or queue.desynchronised or #queue > 0 or not request.readable or not request.x
+  if god and hasTarget then countGroundWarning(state, source, "eventTarget") end
+  -- With requests still waiting, only an event that names its target proves
+  -- that it is the oldest one's. Without (as documented above) a salvo whose
+  -- events come late publishes nothing; the live check counts how often.
+  if queue.suppression or queue.desynchronised or (#queue > 0 and not (god and targetMatches))
+    or not request.readable or not request.x
     or not volleyMatches or (hasTarget and not targetMatches) then
     queue.desynchronised = true
     countGroundWarning(state, source, "desync")
@@ -2671,6 +2707,7 @@ local function confirmGroundWarning(owner, weapon, kind, args)
     countGroundWarning(state, source, "noRing")
   elseif not request.dead then
     request.volley = volley
+    if god then request.lasts = god.fuse end
     request.drawn = now()
     state.drawn[#state.drawn + 1] = request
     publishGroundWarning(request)
@@ -2962,6 +2999,15 @@ if OnProjectileDeath ~= nil and not AB.GroundWarningDeathHook then
       local state = groundWarningState()
       local drawn = state.drawn
       local volley = args.ProjectileVolley
+      local god = TheseusWarnings[args.WeaponName]
+      if god and args.name == god.projectile then
+        -- Keep actual strike centres for comparing the launch rows to the clip.
+        local impacts = state.impacts
+        impacts[#impacts + 1] = { kind = args.WeaponName, volley = volley, owner = owner,
+          x = round1(args.LocationX), y = round1(args.LocationY), time = now() }
+        if #impacts > 48 then table.remove(impacts, 1) end
+        if type(volley) == "number" and volley < 0 then volley = nil end
+      end
       if args.name == "GrenadierWeapon" then
         -- This event has no volley number (-1). Of that thrower's markers that
         -- lie where the bomb ended, the one whose time is up goes: a later
@@ -2980,7 +3026,16 @@ if OnProjectileDeath ~= nil and not AB.GroundWarningDeathHook then
         return
       end
       local function matches(warning)
-        return warning.owner == owner and warning.kind == args.name and warning.x
+        local spec = TheseusWarnings[warning.kind]
+        if spec then
+          if warning.owner ~= owner or args.WeaponName ~= warning.weapon or args.name ~= spec.projectile then
+            return false
+          end
+          -- The event never says which volley ended (-1 in every recording), so
+          -- a scattered strike has nothing to be paired by: its row runs out.
+          if spec.scattered then return false end
+        end
+        return warning.owner == owner and (spec or warning.kind == args.name) and warning.x
           and (args.WeaponName == nil or args.WeaponName == warning.weapon)
           and math.abs(warning.x - args.LocationX) < 0.1 and math.abs(warning.y - args.LocationY) < 0.1
       end

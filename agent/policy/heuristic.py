@@ -38,6 +38,7 @@ from agent.policy.elysium_splitter import SplitterThreat
 from agent.policy.fetch_stones import PICKUP_REACH, StoneFetch, detour_budget
 from agent.policy.pest_bombs import MARKER, THROWERS, PestBombs
 from agent.policy.puddles import GasClouds, Puddles
+from agent.policy.god_marks import GodMarks
 from agent.policy.wrath import Wrath
 from agent.policy import rail
 from agent.policy import roar_waves
@@ -1983,6 +1984,10 @@ _THESEUS_SPINS = ("TheseusSpearSpin_PreAttack", "TheseusSpinPreview")
 _BULL_CRESCENT = "Minotaur_PreCrescentStrike"
 _BULL_LEAP = "MinotaurAttackSwings_PreAttackLeap"
 _BULL_SWING = "MinotaurAttackSwings_PreAttack"
+# He flies up to 580 and strikes round where he lands. A quarter of the leaps came
+# down 25 degrees or more off the line of the wind-up's first look, and 6 of the 9
+# that hit (of 253, handoff 345): before the take-off no side of him is safe.
+_LEAP_REACH = 780.0
 # Asterius swings in pairs (handoff 227): 51 pairs of five fights fired at these
 # times after the wind-up's start, all within 0.03 s, and 71 of 101 swings hit.
 # The later pair of his five-swing combo has a short wind-up. Exactly one leap
@@ -2011,7 +2016,13 @@ _POOL_REPLAN = 1.0
 _POOL_PATIENCE = 1.5  # without getting nearer, or at the prompt without a cure
 _POOL_REST = 1.0  # then he leaves that pool alone for so long
 _POOL_BODY = 90.0
-_BULL_GAP = 0.3  # out of view for longer, he may have leapt (a leap's wind-up is drawn for 0.41 s)
+_BULL_GAP = 0.3  # not seen for longer, his rush, throw or walk is not followed on
+# Not seen for longer, he may have leapt: 0.41 s of wind-up and 0.26 s in the air,
+# never under 0.66 s in 285 recorded leaps (handoff 341). A shorter gap can hide
+# the wind-up, but then he is still seen in the air. The bridge tells of that only
+# in the stadium: in the mini-boss' room it stays at _BULL_GAP.
+_BULL_UNSEEN = 0.6
+_BULL_LEAPT = 5.0  # the pair after a leap began 1.6 to 4.3 s after it: later the count is of an old combo
 _BULL_COMBO = 6.0  # no combo lasts longer
 _BULL_HITS = 0.2
 _BULL_REACH = 390.0
@@ -2105,6 +2116,9 @@ _SHIELD_PATIENCE = 3.0  # if he turns with the hero, no longer than this; then t
 _SPEAR_ROOM = 650.0  # room for a walk to clear the spear after the release (handoff 337)
 _SPEAR_WALK = 480.0  # from nearer than this no walk clears it: straight away from him first
 _SPEAR_NEAR = 600.0  # from farther off, the ordinary approach
+# A dash out of a god's mark comes no nearer to either than this: there Asterius
+# swings, and Theseus' shield is in the way.
+_PAIR_BODIES = {"Minotaur": theseus_spin.BULL, "Theseus": _SHIELD_ORBIT}
 
 
 @dataclass
@@ -3004,7 +3018,10 @@ class HeuristicPolicy:
         self._throw_due = False
         self._dash_through = False  # the last dash is to carry him through a blow, not only out of its way
         self._rush_zones: list = []  # this decision's walks out of the way of either
+        self._stadium_zones: list = []  # all that the pair does at this decision, also where he is clear of it
         self._bull_leaps: int | None = None  # leaps since his last pair; None before the first
+        self._bull_leapt = -math.inf  # when the last one began
+        self._bull_flew = -math.inf  # when he was last seen in the air
         self._bull_pose: tuple[str, float, float] | None = None  # his last wind-up, its age and when that was
         self._bull_watched = (-math.inf, -math.inf)  # when he was last in view, and the end of the last gap
         self._previous_button = IDLE
@@ -3344,8 +3361,10 @@ class HeuristicPolicy:
             self._hydra_waves_gone.clear()
             self._stadium_spear = self._stadium_bull = None
             self._bull_pair = self._bull_leaps = self._bull_pose = None
+            self._bull_leapt = self._bull_flew = -math.inf
             self._rush = self._throw = self._bull_at = self._theseus_at = None
             self._bull_runs, self._dash_through = 0, False
+            self._rush_zones, self._stadium_zones = [], []
             self._bull_watched = -math.inf, -math.inf
             self._spear_aimed = self._theseus_place = self._spin = None
             self._shield_side, self._shield_blocked = 0, {}
@@ -4161,7 +4180,8 @@ class HeuristicPolicy:
                 # Before the bridge's first picture a row may be of a crystal he has never seen.
                 self._fans.observe(_room_visit(raw_obs), self._game_now, position,
                                    raw_obs.get("enemies") if self._cue_view.pictured else (),
-                                   self._cue_view.lost_sight, lambda place: self._fell(place, _FAN_DRIFT))
+                                   self._cue_view.lost_sight, lambda place: self._fell(place, _FAN_DRIFT),
+                                   self._cue_view.drawn)
         if hero.get("petrified"):
             self._lava_bank_tap = 0
             self._lava_bank_taps.clear()
@@ -4479,6 +4499,16 @@ class HeuristicPolicy:
                 movement, button = self._out_of_marks(
                     raw_obs, position, movement, button, self._wrath, _WRATH_DASH, _WRATH_OVER, check_walk)
                 dodging |= (movement, button) != meant  # no Call now
+            elif (not self._call_protected and not dodging and not off_spears and not self._throw_due
+                  and not (self._bull_near or self._rush_near or self._spin_due)
+                  and raw_obs.get("groundWarnings")):
+                marks = GodMarks(raw_obs["groundWarnings"], position, _HERO_SPEED, self.config.dash_distance)
+                if marks.near:
+                    meant = movement, button
+                    movement, button = self._out_of_marks(
+                        raw_obs, position, movement, button, marks, 1, 1, check_walk, refused=len(marks.marks) + 1,
+                        ahead=1.5, dash_clear=self._dash_off_the_pair(raw_obs, position))
+                    dodging |= (movement, button) != meant
         if position is not None and self._in_styx():
             bombs = self._pest_bombs
             if not self._call_protected and bombs.live(self._game_now):
@@ -7371,7 +7401,7 @@ class HeuristicPolicy:
     def _stadium_threats(self, obs, position, targets):
         self._bull_due = self._bull_near = self._spin_due = self._rush_near = self._rush_due = self._throw_due = False
         self._mark_due = False
-        self._rush_zones = []
+        self._rush_zones, self._stadium_zones = [], []
         if position is None or self._frame_room[0] not in _BULL_ROOMS:
             return [], False, None
         zones, urgent, walk_spear = [], False, None
@@ -7423,7 +7453,63 @@ class HeuristicPolicy:
         if back is not None:
             zones.append(back)
             walk_spear = walk_spear or back
+        # The two lanes that are turned aside to steer his walk count here as they are aimed.
+        self._stadium_zones = ([zone for zone in zones if not any(zone is lane for lane in self._rush_zones)]
+                               + [self._as_aimed(zone, position) for zone, _, _ in (rush, throw) if zone is not None])
         return zones, urgent, walk_spear
+
+    @staticmethod
+    def _as_aimed(zone, position):
+        """The lane of a charge or a throw without the turn of `_Aside`: straight at the hero."""
+        gap = math.dist(zone.origin, position)
+        if not zone.normals or zone.near or gap < 1:  # a circle, or the strip for the dash: never turned
+            return zone
+        return replace(zone, normals=(((zone.origin[1] - position[1]) / gap, (position[0] - zone.origin[0]) / gap),))
+
+    def _dash_off_the_pair(self, obs, position):
+        """Whether a dash keeps clear of all that Theseus and Asterius do, and
+        of both bodies (handoff 345). For a dash that is not meant for them.
+
+        Such a dash is gone when their blow comes. So it must end outside of
+        everything drawn, also of what he stands in now, and may not lead
+        through anything he is clear of."""
+        now, zones = self._game_now, list(self._stadium_zones)
+        # What `_stadium_threats` leaves out because he fights on or walks for now.
+        if self._bull_pair is not None and self._bull_pair.axis is None:
+            zones.append(_RangedZone(self._bull_pair.origin, _BULL_CLEAR))  # he still turns to the hero
+        if self._rush is not None and not self._rush.launched:  # then the lane counts, until he is past
+            zones.append(_RangedZone(self._rush.place, _BULL_CLEAR))
+        zones += [_RangedZone(unit_position(enemy), _LEAP_REACH) for enemy in obs.get("enemies") or ()
+                  if enemy.get("name") == "Minotaur" and (enemy.get("windup") or {}).get("name") == _BULL_LEAP
+                  and not enemy.get("leaping") and not enemy.get("lastSeen")
+                  and not self._cue_view.lost_sight(enemy.get("id"))]
+        spear = self._stadium_spear
+        if spear is not None and spear.flight is not None and now <= spear.flight_until:
+            zones.append(spear.flight)
+        # He turns with the hero until he lets go: the lane is the one through where the hero is.
+        landed = _SPEAR_DASHED + _SPEAR_WIDTH / _HERO_SPEED  # and has walked out of a lane
+        blind = False
+        for line in self._theseus_lines(obs, position, landed) if self._spear_aimed is not None else ():
+            blind |= line is None
+            if line is not None:
+                place = self._theseus_place
+                zones.append(_stadium_lane(place, math.atan2(line[1], -line[0]),
+                                           max(_SPEAR_RANGE, math.dist(place, position) + _SPEAR_BEHIND), _SPEAR_WIDTH))
+        bodies = [_RangedZone(unit_position(enemy), _PAIR_BODIES[enemy["name"]]) for enemy in obs.get("enemies") or ()
+                  if enemy.get("name") in _PAIR_BODIES and unit_position(enemy) is not None
+                  and not enemy.get("lastSeen")  # a bar that looks empty may be a living one's: the dead have no row
+                  and (not self._cue_view.lost_sight(enemy.get("id")) or self._cue_view.drawn(unit_position(enemy)))]
+        stood = [zone.clearance(position, position) for zone in zones]
+        beside = [min(1.0, body.clearance(position, position)) for body in bodies]
+
+        def clear(move):
+            near, far = (LavaView.end(position, move, self.config.dash_distance * part)
+                         for part in (_LANDING_FRACTIONS[0], _LANDING_FRACTIONS[-1]))
+            return (not blind and all(zone.clearance(position if gap >= 1 else near, far) >= 1
+                                      for zone, gap in zip(zones, stood))
+                    # He may fight right beside one, but the dash goes no nearer.
+                    and all(body.clearance(position, far) >= gap - 1e-6 for body, gap in zip(bodies, beside)))
+        return clear
 
     def _stadium_opportunistic_swing(self, obs, position, facing, targets, goals, fuses, ranged):
         # Keep Asterius as the approach goal. Take a stationary swing at
@@ -7673,7 +7759,8 @@ class HeuristicPolicy:
             pose, fired = bull.get("windup") or {}, bull.get("firedAgo")
             cue, began = pose.get("name"), now - (pose.get("ago") or 0.0)
             last, gap = self._bull_watched
-            self._bull_watched = now, now if -math.inf < last < now - _BULL_GAP else gap
+            unseen = _BULL_UNSEEN if self._frame_room[0] == _STADIUM else _BULL_GAP
+            self._bull_watched = now, now if -math.inf < last < now - unseen else gap
             if cue == _BULL_CRESCENT:
                 self._bull_leaps = None  # that combo ends here
             if cue in (_BULL_SWING, _BULL_LEAP):
@@ -7681,12 +7768,22 @@ class HeuristicPolicy:
                 fresh = last is None or last[0] != cue or self._bull_pose[1] < last[1] - 0.01 or now - last[2] > 1.0
             else:
                 fresh = False
+                if bull.get("leaping"):
+                    if now - self._bull_leapt > 1.0 and now - self._bull_flew > 0.3:  # its wind-up went unseen
+                        self._bull_leaps = None if self._bull_leaps is None else self._bull_leaps + 1
+                        self._bull_leapt, pair = now - 0.41, None
+                    self._bull_flew = now
+                elif (self._bull_leaps == 1 and pair is None and fired is not None
+                        and now - fired > self._bull_leapt + 1.2):  # no landing: the short pair, its wind-up unseen
+                    self._bull_leaps = None
             if fresh:
                 if cue == _BULL_LEAP:
                     self._bull_leaps = None if self._bull_leaps is None else self._bull_leaps + 1
+                    self._bull_leapt = began
                     pair = None
                 else:
-                    short = self._bull_leaps == 1  # one leap after a pair: the combo's fourth swing
+                    # One leap after a pair: the combo's fourth swing.
+                    short = self._bull_leaps == 1 and began - self._bull_leapt < _BULL_LEAPT
                     pair = _BullPair(began, _BULL_LATE_PAIR if short else _BULL_PAIR, unit_position(bull),
                                      late=bool(pose.get("late")))
                     if now - self._bull_watched[1] < _BULL_COMBO and not pair.late:
@@ -8587,7 +8684,7 @@ class HeuristicPolicy:
             # flight his silhouette supplies the forward direction.
             axis = math.atan2(origin[1] - position[1], position[0] - origin[0])
         late = not cue or enemy.get("leaping") or pose.get("ago", 0) >= 0.24
-        return _stadium_lane(origin, axis, 780, 150), late
+        return _stadium_lane(origin, axis, _LEAP_REACH, 150), late
 
     def _hydra_threats(self, position, targets):
         """Slam blasts and Roar lanes; also dead reckons the darts in flight."""
@@ -12428,7 +12525,8 @@ class HeuristicPolicy:
         self._combat_approach.interrupt()
         return best, DASH if dash else IDLE
 
-    def _out_of_marks(self, obs, position, movement, button, marks, worth, over, check_walk=None, early=0.0, refused=None):
+    def _out_of_marks(self, obs, position, movement, button, marks, worth, over, check_walk=None, early=0.0,
+                      refused=None, *, ahead=_WRATH_AHEAD, dash_clear=None):
         """Out from under strikes whose place and time he knows: Theseus' Wrath
         (handoff 274) and the armoured Pest's bombs (275).
 
@@ -12440,7 +12538,8 @@ class HeuristicPolicy:
         What he meant to do stays if it costs no strike more than the best way:
         a swing fits in when he can still leave its marks in time. With `early`
         a way that is clear so many seconds sooner is better than one that is
-        just in time, by half a strike."""
+        just in time, by half a strike. No dash goes along a heading that
+        `dash_clear` refuses."""
         frame = obs.get("room") or {}
         if (button == DASH or frame.get("combat") is not True or obs.get("screen") not in (None, "InGameUI")
                 or self._emergency_move):
@@ -12473,9 +12572,9 @@ class HeuristicPolicy:
                 return lambda at: first(at) if at <= turn_at else after(at)
             least = math.inf
             for move in range(1, AIM_SECTORS + 1):
-                hits = marks.strikes(now, then(move), _WRATH_AHEAD, shielded)
+                hits = marks.strikes(now, then(move), ahead, shielded)
                 if early and hits < least:
-                    hits += marks.strikes(now, then(move), _WRATH_AHEAD, shielded, early) and 0.5
+                    hits += marks.strikes(now, then(move), ahead, shielded, early) and 0.5
                 least = min(least, hits)
                 if not least:
                     break
@@ -12508,6 +12607,9 @@ class HeuristicPolicy:
             costs = {}
 
             def rank(move):
+                if dash_clear is not None and not dash_clear(move):
+                    costs[move] = math.inf
+                    return math.inf, 0
                 dx, dy = combat_direction(move - 1)
                 length = self.config.dash_distance
 

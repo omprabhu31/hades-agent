@@ -11,6 +11,7 @@ WALK_RADII = 120, 80  # its body keeps him some 80 units from its centre; it can
 SEEK_SECONDS = 4.0
 MAX_APPROACH = 650
 MAX_DETOUR = 500
+STYX_APPROACH = 1000  # the way to one in a cleared Styx room, wherever the door is (handoff 344)
 CLOSE_SECONDS = 3.5
 STILL = 12  # a button may still be settling; its height is about ten times this
 
@@ -72,6 +73,9 @@ def well_target(obs, door):
     extra = approach + math.dist(target, exit_point) - math.dist(here, exit_point)
     if well.get("promptTarget") or (approach <= MAX_APPROACH and extra <= MAX_DETOUR):
         return well
+    # A small room of the Styx: the way back costs only time, and Hades is near.
+    if obs["room"]["name"].startswith("D_") and approach <= STYX_APPROACH:
+        return well
     return None
 
 
@@ -108,7 +112,12 @@ def choose_offer(obs, *, special=False, fights_ahead=True):
         if name in active:
             continue
         # A refill, and food for the hurt (about 30 Obols), before next region's boons.
-        floor = 0 if name == "LastStandDrop" or name == "HealDropRange" and _hurt(hero) else reserve
+        # On the way to Hades so is all food that he can use whole, and a tenth of his
+        # health in each of three rooms (45 Obols) once two tenths are missing (344).
+        styx = reserve == 250
+        due = (name == "LastStandDrop" or name == "HealDropRange" and (styx or _hurt(hero))
+               or name == "TemporaryDoorHealTrait" and styx and missing >= maximum * 0.2)
+        floor = 0 if due else reserve
         for row in menu.get("rows") or ():
             if (row.get("name") != name or row.get("greyed") or row.get("soldOut")
                     or row.get("currency") != "obols" or row.get("cost") is None
