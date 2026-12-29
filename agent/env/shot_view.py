@@ -130,15 +130,26 @@ WEAPONS = {**BOLTS, **WAVES, **DARTS, **BURROWERS, **TRAPS}
 # Boons that change a shot's speed, or its shooter's clock, as Frenzy does, by an
 # amount that was not checked live. The first two slow the shots themselves
 # (Powers.lua:753, TraitData.lua). The others set ElapsedTimeMultiplier on
-# enemies in TraitData.lua. Most Demeter boons are known by their god; these
-# have none in the data.
+# enemies in TraitData.lua.
 SLOWING_TRAITS = {
     "FreezeTimeDashTrait", "SlowProjectileTrait",
     "DemeterRetaliateTrait", "InstantChillKill", "ShieldLoadAmmo_DemeterRangedTrait", "StationaryRiftTrait",
     "IceStrikeArrayTrait",
+    "MaximumChillBonusSlow",  # a second slowdown once every enemy is fully chilled
     "CollisionTouchTrait", "HermesRushAreaSlow", "HermesPlannedRushTrait", "HermesPlannedRushTrait2",
 }
-SLOWING_GOD = "Demeter"
+# With any other boon of Demeter only these weapons give rows: her Chill slows the
+# enemy, not a shot that has left, but each has to pass a live check with such a
+# boon first (handoffs 282 and 303; user, 2026-12-27). These did in live124.
+CHILLING_GOD = "Demeter"
+# Hers too, though neither their name nor the tray's god says so: the boon tray
+# gives no god or another's (TraitData.lua).
+CHILLING_TRAITS = {
+    "HarvestBoonTrait", "ZeroAmmoBonusTrait", "MaximumChillBlast", "InstantChillKill", "CastNovaTrait",
+    "HealingPotencyTrait", "NoLastStandRegenerationTrait", "SelfLaserTrait", "HomingLaserTrait",
+    "JoltDurationTrait", "BlizzardOrbTrait", "IceStrikeArrayTrait", "StationaryRiftTrait",
+}
+CHECKED_WITH_CHILL = {"SpreadShotWeapon", "LightRangedWeapon", "RangedBurrowerWeapon"}
 # The bridge sends each launch, death and deflection in three snapshots.
 MAX_FRAME_STEP = 3
 # At most this many deaths fit in a snapshot (SNAP_CAP in AgentBridge.lua).
@@ -167,8 +178,13 @@ def _table(value) -> dict:
 
 
 def _slows(trait) -> bool:
+    name = _table(trait).get("name")
+    return isinstance(name, str) and name in SLOWING_TRAITS
+
+
+def _chills(trait) -> bool:
     name, god = _table(trait).get("name"), _table(trait).get("god")
-    return god == SLOWING_GOD or isinstance(name, str) and (name in SLOWING_TRAITS or SLOWING_GOD in name)
+    return god == CHILLING_GOD or isinstance(name, str) and (CHILLING_GOD in name or name in CHILLING_TRAITS)
 
 
 def _event_key(kind: str, row: dict) -> tuple[str, str]:
@@ -267,6 +283,7 @@ class ShotView:
         self._view = None
         self._alignment = None
         self._slowed = None  # unknown until the boon tray has been seen
+        self._chilled = False
         self._losses: dict = {}
         self._launches: dict = {}  # (seq, time): time, launches already taken
         self._endings: dict[tuple, Ending] = {}
@@ -319,6 +336,7 @@ class ShotView:
         self._losses = losses
         if isinstance(hero.get("traits"), list):
             self._slowed = any(map(_slows, hero["traits"]))
+            self._chilled = any(map(_chills, hero["traits"]))
 
         self._follow_hero(hero, now)
         self._take_launches(_event_rows(probe, "launches"), name, now)
@@ -348,6 +366,8 @@ class ShotView:
                          if now - ending.arrived <= _EVENT_MEMORY}
         if self._slowed is not False:
             self._drop_all("slowed")
+        elif self._chilled:
+            self._drop([shot for shot in self.shots if shot.weapon not in CHECKED_WITH_CHILL], "slowed")
         # With a full list more deaths may be waiting, and any shot could be one.
         self._advance(obs, hero, name, now, hidden=len(_event_rows(probe, "deaths")) >= DEATH_ROWS)
 
