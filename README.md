@@ -25,9 +25,19 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107 to live109: 1 of 1 each; live110: Alecto 1 of 1; live111: 2 of 2 and 1 of 1; live112: 1 of 1 each; live113 and live114: Alecto 1 of 1, Tisiphone 2 of 2 each; live115: 1 of 1 each; live116: Tisiphone 2 of 2; live117: Alecto 2 of 2, Tisiphone 1 of 1; live118: Alecto 2 of 2; live119: Alecto 1 of 1, Tisiphone 1 of 1; live120: Alecto 2 of 2, Tisiphone 1 of 1; live121: 1 of 1 each; live122: Alecto 1 of 1; live123: Alecto 2 of 2; live124: Megaera 1 of 1, Alecto 2 of 2; live125: Tisiphone 1 of 1; live126: Tisiphone 1 of 1, Alecto 2 of 2; live127: Megaera 1 of 1, Alecto 2 of 2) |
 | Clear Asphodel, Elysium and the Styx | Asphodel cleared fifty times, the last in live127; Elysium cleared thirteen times in twenty tries at its bosses (live114, live116 to live121, live123 to live127); the Temple of Styx crossed five times, with the sack for Cerberus (live119, live121, live124 to live126) |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet. The policies trained so far saw attack cues from off screen, so they are retired and need retraining |
-| Beat Hades at Heat 0 | **Done on 27 December 2026 (live121) again on 28 December (live125) and on 29 December (live128)**: three wins in six fights against him; not yet reliably. The first (live119) was lost with 16% of the first of his two health bars left, the third (live124) after the agent had come to him on low health, the fifth (live126) at the start of his second bar |
+| Beat Hades at Heat 0 | **Done on 27 December 2026 (live121), again on 28 December (live125) and on 29 December (live128)**: three wins in six fights against him; not yet reliably. The first (live119) was lost with 16% of the first of his two health bars left, the third (live124) after the agent had come to him on low health, the fifth (live126) at the start of his second bar |
 
-### Latest session: 29 December 2026 (live127)
+### Latest session: 29 December 2026 (live128), the third win
+
+One batch with the hand-written policy and the sword (normal speed, Heat 0, no God Mode), the first with 323 (a cheaper search for ways beside the lava) and 325 (the armoured Pests' bombs).
+
+| Fights | Won | Deaths | Fury fights won | Hydra fights won | Theseus and Asterius | Hades |
+|---:|---:|---:|---|---|---|---|
+| 83 | 81 | 2 | 3 of 3 (Megaera, Alecto, Tisiphone) | 3 of 3 | 1 of 2 | **1 of 1** |
+
+The first attempt went from the House to Hades without a death and beat him with 9 health left. The second died in Elysium at depth 32, the third to Theseus and Asterius when time was nearly up. 3,409 HP were lost in all. None of eight bombs thrown by armoured Pests hit (before 325, 29 of 95 did). Decisions that took over 0.3 s to compute fell from 0.17% to 0.07% (323). Steps in which the game's data came late rose to 5% while offline work ran beside the game, so less of that runs during sessions now. The fight with Hades showed why his arc combo hits, which 329 is about.
+
+### 29 December 2026 (live127)
 
 One batch with the hand-written policy and the sword (normal speed, Heat 0, no God Mode), the first with the changes 310, 311, 315, 316, 318, 319 and 320.
 
