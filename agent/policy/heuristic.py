@@ -8021,10 +8021,12 @@ class HeuristicPolicy:
         if not self._in_styx():
             return [], False
         units = [unit for unit in obs.get("enemies") or () if isinstance(unit, dict)]
+        breakables = obs.get("breakables") if self._frame_room[0] == styx.HADES_ROOM else None
         return self._styx.look(self._game_now, self._decision_seconds, position, units,
                                self._cue_view.lost_sight, self._dash_ready_in, self._cue_view.box,
                                self._cue_view.drawn, lambda: [way for way in range(AIM_SECTORS) if self._heading_clear(
-                                   obs, position, way + 1, self.config.dash_distance * _LANDING_FRACTIONS[-1], (), (), ())])
+                                   obs, position, way + 1, self.config.dash_distance * _LANDING_FRACTIONS[-1], (), (), ())],
+                               breakables=breakables)
 
     def _open_walk(self, obs, position, order, reach):
         """The first of these headings that is open for that far, or 0."""
@@ -10288,6 +10290,37 @@ class HeuristicPolicy:
                 return max(candidates)[1], DASH, aim
             return None
 
+        def wall_dash():
+            """Use the dash's protection if a wall cuts short an improving exit."""
+            offer = self._styx.wall_dash_offer
+            if (self._frame_room[0] != styx.HADES_ROOM or offer is None
+                    or len(threats) != 1 or threats[0] is not offer[0]
+                    or not aligned or terrain_unknown or reserve_dash or not self._protective_dash_ready
+                    or self._previous_button == DASH or self._shot_zones or landings or landing_fuses):
+                return None
+            reach = self.config.dash_distance * _LANDING_FRACTIONS[-1]
+            options = []
+            for move in moves:
+                far = endpoint(move, reach)
+                if (terrain_clear(move, reach) or not no_gap(move, reach)
+                        or not _beam_step_clear(position, far, zones, fuses)
+                        or self._walk_clears_walls(obs, position, move, reach)):
+                    continue
+                rank = walk_score(move, guard=walk_stride)
+                if rank is not None and rank > start:
+                    options.append((heading_rank(move, rank), move))
+            if options:
+                self.reflex_movement = self._ranged_walk = True
+                # Leave 0.02 s for input and timing error. The ordinary walk
+                # guard still checks the full movement pulse for hazards.
+                walk_reach = min(walk_stride, _HERO_SPEED * max(0.0, offer[1] - 0.02))
+                for _, move in sorted(options, reverse=True):
+                    if (walk_score(move) is not None
+                            and threats[0].clearance(endpoint(move, walk_reach), endpoint(move, walk_reach)) >= 1):
+                        return move, IDLE, aim
+                return max(options)[1], DASH, aim
+            return None
+
         # A hit can expose an inaccurate spoke proxy even in a predicted gap.
         stone_damage = damage and not close_damage and bool(self._splitter_cues)
         bombed = any(isinstance(zone, _BombZone) and gap < 1 for zone, gap in zip(threats, initial))
@@ -10323,6 +10356,8 @@ class HeuristicPolicy:
                     (exposed and damage) or stone_damage or close_damage):
                 dash = escape_dash(prefer_away=bool(close_damage and not exposed), allow_equal=not exposed)
                 if dash is not None:
+                    return dash
+                if exposed and release_dash and (dash := wall_dash()) is not None:
                     return dash
             if not exposed:
                 return None
@@ -12714,7 +12749,20 @@ class HeuristicPolicy:
         reserve_dash = (walk_spear is not None and not release_dash
                         and walk_spear.clearance(position, position) < 1
                         and all(zone is walk_spear or zone.clearance(position, position) >= 1 for zone in ranged))
+        urns = ()
+        if (self._frame_room[0] == styx.HADES_ROOM and self._styx.urn_escape
+                and not release_dash and not shot_dash and not self._in_shot_lane
+                and not shield_due and all(zone.clearance(position, position) >= 1
+                                           for zone in (*ranged, *shield_spins))):
+            urns = self._styx.urn_escape
         dodge = evade(ranged, release_dash, rage_spokes=rage_spokes, reserve_dash=reserve_dash)
+        if dodge is None and urns:
+            flags = self.reflex_movement, self._ranged_walk, self._ranged_walk_check, self._gap_veto
+            dodge = evade([*ranged, *urns], False, reserve_dash=True, replan=True)
+            if dodge is not None and dodge[:2] == (0, IDLE):
+                # A blocked urn retreat must not take over the whole attack window.
+                self.reflex_movement, self._ranged_walk, self._ranged_walk_check, self._gap_veto = flags
+                urns, dodge = (), None
         if dodge is not None:
             dodge = self._alecto_saw_walk(dodge, obs, position, targets, fuses, threats=ranged)
             return self._witch_bolt_step(dodge, obs, position, targets, fuses, dodging=True)
@@ -12783,9 +12831,10 @@ class HeuristicPolicy:
                 if not any(zone is mine and zone.clearance(position, position) >= 1 for mine in styx_zones))
             preferred = self._choose_combat(obs, hero, hud, position, facing, goals, hazards, fuses, lava,
                                             combined=crowded, adjacent=adjacent, threats=targets)
-        if ranged or self._shot_zones or shield_spins:
+        if ranged or self._shot_zones or shield_spins or urns:
             # Together, or the way round the one could lead into the other.
-            dodge = evade([*ranged, *shield_spins], False, preferred, rage_spokes=rage_spokes, replan=bool(shield_spins))
+            dodge = evade([*ranged, *shield_spins, *urns], False, preferred, rage_spokes=rage_spokes,
+                          replan=bool(shield_spins), reserve_dash=bool(urns))
             if dodge is not None and puddles and preferred[0] and dodge[:2] == (0, IDLE):
                 dodge = self._beside_puddles(obs, position, facing, targets, goals, fuses, ranged, evade) or dodge
             if dodge is not None:
