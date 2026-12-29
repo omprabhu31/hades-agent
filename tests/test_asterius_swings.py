@@ -29,9 +29,9 @@ def pair(clock, strikes=_BULL_PAIR, **place):
     return bull(fired=fired[-1] if fired else None, **place)
 
 
-def act(policy, *enemies, at=(0.0, 0.0), room="C_Boss01", view=None):
+def act(policy, *enemies, at=(0.0, 0.0), room="C_Boss01", view=None, frames=2):
     obs = {"room": {"name": room, "depth": 36, "combat": True}, "hud": {}, "enemies": list(enemies),
-           "hero": {"x": at[0], "y": at[1], "angle": 0, "hp": 100}, "elapsed_frames": 2}
+           "hero": {"x": at[0], "y": at[1], "angle": 0, "hp": 100}, "elapsed_frames": frames}
     if view is not None:
         obs["view"] = {"x": view, "y": 0, "halfWidth": 1066, "halfHeight": 600}
     return tuple(map(int, policy.act(obs)))
@@ -138,9 +138,32 @@ def test_a_gap_too_short_for_a_leap_leaves_him_sure_of_the_pair(out):
             act(policy, bull(x=700.0), view=-1000)
         act(policy, bull(x=300.0), view=0)
     else:
-        policy._game_now += 0.35  # nothing came from the game for so long
+        act(policy, bull(x=700.0), view=0, frames=7)  # nothing came from the game for so long
     buttons = [act(policy, bull(x=150.0, pose=SWING, ago=ago), view=0)[1] for ago in (0.05, 0.15, 0.25, 0.33)]
     assert not policy._bull_pair.unsure and policy._bull_pair.strikes == _BULL_LATE_PAIR and DASH in buttons
+
+
+def test_a_leap_seen_only_in_the_air_counts():
+    policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(16):
+        act(policy, pair(tick / 10, x=700.0), view=0)
+    act(policy, bull(x=600.0) | {"leaping": True}, view=0, frames=9)  # the wind-up fell into a gap
+    act(policy, bull(x=400.0) | {"leaping": True}, view=0)
+    act(policy, bull(x=150.0), view=0)
+    act(policy, bull(x=150.0, pose=SWING, ago=0.05), view=0)
+    assert policy._bull_pair.strikes == _BULL_LATE_PAIR
+
+
+def test_a_leap_long_ago_does_not_make_the_next_pair_a_short_one():
+    """The pair that belonged to it fell into a gap."""
+    policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(16):
+        act(policy, pair(tick / 10, x=700.0), view=0)
+    act(policy, bull(x=700.0, pose=LEAP, ago=0.1), view=0)
+    for _ in range(55):
+        act(policy, bull(x=700.0), view=0)
+    act(policy, bull(x=150.0, pose=SWING, ago=0.05), view=0)
+    assert policy._bull_pair.strikes == _BULL_PAIR
 
 
 def test_a_lunge_out_of_the_picture_is_no_fall():

@@ -2013,8 +2013,10 @@ _POOL_REST = 1.0  # then he leaves that pool alone for so long
 _POOL_BODY = 90.0
 _BULL_GAP = 0.3  # not seen for longer, his rush, throw or walk is not followed on
 # Not seen for longer, he may have leapt: 0.41 s of wind-up and 0.26 s in the air,
-# never under 0.66 s in 285 recorded leaps (handoff 341).
+# never under 0.66 s in 285 recorded leaps (handoff 341). A shorter gap can hide
+# the wind-up, but then he is still seen in the air.
 _BULL_UNSEEN = 0.6
+_BULL_LEAPT = 5.0  # the pair after a leap began 1.6 to 4.3 s after it: later the count is of an old combo
 _BULL_COMBO = 6.0  # no combo lasts longer
 _BULL_HITS = 0.2
 _BULL_REACH = 390.0
@@ -3008,6 +3010,7 @@ class HeuristicPolicy:
         self._dash_through = False  # the last dash is to carry him through a blow, not only out of its way
         self._rush_zones: list = []  # this decision's walks out of the way of either
         self._bull_leaps: int | None = None  # leaps since his last pair; None before the first
+        self._bull_leapt = -math.inf  # when the last one began
         self._bull_pose: tuple[str, float, float] | None = None  # his last wind-up, its age and when that was
         self._bull_watched = (-math.inf, -math.inf)  # when he was last in view, and the end of the last gap
         self._previous_button = IDLE
@@ -3346,6 +3349,7 @@ class HeuristicPolicy:
             self._hydra_waves_gone.clear()
             self._stadium_spear = self._stadium_bull = None
             self._bull_pair = self._bull_leaps = self._bull_pose = None
+            self._bull_leapt = -math.inf
             self._rush = self._throw = self._bull_at = self._theseus_at = None
             self._bull_runs, self._dash_through = 0, False
             self._bull_watched = -math.inf, -math.inf
@@ -7679,12 +7683,16 @@ class HeuristicPolicy:
                 fresh = last is None or last[0] != cue or self._bull_pose[1] < last[1] - 0.01 or now - last[2] > 1.0
             else:
                 fresh = False
+                if bull.get("leaping") and now - self._bull_leapt > 1.0:  # its wind-up went unseen
+                    self._bull_leaps = None if self._bull_leaps is None else self._bull_leaps + 1
+                    self._bull_leapt, pair = now - 0.41, None
             if fresh:
                 if cue == _BULL_LEAP:
                     self._bull_leaps = None if self._bull_leaps is None else self._bull_leaps + 1
+                    self._bull_leapt = began
                     pair = None
                 else:
-                    short = self._bull_leaps == 1  # one leap after a pair: the combo's fourth swing
+                    short = self._bull_leaps == 1 and began - self._bull_leapt < _BULL_LEAPT  # one leap after a pair: the combo's fourth swing
                     pair = _BullPair(began, _BULL_LATE_PAIR if short else _BULL_PAIR, unit_position(bull),
                                      late=bool(pose.get("late")))
                     if now - self._bull_watched[1] < _BULL_COMBO and not pair.late:
