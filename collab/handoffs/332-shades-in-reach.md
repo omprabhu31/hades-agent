@@ -1,5 +1,5 @@
 # 332: C_MiniBoss02: among four Shades without a swing
-Status: DONE (analysis only)
+Status: DONE, no change (analysis merged, prototypes not)
 Owner: Codex
 ## Goal
 In the mini-boss Soul Catcher's room (`C_MiniBoss02`) he does not run to and fro for seconds beside Shades he could hit; the room costs less health.
