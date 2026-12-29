@@ -38,6 +38,7 @@ from agent.policy.elysium_splitter import SplitterThreat
 from agent.policy.fetch_stones import PICKUP_REACH, StoneFetch, detour_budget
 from agent.policy.pest_bombs import MARKER, THROWERS, PestBombs
 from agent.policy.puddles import GasClouds, Puddles
+from agent.policy.god_marks import GodMarks
 from agent.policy.wrath import Wrath
 from agent.policy import rail
 from agent.policy import roar_waves
@@ -4488,6 +4489,16 @@ class HeuristicPolicy:
                 movement, button = self._out_of_marks(
                     raw_obs, position, movement, button, self._wrath, _WRATH_DASH, _WRATH_OVER, check_walk)
                 dodging |= (movement, button) != meant  # no Call now
+            elif (not self._call_protected and not dodging and not off_spears and not self._throw_due
+                  and not (self._bull_near or self._rush_near or self._spin_due)
+                  and raw_obs.get("groundWarnings")):
+                marks = GodMarks(raw_obs["groundWarnings"], position, _HERO_SPEED)
+                if marks.near:
+                    meant = movement, button
+                    movement, button = self._out_of_marks(
+                        raw_obs, position, movement, button, marks, 1, 1, check_walk, refused=len(marks.marks) + 1,
+                        ahead=1.5)
+                    dodging |= (movement, button) != meant
         if position is not None and self._in_styx():
             bombs = self._pest_bombs
             if not self._call_protected and bombs.live(self._game_now):
@@ -12413,7 +12424,8 @@ class HeuristicPolicy:
         self._combat_approach.interrupt()
         return best, DASH if dash else IDLE
 
-    def _out_of_marks(self, obs, position, movement, button, marks, worth, over, check_walk=None, early=0.0, refused=None):
+    def _out_of_marks(self, obs, position, movement, button, marks, worth, over, check_walk=None, early=0.0,
+                      refused=None, *, ahead=_WRATH_AHEAD):
         """Out from under strikes whose place and time he knows: Theseus' Wrath
         (handoff 274) and the armoured Pest's bombs (275).
 
@@ -12458,9 +12470,9 @@ class HeuristicPolicy:
                 return lambda at: first(at) if at <= turn_at else after(at)
             least = math.inf
             for move in range(1, AIM_SECTORS + 1):
-                hits = marks.strikes(now, then(move), _WRATH_AHEAD, shielded)
+                hits = marks.strikes(now, then(move), ahead, shielded)
                 if early and hits < least:
-                    hits += marks.strikes(now, then(move), _WRATH_AHEAD, shielded, early) and 0.5
+                    hits += marks.strikes(now, then(move), ahead, shielded, early) and 0.5
                 least = min(least, hits)
                 if not least:
                     break
