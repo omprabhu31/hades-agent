@@ -1,5 +1,5 @@
 # 319: three boons ranked by what they did
-Status: DONE (small; not reviewed; the live check is open)
+Status: DONE, merged 2026-12-29 (small, not reviewed; the live check is open)
 Owner: Claude (lead); the figures come from 317 (Antigravity, research)
 
 ## Finding
