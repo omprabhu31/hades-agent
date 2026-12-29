@@ -1064,10 +1064,10 @@ def test_a_dash_that_was_never_sent_holds_nothing_back(monkeypatch):
 
 def test_hades_cast_holds_weapons_before_its_dash():
     watch = Watch()
-    # Early in the wind-up (left ~0.58 > 0.45): free to swing.
-    watch(unit(at=(100.0, 0.0), pose="HadesBattleAttackRange_StartHold", ago=0.02))
+    # No blow to come: free to swing. (His cast is due 0.6 s after its first picture.)
+    watch(unit(at=(100.0, 0.0)))
     assert not watch.fights.hold_weapon
-    # Inside 0.45 s and before the dash window: hold weapons so a swing cannot block the dash.
+    # Nearer, and before the dash window: hold weapons so a swing cannot block the dash.
     watch(unit(at=(100.0, 0.0), pose="HadesBattleAttackRange_StartHold", ago=0.12))
     watch(unit(at=(100.0, 0.0), pose="HadesBattleAttackRange_StartHold", ago=0.22))
     assert watch.fights.hold_weapon
@@ -1079,6 +1079,13 @@ def test_hades_cast_holds_weapons_before_its_dash():
     watch(unit(at=(100.0, 0.0), pose="HadesBattleAttackRange_StartHold", ago=0.32))
     _, due = watch(unit(at=(100.0, 0.0), pose="HadesBattleAttackRange_StartHold", ago=0.42))
     assert due and not watch.fights.hold_weapon
+
+
+FLURRY = [{"name": "SwordTwoComboTrait"}]
+
+
+def with_traits(frame, traits=FLURRY):
+    return frame | {"hud": (frame.get("hud") or {}) | {"traits": traits}}
 
 
 def test_satyr_dart_does_not_hold_weapons():
@@ -1105,18 +1112,32 @@ def test_hades_cast_hold_suppresses_weapons_only_in_hades_room(monkeypatch, room
 
     monkeypatch.setattr(policy, "_choose", fake_choose)
     policy._sword_chain = ((0, 0, 0, True), 1, 0.0)
-    action = policy.act(obs(unit(at=(100.0, 0.0)), room=room))
+    frame = obs(unit(at=(100.0, 0.0)), room=room)
+    action = policy.act(with_traits(frame))
     assert action[1] == expected
     if room == "D_Boss01" and wants in (ATTACK, SPECIAL, CAST):
         assert policy._sword_chain is None
 
 
 def test_hades_cast_hold_stops_real_attack_decision():
-    policy = HeuristicPolicy(infer_stalls=False)
     row = unit(at=(100.0, 0.0), pose="HadesBattleAttackRange_StartHold", ago=0.22)
-    action = act(policy, row)
-    assert policy._styx.hold_weapon
-    assert action[1] == IDLE
+    pressed = []
+    # Only Flurry Slash's swings keep a dash back: without it he swings on.
+    for traits in (FLURRY, [], [{"name": "SwordCriticalTrait"}]):
+        policy = HeuristicPolicy(infer_stalls=False)
+        pressed.append(policy.act(with_traits(obs(row), traits))[1])
+        assert policy._styx.hold_weapon
+    assert pressed == [IDLE, ATTACK, ATTACK]
+
+
+def test_his_spin_holds_flurry_swings_from_the_step_that_blocks_the_dash():
+    # live126, 5962.74: the swing 0.53 s before the spin's blow ate the dash 0.11 s before it.
+    held = []
+    for ago in (0.02, 0.12, 0.22, 0.32):
+        watch = Watch()
+        watch(unit(at=(150.0, 0.0), pose="HadesSpinPreview", ago=ago))
+        held.append(watch.fights.hold_weapon)
+    assert held == [False, False, True, True], held
 
 
 def test_hades_cast_hold_keeps_call_available(monkeypatch):
@@ -1128,6 +1149,6 @@ def test_hades_cast_hold_keeps_call_available(monkeypatch):
 
     monkeypatch.setattr(policy, "_choose", fake_choose)
     monkeypatch.setattr(policy, "_call_press", lambda *args: free.append(args[4]))
-    action = policy.act(obs(unit(at=(100.0, 0.0))))
+    action = policy.act(with_traits(obs(unit(at=(100.0, 0.0)))))
     assert action[1] == IDLE
     assert free == [True]

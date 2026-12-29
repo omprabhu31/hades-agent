@@ -46,6 +46,7 @@ _EDGE = 220.0  # farther inside the picture than this, nobody leaves it between 
 
 HERO = 35.0  # room for the hero's own size
 WALK = 540.0
+_SWING_HOLD = 0.6  # with Flurry Slash: no swing from here, or it holds the dash back
 _HOLD = 0.45  # a dodge that needs the dash: fight on until this long before the blow
 _DASH = (0.05, 0.29)  # the dash protects from then until then after the decision
 _SPIN_LUNGE, _SPIN_SPEED, _ARC_LUNGE = 405.0, 1350.0, 200.0  # the spin: at most, 0.3 s without friction
@@ -96,7 +97,7 @@ class _Blow:
     follows: bool = False  # no walk gets out of its way
     early: float = 0.0  # dash this much sooner than for others
     leave: bool = False  # more blows follow: get away from the start
-    hold: bool = False  # hold weapons before its dash so a swing cannot block it
+    hold: bool = False  # Hades' cast: like his melee, no swing just before its dash
 
 
 def _place(unit):
@@ -141,7 +142,7 @@ class StyxFights:
         self._urns_at = -math.inf
         self.urn_escape: list = []
         self.wall_dash_offer = None  # (melee zone, seconds until contact)
-        self.hold_weapon = False  # Hades' cast is close enough that a swing could block the dash
+        self.hold_weapon = False  # a blow of Hades is so close that a swing of Flurry Slash could block the dash
 
     # What is drawn -------------------------------------------------------
 
@@ -582,7 +583,7 @@ class StyxFights:
                 self.wall_dash_offer = blow.zone, blow.left
             if inside and (blow.follows or walk >= blow.left - step):
                 self.dash_for = min(self.dash_for, blow.left)
-            if (blow.hold and inside and not urgent and blow.left <= _HOLD
+            if ((blow.hold or melee) and inside and not urgent and blow.left <= _SWING_HOLD
                     and dash_ready_in(blow.left - latest)):
                 self.hold_weapon = True
             # Too deep to walk out: the dash is for the blow. Until then he fights on.

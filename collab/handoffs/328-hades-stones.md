@@ -1,5 +1,5 @@
 # 328: Hades' stones and casts
-Status: IN PROGRESS
+Status: IN REVIEW
 Owner: Antigravity (implementer)
 ## Goal
 Fewer HP lost to Hades' stones (their rings) and to the casts that bring them, with no less damage a second to him. He has been beaten in 2 of 5 fights; this fight decides a run.
@@ -122,3 +122,11 @@ All python commands ran under `/usr/bin/lockf -k ~/projects/hades-agent/runtime/
 - `final_eval.py replay`, `final_eval.py bar1`, `final_eval.py bar2`, `sanity_double.py`
 - `python -B -m pytest -q tests/test_styx_fights.py tests/test_hades_helpers.py tests/test_hades_helpers_first.py` -> `222 passed in 3.14s`
 - `python -B -m pyflakes agent/policy/styx.py agent/policy/heuristic.py tests/test_styx_fights.py` -> clean (exit 0)
+
+## Changes by the lead after the report (Claude, 2026-12-29)
+The runs above built the policy with `infer_stalls=False` in the 48-seed table and with the default (on, as live) in the 24-seed rows, which explains part of why the two "bar 2, double" rows disagree. New runs with stall detection on (`runtime/analysis/328/lead/`):
+- The rule as reported (cast only, 0.45 s), 100 fresh seeds: with the blocking measured for Flurry Slash 315.5 HP/min, -26.2 (SE 9.6) at the first bar and 1,137.3, -123.6 (SE 34.9) at the second. With an ordinary sword's: 210.1, -1.9 (SE 7.6) for 2.4 fewer swings a minute (100 seeds), and 861.6, +5.4 (SE 43.3) (60 seeds). So the rule now needs Flurry Slash (`SwordTwoComboTrait`) on the trait tray.
+- Whole sessions (`gaps.py`), dash 0.25 to 0.45 s after a weapon press: missing or 0.05 s and more late 22 of 37 with Flurry Slash (live126), 4 of 86 without (live126), 8 of 177 without (live127). HP lost within 0.5 s of such dashes with it (up to 0.45 s after a press): 135, nearly all of it in Hades' room.
+- `spins.py`: his three spin hits of live126 (61 HP) had the same cause: a swing 0.46 to 0.53 s before the blow, a dash 0.03 to 0.11 s before it that never came. So the hold now covers his spin, thrust, arc and combo as well as his cast, and starts at `_SWING_HOLD` 0.6 s.
+- `flurry.py`, 60 fresh seeds, change against no hold (HP a minute; swings a minute). First bar, from 327.5 and 54.4: 0.45 s -40.6 (SE 14.5), -3.2; 0.52 s -54.1 (14.8), -4.6; 0.6 s -79.7 (14.7), -6.4; 0.7 s -83.7 (14.7), -7.3. Second bar, from 1,124.7 and 50.8: 0.45 s -61.4 (52.1), -1.9; 0.52 s -101.7 (57.4), -2.3; 0.6 s -138.7 (59.3), -2.0.
+- These figures are from the model, with blocking rates taken from one live fight. The live check counts only fights with Flurry Slash: base 6 hits by cast or spin after a dash that a swing had blocked, in one fight; pass at most 1 a fight; revert at 4 or more.

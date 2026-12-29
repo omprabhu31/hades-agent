@@ -2860,9 +2860,9 @@ class HeuristicPolicy:
     @property
     def rooted_by_cast(self) -> bool:
         """Whether his own cast still holds him, with any weapon: that he gets nowhere then is no sign of an obstacle (handoff 318)."""
-        return self._cast_holds() and self._game_now - self._root_since < _CAST_ROOTS_LONGEST
+        return self._flurry_holds() and self._game_now - self._root_since < _CAST_ROOTS_LONGEST
 
-    def _cast_holds(self) -> bool:
+    def _flurry_holds(self) -> bool:
         """Within the root of the last cast, which a dash cuts short.
 
         Traits that shorten it (RapidCastTrait, PoseidonAresProjectileTrait) are not known here."""
@@ -4463,8 +4463,13 @@ class HeuristicPolicy:
                 dodging |= (movement, button) != meant
         shielded = (self._dash_through and self._dash_at is not None
                     and 0 <= self._game_now - self._dash_at < _DASH_SHIELD - 1e-6)
-        cast_hold = bool(self._frame_room) and self._frame_room[0] == styx.HADES_ROOM and self._styx.hold_weapon
-        if (shielded or cast_hold) and button in (ATTACK, SPECIAL, CAST):
+        # Flurry Slash (on the trait tray) keeps swinging for up to 0.45 s after a
+        # press and drops or delays a dash; without it a hold only costs swings.
+        flurry_hold = (self._styx.hold_weapon and bool(self._frame_room)
+                     and self._frame_room[0] == styx.HADES_ROOM
+                     and any(isinstance(row, dict) and row.get("name") == "SwordTwoComboTrait"
+                             for row in (raw_obs.get("hud") or {}).get("traits") or ()))
+        if (shielded or flurry_hold) and button in (ATTACK, SPECIAL, CAST):
             button = IDLE
             self._sword_chain = None  # this swing is not taken
         if self.nova_weave and not rail_held:
@@ -4534,7 +4539,7 @@ class HeuristicPolicy:
             self._rail.note(self._game_now, button == ATTACK)
             if button == SPECIAL:
                 self._rail.bomb_at = self._game_now
-        rooted = self._cast_holds()
+        rooted = self._flurry_holds()
         if button == CAST:
             self._root_before = self._cast_at, self._root_since, self._was_rooted
             # A press just after the root is no break: he has had no free decision.
