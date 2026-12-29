@@ -10,6 +10,7 @@ from agent.env.navigation import combat_direction
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
 from agent.policy.god_marks import GodMarks
+from agent.policy.heuristic import _SpinStrike
 
 
 KIND = "TheseusAthenaUpgradePassive"
@@ -136,7 +137,8 @@ def test_no_landing_beside_a_body(monkeypatch, name):
     place = 6830, 9000
     rows = [theseus(*place)] if name == "Theseus" else [bull(*place), theseus(6500, 8300)]
     policy, (move, button) = decide(monkeypatch, [rows], THREE)
-    assert button != DASH or min(math.dist(point, place) for point in way(policy, move)) >= 139
+    nearest = 139 if name == "Theseus" else 219
+    assert button != DASH or min(math.dist(point, place) for point in way(policy, move)) >= nearest
 
 
 def test_no_dash_across_the_line_on_which_the_spear_comes_back(monkeypatch):
@@ -205,3 +207,109 @@ def test_marks_out_of_reach_are_left_out_and_change_no_count(monkeypatch):
             gone = 300 * min(1.0, at / 0.21) + 540 * at
             return AT[0] + dx * gone, AT[1] + dy * gone
         assert near.strikes(0, farthest, 1.5) == every.strikes(0, farthest, 1.5)
+
+
+def refused(monkeypatch, looks, before=AT, sent=0):
+    """The policy after these looks, and the headings along which it would not dash out of a mark.
+
+    Asked directly: with some of these attacks on, another dodge decides before the marks do."""
+    monkeypatch.setattr(planner, "load", lambda *args, **kwargs: None)
+    policy = HeuristicPolicy(infer_stalls=False)
+    for index, enemies in enumerate(looks):
+        x, y = AT if index == len(looks) - 1 else before
+        policy._previous_move = sent or policy._previous_move
+        obs = {"hero": dict(HERO, x=x, y=y, hp=100), "room": {"name": "C_Boss01", "depth": 36, "combat": True},
+               "hud": {}, "screen": "InGameUI", "view": VIEW, "enemies": enemies, "elapsed_frames": 2}
+        policy.act(obs)
+    clear = policy._dash_off_the_pair(obs, AT)
+    return policy, {move for move in range(1, 9) if not clear(move)}
+
+
+def off_line(origin, point, through=AT):
+    """How far a point lies from the line from `origin` through the hero."""
+    dx, dy = through[0] - origin[0], through[1] - origin[1]
+    return abs((point[0] - origin[0]) * dy - (point[1] - origin[1]) * dx) / math.hypot(dx, dy)
+
+
+def allowed(refusals):
+    return [move for move in range(1, 9) if move not in refusals]
+
+
+@pytest.mark.parametrize("sent", range(1, 9))
+def test_the_line_of_a_charge_counts_as_it_is_aimed_not_as_it_steers_his_walk(monkeypatch, sent):
+    # The review of 345: with 5 sent before, a landing 119 units from the line passed.
+    place = 6900.0, 9250.0
+    policy, no = refused(monkeypatch, [
+        [bull(6950, 9250, windup={"name": "Minotaur_BullRushCharge", "ago": 0.68})], [bull(*place, firedAgo=0.05)]],
+        sent=sent)
+    assert policy._rush is not None and 5 in no
+    for move in allowed(no):
+        assert min(off_line(place, point) for point in landings(policy, move)) >= 130
+
+
+def test_no_dash_into_the_line_of_a_spear_just_thrown(monkeypatch):
+    looks = [[theseus(6750, 8600, windup={"name": "TheseusSpearThrow_Charge", "ago": ago})] for ago in (1.2, 1.3)]
+    policy, no = refused(monkeypatch, [*looks, [theseus(6750, 8600, firedAgo=0.02)]], before=(6750.0, 9000.0))
+    policy._spear_back = None
+    policy._stadium_zones = []  # by its flight alone
+    lane = policy._stadium_spear.flight
+    assert policy._game_now <= policy._stadium_spear.flight_until and lane.clearance(AT, AT) > 1
+    clear = policy._dash_off_the_pair({"enemies": []}, AT)
+    assert 1 in no and not clear(1) and clear(5)
+
+
+def test_before_the_take_off_no_side_of_a_leap_is_safe(monkeypatch):
+    place, leap = (7000.0, 9000.0), "MinotaurAttackSwings_PreAttackLeap"
+    policy, no = refused(monkeypatch, [[bull(*place, windup={"name": leap, "ago": 0.05})]])
+    for move in allowed(no):
+        assert min(math.dist(point, place) for point in landings(policy, move)) >= 780
+    assert {3, 7} <= no  # straight out of the lane, as the first version allowed
+    # In the air his line is known: out of it to the side is right.
+    assert not {3, 7} & refused(monkeypatch, [[bull(*place, leaping=True)]])[1]
+
+
+@pytest.mark.parametrize("sent", range(1, 9))
+def test_no_dash_along_the_throw_of_the_pair(monkeypatch, sent):
+    monkeypatch.setattr(HeuristicPolicy, "_protective_dash_ready", False)
+    crouch = lambda ago: bull(6645, 9000, windup={"name": "Minotaur_Crouch", "ago": ago})
+    looks = [[crouch(0.1 * index), theseus(6780 + ahead, 9000, angle=180)]
+             for index, ahead in enumerate((75, 50, 25, 0, 0))]
+    policy, no = refused(monkeypatch, looks, sent=sent)
+    assert policy._throw is not None and policy._throw.stands is not None and {1, 5} <= no
+    for move in allowed(no):
+        assert min(off_line((6780, 9000), point) for point in landings(policy, move)) >= 120
+
+
+def test_no_dash_into_the_blows_of_a_spin_under_way(monkeypatch):
+    policy, no = refused(monkeypatch, [
+        [theseus(7450, 9000, angle=180, windup={"name": "TheseusSpinPreview", "ago": 0.55})],
+        [theseus(7400, 9000, angle=180, firedAgo=0.05)]])
+    blows = [zone for zone in policy._stadium_zones if isinstance(zone, _SpinStrike)]
+    assert len(blows) == 2 and all(zone.clearance(AT, AT) > 1 for zone in blows) and 1 in no and 5 not in no
+    for move in allowed(no):
+        assert all(zone.clearance(AT, landings(policy, move)[-1]) >= 1 for zone in blows)
+
+
+def test_with_every_heading_refused_he_walks_or_goes_on(monkeypatch):
+    # Asterius winds up right beside him: no dash gets out of the swing's reach.
+    looks = [[bull(6680, 9000, windup={"name": "MinotaurAttackSwings_PreAttack", "ago": 0.1})]]
+    assert refused(monkeypatch, looks)[1] == set(range(1, 9))
+    meant = decide(monkeypatch, looks, [])[1]
+    # No walk leaves this one in time.
+    policy, action = decide(monkeypatch, looks, [warning(0.63)])
+    assert not policy._bull_near and action == meant
+    # Of these two a walk leaves one.
+    move, button = decide(monkeypatch, looks, [warning(0.63), warning(0.60, y=8860)])[1]
+    assert move and button == IDLE
+    monkeypatch.setattr(HeuristicPolicy, "_dash_off_the_pair", lambda self, obs, position: lambda move: True)
+    assert decide(monkeypatch, looks, [warning(0.63)])[1][1] == DASH
+    assert decide(monkeypatch, looks, [warning(0.63), warning(0.60, y=8860)])[1][1] == DASH
+
+
+def test_each_zone_is_kept_once_and_none_for_the_next_room(monkeypatch):
+    policy, _ = refused(monkeypatch, [[bull(6950, 9000, windup={"name": "Minotaur_BullRushCharge", "ago": 0.68})],
+                                      [bull(6900, 9000, firedAgo=0.05)]])
+    assert policy._rush_zones and len(policy._stadium_zones) == 1
+    policy.act({"hero": dict(HERO, hp=100), "room": {"name": "C_PostBoss01", "depth": 37, "combat": False}, "hud": {},
+                "view": VIEW, "enemies": [], "elapsed_frames": 2})
+    assert policy._stadium_zones == policy._rush_zones == []

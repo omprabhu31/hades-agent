@@ -1984,6 +1984,10 @@ _THESEUS_SPINS = ("TheseusSpearSpin_PreAttack", "TheseusSpinPreview")
 _BULL_CRESCENT = "Minotaur_PreCrescentStrike"
 _BULL_LEAP = "MinotaurAttackSwings_PreAttackLeap"
 _BULL_SWING = "MinotaurAttackSwings_PreAttack"
+# He flies up to 580 and strikes round where he lands. A quarter of the leaps came
+# down 25 degrees or more off the line of the wind-up's first look, and 6 of the 9
+# that hit (of 253, handoff 345): before the take-off no side of him is safe.
+_LEAP_REACH = 780.0
 # Asterius swings in pairs (handoff 227): 51 pairs of five fights fired at these
 # times after the wind-up's start, all within 0.03 s, and 71 of 101 swings hit.
 # The later pair of his five-swing combo has a short wind-up. Exactly one leap
@@ -3350,6 +3354,7 @@ class HeuristicPolicy:
             self._bull_pair = self._bull_leaps = self._bull_pose = None
             self._rush = self._throw = self._bull_at = self._theseus_at = None
             self._bull_runs, self._dash_through = 0, False
+            self._rush_zones, self._stadium_zones = [], []
             self._bull_watched = -math.inf, -math.inf
             self._spear_aimed = self._theseus_place = self._spin = None
             self._shield_side, self._shield_blocked = 0, {}
@@ -7401,7 +7406,6 @@ class HeuristicPolicy:
             walk_spear = spins[0]  # a hit meanwhile must not spend the dash
         rush, throw = self._bull_rush(position, targets), self._pair_throw(position, targets)
         self._rush_near = rush[1]  # by the time alone: the hold begins farther off than the walk
-        self._stadium_zones = [zone for zone, _, _ in (rush, throw) if zone is not None]
         for zone, near, due in (rush, throw):
             if zone is not None and zone.clearance(position, position) < 1:
                 zones.append(zone)
@@ -7434,8 +7438,18 @@ class HeuristicPolicy:
         if back is not None:
             zones.append(back)
             walk_spear = walk_spear or back
-        self._stadium_zones += zones
+        # The two lanes that are turned aside to steer his walk count here as they are aimed.
+        self._stadium_zones = ([zone for zone in zones if not any(zone is lane for lane in self._rush_zones)]
+                               + [self._as_aimed(zone, position) for zone, _, _ in (rush, throw) if zone is not None])
         return zones, urgent, walk_spear
+
+    @staticmethod
+    def _as_aimed(zone, position):
+        """The lane of a charge or a throw without the turn of `_Aside`: straight at the hero."""
+        gap = math.dist(zone.origin, position)
+        if not zone.normals or zone.near or gap < 1:  # a circle, or the strip for the dash: never turned
+            return zone
+        return replace(zone, normals=(((zone.origin[1] - position[1]) / gap, (position[0] - zone.origin[0]) / gap),))
 
     def _dash_off_the_pair(self, obs, position):
         """Whether a dash keeps clear of all that Theseus and Asterius do, and
@@ -7450,6 +7464,10 @@ class HeuristicPolicy:
             zones.append(_RangedZone(self._bull_pair.origin, _BULL_CLEAR))  # he still turns to the hero
         if self._rush is not None:
             zones.append(_RangedZone(self._rush.place, _BULL_CLEAR))
+        zones += [_RangedZone(unit_position(enemy), _LEAP_REACH) for enemy in obs.get("enemies") or ()
+                  if enemy.get("name") == "Minotaur" and (enemy.get("windup") or {}).get("name") == _BULL_LEAP
+                  and not enemy.get("leaping") and not enemy.get("lastSeen")
+                  and not self._cue_view.lost_sight(enemy.get("id"))]
         spear = self._stadium_spear
         if spear is not None and spear.flight is not None and now <= spear.flight_until:
             zones.append(spear.flight)
@@ -8640,7 +8658,7 @@ class HeuristicPolicy:
             # flight his silhouette supplies the forward direction.
             axis = math.atan2(origin[1] - position[1], position[0] - origin[0])
         late = not cue or enemy.get("leaping") or pose.get("ago", 0) >= 0.24
-        return _stadium_lane(origin, axis, 780, 150), late
+        return _stadium_lane(origin, axis, _LEAP_REACH, 150), late
 
     def _hydra_threats(self, position, targets):
         """Slam blasts and Roar lanes; also dead reckons the darts in flight."""
