@@ -2467,6 +2467,38 @@ class Macro:
                         clear = (grid.terrain_step_clear(here, leg.point, include_lava=False)
                                  and not any(grid.lava_intervals(here, leg.point))
                                  and grid.zones_clear(here, leg.point, zones, escape=i == 0, tight=True))
+                    if not clear and i and legs[i - 1].takeoff is None and not (narrow or grid.lava_ids):
+                        # He counts as there within WAYPOINT_RADIUS of a bend,
+                        # and a wall can cover the next leg from beside it.
+                        # Planning again gives the same bend, so every walk
+                        # ended where he stood (live129, C_Story01: 13 units
+                        # short, twelve approaches in two seconds). Go onto it.
+                        bend = legs[i - 1].point
+                        if (3 < math.dist(here, bend) <= 2 * planner.WAYPOINT_RADIUS
+                                and grid.walk_clear(here, bend, zones, escape=True)):
+
+                            def pulse_clear(seen, a, b):
+                                # The whole reach of each short step: a held key
+                                # runs past a point this near (Codex's review: 55
+                                # units, into a pit).
+                                a, b = planner.transform(a, mirror), planner.transform(b, mirror)
+                                hazards = planner.transform_zones(planner.live_zones(seen), mirror)
+                                return (valid(seen) and not any(grid._intersecting_polygons(a, b))
+                                        and grid.zones_clear(a, b, hazards, escape=True, tight=True))
+
+                            self.walk_to(*planner.transform(bend, mirror), radius=3, until=arrived, sidestep=False,
+                                         timeout=min(1.0, remaining), step_ok=pulse_clear, short_guarded=True)
+                            current = self.obs()
+                            if not valid(current):
+                                break
+                            if arrived(current):
+                                return True
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                break
+                            here = planner.transform(self._obs_xy(current), mirror)
+                            zones = planner.transform_zones(planner.live_zones(current), mirror)
+                            clear = grid.walk_clear(here, leg.point, zones)
                     if not clear:
                         break
                     # A final approach may end at a point beside the target.

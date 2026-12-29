@@ -115,6 +115,7 @@ PEACE_WAIT_S = 45.0  # no fight in Hades' room by then: look for him, as in a st
 BOAT_ROOM_S = 900.0  # the boat home rows through its credits without any input
 MAX_DOOR_FAILURES = 6  # per room, before the run stops itself
 MAX_STORY_APPROACHES = 12  # character approaches per locked story or fought room before the run stops itself
+STORY_LAST_LOOK_S = 2.0  # after the last of them, before the escape is given up
 DOOR_IDLE_RETRY_S = 2.0  # fresh, stationary room observations after a door press
 DOOR_EXIT_MOVE = 5.0  # world units, above small position changes while settling
 DOOR_PRESS_WAIT_S = 15.0  # full wait when there is no early refusal evidence
@@ -1635,9 +1636,25 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             # (Claude review of 481d6b9).
                             if story:
                                 print(label + ": exit still locked after", sum(tried.values()),
-                                      "approaches; stopping", flush=True)
+                                      "approaches; giving up the escape", flush=True)
                                 if give_up_styx(room.get("name"), "talk"):
                                     continue
+                                # Elsewhere too it costs the escape and not the
+                                # session (live129 ended after 28 minutes here).
+                                if not styx.on_route(room.get("name")):
+                                    # The last talk may open the door just now
+                                    # (Codex's review): look again first.
+                                    time.sleep(STORY_LAST_LOOK_S)
+                                    last = bridge.policy_obs() or {}
+                                    if ((last.get("room") or {}).get("exitsUnlocked") is not False
+                                            or (last.get("room") or {}).get("name") != room.get("name")
+                                            or last.get("screens")
+                                            or any(d.get("lit") for d in last.get("doors") or ())):
+                                        continue
+                                    _run_log(rec, "stalls", event="talk_give_up", room=room.get("name"),
+                                             depth=room.get("depth"))
+                                    if give_up_run(o):
+                                        continue
                                 break
                             # A fought room: stop approaching and leave the stop
                             # to the room watchdog, which can give up the run and

@@ -339,3 +339,50 @@ def test_only_a_running_escape_is_tried_again():
     assert not stall_recovery.still_in_run(None)
     assert not stall_recovery.still_in_run("PROFILE 1 FILES CHANGED during recovery")
     assert not stall_recovery.still_in_run("x; could not reach a quit-ready screen after the pause step")
+
+
+@pytest.mark.parametrize("opens", [False, True])
+def test_a_story_room_that_stays_locked_costs_the_escape_and_not_the_batch(batch, monkeypatch, opens):
+    # live129: twelve failed approaches to Patroclus ended the session after 28 minutes.
+    story = {**ESCAPE, "room": {"name": "C_Story01", "depth": 31, "combat": False, "exitsUnlocked": False},
+             "doors": [{"id": 1, "x": 900.0, "y": 0.0, "lit": False}], "pickups": [], "interactables": [],
+             "npcs": [{"id": 2, "x": 300.0, "y": 0.0, "usePrompt": False}]}
+    state, recovered, started, talks = story, [], [], []
+    batch.args.runs = 10
+    batch.args.max_minutes = 2
+    monkeypatch.setattr(run_agent.HouseVisits, "pending", lambda *a: False)
+    monkeypatch.setattr(driver.Macro, "walk_with_detours", lambda *a, **k: None)
+
+    def talk(*args, **kwargs):
+        talks.append(batch.clock.now)
+        return False
+
+    def seen():
+        # The last talk opens the door a second later: no reason to give up.
+        if opens and len(talks) == run_agent.MAX_STORY_APPROACHES and batch.clock.now > talks[-1] + 1.0:
+            return {**story, "room": {**story["room"], "exitsUnlocked": True}, "doors": [{**story["doors"][0], "lit": True}]}
+        return state
+
+    monkeypatch.setattr(driver.Macro, "talk_to", talk)
+    monkeypatch.setattr(driver.Macro, "take_door", lambda *a, **k: started.append(True))
+
+    def interact(_):
+        started.append(True)
+
+    def recover(_, bridge, wid, room, slot):
+        nonlocal state
+        recovered.append(room)
+        state = HOUSE
+        batch.clock.now += 5.0  # the menus take a while, and the next frame shows the House
+        return None
+
+    monkeypatch.setattr(driver.Macro, "interact", interact)
+    monkeypatch.setattr(run_agent, "return_to_house", recover)
+    monkeypatch.setattr(run_agent, "running_game_pids", lambda: [] if started else [1])
+    assert batch.run(ScriptedBridge(batch.clock, seen)) == 0
+    if opens:
+        assert started and not recovered
+        return
+    assert recovered == [("C_Story01", 31)] and started  # back in the House he sets out again
+    assert len(talks) == run_agent.MAX_STORY_APPROACHES
+    assert [f["event"] for name, f in batch.logs if name == "stalls"] == ["talk_give_up", "stall_recovery"]
