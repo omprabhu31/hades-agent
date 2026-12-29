@@ -131,7 +131,8 @@ class Puddles:
         ident, pose, ago = unit.get("id"), unit.get("windup") or {}, unit.get("firedAgo")
         bites = [self._bites.get(ident, (-math.inf, 0.0))]
         if pose.get("name") == _BITE:
-            self._bites[ident] = now, now - (pose.get("ago") or 0.0)
+            # Begun out of the picture it may be of any age: then its launch is a bite.
+            self._bites[ident] = now, -math.inf if pose.get("late") else now - (pose.get("ago") or 0.0)
             bites.append(self._bites[ident])
         if ago is None or not 0 <= ago <= _LAUNCH:
             return False

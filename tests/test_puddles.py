@@ -81,7 +81,15 @@ def test_a_bite_throws_no_puddles_but_one_broken_off_may_end_in_a_shake(fires, s
         now += 0.1
     for later in (0.0, 0.1, 0.2):  # one launch, listed on
         look(puddles, now + later, [brute(firedAgo=now + later - 1.0 - fires)])
+    assert len(puddles._shaken) == shake
     assert bool(look(puddles, 2.5, poisoned=True)) is shake
+
+
+def test_a_bite_begun_out_of_the_picture_is_still_a_bite():
+    puddles = Puddles()
+    look(puddles, 1.0, [brute(windup={"name": "EnemyRatThugAttackBite_Start", "ago": 0.0, "kind": "pose", "late": True})])
+    look(puddles, 1.2, [brute(firedAgo=0.02)])
+    assert look(puddles, 2.0, poisoned=True) == []
 
 
 def test_where_a_brute_walks_after_its_launch_no_puddles_lie():
