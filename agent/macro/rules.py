@@ -390,16 +390,22 @@ _BOON_BANDS = {
     # Level with the three above: without Poms he measured 54 and 57 damage a
     # swing, against 55 for Artemis and 51 for Athena (review of 178).
     "AresWeaponTrait": 75,
+    # In five attempts his damage a second with it was level with the other
+    # attack boons in the same rooms (handoff 319); last among them all the same.
+    "PoseidonWeaponTrait": 72,
     "UnstoredAmmoDamageTrait": 72,
     **dict.fromkeys(_HERMES_MOBILITY, 65),
     "TrapDamageTrait": 60,
+    # Static Discharge, offered only with a boon of Zeus. Rooms with it went
+    # faster, in five attempts of which three count (handoff 319).
+    "ZeusLightningDebuff": 60,
     "PoseidonRushTrait": 56,
     "ArtemisRangedTrait": 56,
     "AthenaRangedTrait": 56,
     "ZeusRangedTrait": 56,
+    "DionysusRangedTrait": 56,  # Trippy Shot: 13 HP a room less in five attempts (handoff 319)
     "PoseidonRangedTrait": 56,
     **_CALL_BANDS,
-    "PoseidonWeaponTrait": 48,
     "AphroditeRangedTrait": 42,
     "AphroditeSecondaryTrait": 42,
     "AthenaSecondaryTrait": 42,
@@ -477,8 +483,7 @@ _CALL_PASSIVES = {
     "DefensiveSuperGenerationTrait": 47, "HermesShoutDodge": 44,
     "CriticalSuperGenerationTrait": 43,
 }
-# Any attack boon is ranked above these while the attack has none. For
-# Poseidon that is a bet: his attack boon has not been measured.
+# Any attack boon is ranked above these while the attack has none.
 _BEST_DASH_BAND = max(band for name, band in _BOON_BANDS.items()
                       if _CORE_SLOTS.get(name) == "Rush" and name != _DIVINE_DASH)
 

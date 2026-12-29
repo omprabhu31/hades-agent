@@ -335,6 +335,7 @@ _FAN_SWING = 1  # burns that a swing may cost
 _FAN_DODGE = 4  # burns that must be at stake to turn another dodge (a burn is 2 HP)
 _FAN_DOSE, _GAS_DOSES = 10.0, 0.8  # burns that a dose of poison counts for, seconds between two (a dose takes up to 50 HP)
 _FAN_LOSS = 12  # health lost to closed fans between two decisions: 1 to 10 in live120 and live121; a saw takes 20
+_FAN_OVER_POISON = 3  # health lost between two decisions that poison alone does not take (one a dose)
 _FAN_DRIFT = 50.0  # a crystal does not leap: this near the edge and not to be seen, it has gone
 _FAN_GAP = 0.35  # game seconds: a decision that took longer says nothing about when the health went
 _FAN_LAG = 0.1  # seconds from a decision to the first step
@@ -2021,7 +2022,7 @@ _PAIR_SPEED = 3000.0
 _PAIR_LETS_GO = 0.25  # after the crouch he may still be thrown
 _PAIR_RANGE = 750.0
 _PAIR_WIDTH = 120.0  # he strikes 200 to each side, but he aims anew as he flies: the dash has to protect, not to lead out
-_DASH_SHIELD = 0.25  # after a dash through one of the two no weapon for so long: a press ends its protection (handoff 311)
+_DASH_SHIELD = 0.25  # after a dash through a blow no weapon for so long: a press ends its protection (handoff 311)
 _SPEAR_RANGE = 1200
 _SPEAR_WIDTH = 100
 _SPEAR_SPEED = 4000
@@ -2938,7 +2939,7 @@ class HeuristicPolicy:
         self._theseus_at = None  # when and where he was last seen, and his facing
         self._rush_near = self._rush_due = False  # one of the two is about to come; and only a dash helps now
         self._throw_due = False
-        self._dash_through = False  # the last dash was made for one of the two
+        self._dash_through = False  # the last dash is to carry him through a blow, not only out of its way
         self._rush_zones: list = []  # this decision's walks out of the way of either
         self._bull_leaps: int | None = None  # leaps since his last pair; None before the first
         self._bull_pose: tuple[str, float, float] | None = None  # his last wind-up, its age and when that was
@@ -4396,8 +4397,9 @@ class HeuristicPolicy:
                 meant = movement, button
                 movement, button = self._out_of_marks(raw_obs, position, movement, button, bombs, 1, 2, check_walk)
                 dodging |= (movement, button) != meant
-        if (self._dash_through and button in (ATTACK, SPECIAL, CAST) and self._dash_at is not None
-                and 0 <= self._game_now - self._dash_at < _DASH_SHIELD - 1e-6):
+        shielded = (self._dash_through and self._dash_at is not None
+                    and 0 <= self._game_now - self._dash_at < _DASH_SHIELD - 1e-6)
+        if shielded and button in (ATTACK, SPECIAL, CAST):
             button = IDLE
             self._sword_chain = None  # this swing is not taken
         if self.nova_weave and not rail_held:
@@ -4439,7 +4441,8 @@ class HeuristicPolicy:
                 and not self._weave_lock_left
                 and (self._dash_at is None or self._game_now - self._dash_at >= _CALL_AFTER_DASH)):
             free = ((starts or button == IDLE and self._sword_chain is None and not self._attack_cooldown)
-                    and not dodging and not self._emergency_move and self._previous_button not in (SPECIAL, CAST))
+                    and not dodging and not self._emergency_move and self._previous_button not in (SPECIAL, CAST)
+                    and not shielded)  # a rescue behind a Call's own shield still goes
             held = button == SPECIAL and self._previous_button == SPECIAL
             press = self._call_press(raw_obs, hud, position, movement, free,
                                      (False, False) if held else self._call_escape(position, movement))
@@ -4477,7 +4480,7 @@ class HeuristicPolicy:
         if button == DASH:
             self._dash_wait = self.config.dash_cooldown_steps
             self._dash_at, self._dash_from = self._game_now, self._game_place
-            self._dash_through = self._rush_due
+            self._dash_through = self._rush_due or self._styx_due or self._spin_due or self._bull_due
             if self._throw_due and self._throw is not None:
                 self._throw.spent, self._throw.stands = True, None
             self._reset_skirt()  # a dash bypasses the trap filter and moves him far: start afresh (review 028)
@@ -5019,7 +5022,7 @@ class HeuristicPolicy:
         if self._previous_button == CALL and button != CALL and self._call is not None and self._call.low == math.inf:
             self._call = None  # it was never sent
         if self._previous_button == DASH and button != DASH:
-            self._dash_from = None  # it was never sent: no rest after it
+            self._dash_from, self._dash_through = None, False  # it was never sent: no rest after it, no shield
         if button == DASH or self._previous_button == CAST and button != CAST:
             self._opening_cast_until = -math.inf  # a dash took over, or the stone was never thrown
         if button == DASH and self._previous_button != DASH:
@@ -11716,12 +11719,20 @@ class HeuristicPolicy:
         visit, last, then, sick, burnt = self._fan_hp
         now, hp, poisoned = self._game_now, visible_hud(obs).get("hp"), bool(hero.get("poisoned"))
         wall = self._fan_wall(obs)
-        loss = (visit == _room_visit(obs) and hp and last is not None and 0 < last - hp <= _FAN_LOSS
-                and 0 < now - then <= _FAN_GAP and not sick and not poisoned and self._cue_view.pictured
-                and (obs.get("room") or {}).get("combat") is True and not self._fans.on_him(now, position, wall)
-                and not any(_PuddleZone(place, clear, y_scale=scale).clearance(position, position) < 1
-                            for place, clear, scale in self._lying_poison(0.0)))
-        self._fan_hp = _room_visit(obs), hp, now, poisoned, bool(loss)
+        lost = last - hp if hp and last is not None and visit == _room_visit(obs) and 0 < now - then <= _FAN_GAP else 0
+        loss = pierced = False
+        if (0 < lost <= _FAN_LOSS and self._cue_view.pictured and (obs.get("room") or {}).get("combat") is True
+                and not self._fans.on_him(now, position, wall)):
+            loss = not sick and not poisoned and not any(
+                _PuddleZone(place, clear, y_scale=scale).clearance(position, position) < 1
+                for place, clear, scale in self._lying_poison(0.0))
+            # One loss is enough where a beam he saw fired lies, but for a wall of
+            # the map. Poison takes one at a time: more than two are not its doing.
+            pierced = (loss or lost >= _FAN_OVER_POISON) and self._fans.pierced(now, position, wall)
+        if not lost:
+            self._fans.spare(now, position)
+        loss = loss and not pierced  # explained: it says nothing about a fan he did not see
+        self._fan_hp = _room_visit(obs), hp, now, poisoned, loss
         if loss and burnt:
             self._fans.burnt(now, position, wall)
 
@@ -11736,7 +11747,7 @@ class HeuristicPolicy:
             if key not in self._fan_walls:
                 if len(self._fan_walls) > 2000:
                     self._fan_walls.clear()
-                self._fan_walls[key] = self._projectile_wall_stop(obs, place, key[3], reach)
+                self._fan_walls[key] = self._projectile_wall_stop(obs, place, key[3], reach, beam=True)
             return self._fan_walls[key]
         return wall
 
@@ -12018,23 +12029,24 @@ class HeuristicPolicy:
             self._combat_approach.interrupt()
         return best, best_button
 
-    def _projectile_wall_stop(self, obs, origin, angle_deg: float, reach: float) -> float:
+    def _projectile_wall_stop(self, obs, origin, angle_deg: float, reach: float, beam=False) -> float:
         """Clip a visible launch estimate against the aligned room walls."""
         along, _side = _facing_axes(angle_deg)
         _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
         if not aligned:
             return reach
+        stopped = grid.beam_stopped if beam else grid.shot_stopped
         start = planner.transform(origin, mirror)
         far = planner.transform(
             (origin[0] + along[0] * reach, origin[1] + along[1] * reach), mirror)
-        if not grid.shot_stopped(start, far):
+        if not stopped(start, far):
             return reach
         lo, hi = 0.0, reach
         for _step in range(14):
             mid = (lo + hi) / 2
             end = planner.transform(
                 (origin[0] + along[0] * mid, origin[1] + along[1] * mid), mirror)
-            if grid.shot_stopped(start, end):
+            if stopped(start, end):
                 hi = mid
             else:
                 lo = mid

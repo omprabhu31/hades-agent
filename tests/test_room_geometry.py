@@ -297,6 +297,21 @@ def test_a_statue_ends_no_shot_estimate_but_a_wall_does():
     assert grid("TartarusPillarBase07", False).shot_stopped((0, 0), (100, 0))  # as before
 
 
+def test_what_stops_a_snakestones_beam():
+    """Worn pillars and what hangs on another object do not (handoff 320)."""
+    from agent.macro import planner
+
+    def stopped(kind, **more):
+        square = [[40, -20], [60, -20], [60, 20], [40, 20]]
+        return planner.RoomGrid({"room": "D_Dummy", "gap_polygons": [], "blocking_polygons": [
+            {"id": 1, "kind": kind, "vertices": square, **more}]}).beam_stopped((0, 0), (100, 0))
+
+    assert stopped("StyxPillar01") and stopped("StyxPillar01", stops_projectiles=True)
+    assert not stopped("StyxPillar01", stops_projectiles=False)
+    assert not stopped("StyxArch01", attach_to_id=7)
+    assert not stopped("StyxDestructiblePillar") and not stopped("PhalanxTrap")
+
+
 def test_he_does_not_walk_through_a_statue(monkeypatch):
     """What lets a shot by (above) still stops a walk."""
     from agent.macro import planner
