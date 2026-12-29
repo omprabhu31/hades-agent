@@ -528,6 +528,7 @@ def test_combat_input_watchdog_replays_held_action_then_stops_if_needed(harness,
     assert events[0] == ("action", {**action, "spent": [None, 0.0, 0.0, None]})
     thought, settling, preparing, waited = events[1][1]["spent"]
     assert (thought, settling, preparing) == (0.0, 0.0, 0.0) and 0.005 <= waited < 0.05
+    assert "thought_cpu" not in events[0][1] and 0 <= events[1][1]["thought_cpu"] < 1
     assert events[26] == ("resync_action", {**action, "frame": 51})
     assert controller.actions[24] == controller.actions[25]  # replay the held action
     if recovers:
