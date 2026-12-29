@@ -23,11 +23,21 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Record every run (parameters, metrics, clips) | Done |
 | Clear Tartarus, beat Megaera | Done (live116: 1 of 1; live118: 2 of 2; live120: 1 of 1) |
 | Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107 to live109: 1 of 1 each; live110: Alecto 1 of 1; live111: 2 of 2 and 1 of 1; live112: 1 of 1 each; live113 and live114: Alecto 1 of 1, Tisiphone 2 of 2 each; live115: 1 of 1 each; live116: Tisiphone 2 of 2; live117: Alecto 2 of 2, Tisiphone 1 of 1; live118: Alecto 2 of 2; live119: Alecto 1 of 1, Tisiphone 1 of 1; live120: Alecto 2 of 2, Tisiphone 1 of 1; live121: 1 of 1 each; live122: Alecto 1 of 1; live123: Alecto 2 of 2; live124: Megaera 1 of 1, Alecto 2 of 2; live125: Tisiphone 1 of 1) |
-| Clear Asphodel, Elysium and the Styx | Asphodel cleared forty-five times, the last in live125; Elysium cleared ten times in seventeen tries at its bosses (live114, live116 to live121, live123 to live125); the Temple of Styx crossed four times, with the sack for Cerberus (live119, live121, live124, live125) |
+| Clear Asphodel, Elysium and the Styx | Asphodel cleared forty-eight times, the last in live126; Elysium cleared eleven times in eighteen tries at its bosses (live114, live116 to live121, live123 to live126); the Temple of Styx crossed five times, with the sack for Cerberus (live119, live121, live124 to live126) |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet. The policies trained so far saw attack cues from off screen, so they are retired and need retraining |
-| Beat Hades at Heat 0 | **Done on 27 December 2026 (live121) and again on 28 December (live125)**: two wins in four fights against him; not yet reliably. The first (live119) was lost with 16% of the first of his two health bars left, the third (live124) after the agent had come to him on low health |
+| Beat Hades at Heat 0 | **Done on 27 December 2026 (live121) and again on 28 December (live125)**: two wins in five fights against him; not yet reliably. The first (live119) was lost with 16% of the first of his two health bars left, the third (live124) after the agent had come to him on low health, the fifth (live126) at the start of his second bar |
 
-### Latest session: 28 December 2026 (live125), the second win
+### Latest session: 29 December 2026 (live126)
+
+One batch with the hand-written policy and the sword (normal speed, Heat 0, no God Mode), the first with the changes 303 and 314.
+
+| Fights | Won | Deaths | Fury fights won | Hydra fights won | Theseus and Asterius | Hades |
+|---:|---:|---:|---|---|---|---|
+| 85 | 81 | 3 | 3 of 3 (Tisiphone 1, Alecto 2) | 3 of 3 | 1 of 1 | 0 of 1 |
+
+One further fight, the one with Hades, was logged in two parts, so 81 and 3 leave one over. Two attempts ended in Elysium, one of them against the mini-boss Soul Catcher after a fight of 91 seconds; the third reached Hades and died at the start of his second health bar. It had lost 320 health to the poison of the Temple's rats on the way. Three things are being worked on from it: that long fight, the poison (it stands in the puddles while poisoned, and the poison stacks), and slow decisions beside the lava of Asphodel.
+
+### 28 December 2026 (live125), the second win
 
 One batch with the hand-written policy and the sword (normal speed, Heat 0, no God Mode), the first with the changes 307, 308 and 312.
 
@@ -35,7 +45,7 @@ One batch with the hand-written policy and the sword (normal speed, Heat 0, no G
 |---:|---:|---:|---|---|---|---|
 | 37 | 37 | 0 | 1 of 1 (Tisiphone) | 1 of 1 | 1 of 1 | 1 of 1 |
 
-The first attempt went from the House to the end in 38 minutes and 51 seconds on the game's clock, with Shadow Slash as a hammer and Ares on its attack and cast. It had 69 of 350 health left and no Death Defiance. The session ended there: a small window of another app lay over the victory screen's Close button and took the agent's clicks, which is corrected (314). Merged for the next session as well: with a boon of Demeter the agent now sees the shots of three kinds of enemies, as it does without one (303). Merged since, for the session after live126: it gets out of the way when Asterius charges and when he throws Theseus (310), and it talks to Achilles in the House, which should let Patroclus take a gift (315). It also ranks three boons higher that did well in the earlier sessions (319). After a dash through a blow it now holds its weapons back for a quarter of a second, because pressing one seems to end the dash's protection (311). In the Temple of Styx it no longer takes cover from the crystals' beams behind worn pillars and arches, which do not stop them (320). Against Hades it now walks out of the blast of the urns he breaks (316). And the short time for which its own cast holds it in place no longer passes for a wall, which used to send it sideways (318).
+The first attempt went from the House to the end in 38 minutes and 51 seconds on the game's clock, with Shadow Slash as a hammer and Ares on its attack and cast. It had 69 of 350 health left and no Death Defiance. The session ended there: a small window of another app lay over the victory screen's Close button and took the agent's clicks, which is corrected (314). Merged for the next session as well: with a boon of Demeter the agent now sees the shots of three kinds of enemies, as it does without one (303). Merged since, for the session after live126: it gets out of the way when Asterius charges and when he throws Theseus (310), and it talks to Achilles in the House, which should let Patroclus take a gift (315). It also ranks three boons higher that did well in the earlier sessions (319). After a dash through a blow it now holds its weapons back for a quarter of a second, because pressing one seems to end the dash's protection (311). In the Temple of Styx it no longer takes cover from the crystals' beams behind worn pillars and arches, which do not stop them (320). Against Hades it now walks out of the blast of the urns he breaks (316). And the short time for which its own cast holds it in place no longer passes for a wall, which used to send it sideways (318). Merged for the session after that: a cheaper search for its way beside the lava, for quicker decisions there (323).
 
 ### 28 December 2026 (live124), the Adamant Rail for a whole session
 

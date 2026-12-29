@@ -23,6 +23,40 @@ def assert_clear(grid, start, legs):
         start = leg.point
 
 
+def test_polygon_intersection_skips_disjoint_edges_but_keeps_inside_and_touch(monkeypatch):
+    wall = rectangle(0, 0, 100, 100)
+    grid = room(wall)
+    intersect = planner.segments_intersect
+    checked = []
+
+    def count(a, b, c, d):
+        checked.append((c, d))
+        return intersect(a, b, c, d)
+
+    monkeypatch.setattr(planner, "segments_intersect", count)
+    assert list(grid._intersecting_polygons((50, 50), (60, 50))) == [wall]
+    assert checked == []
+    assert list(grid._intersecting_polygons((80, 50), (100, 50))) == [wall]
+    assert checked == [((100, 0), (100, 100))]
+
+
+def test_lava_clearance_measures_only_edges_within_the_limit(monkeypatch):
+    lava = rectangle(0, 0, 100, 100)
+    grid = planner.RoomGrid({"blocking_polygons": [], "gap_polygons": [], "lava_polygons": [lava]})
+    gap = planner.segment_gap
+    checked = []
+
+    def count(a, b, c, d):
+        checked.append((c, d))
+        return gap(a, b, c, d)
+
+    monkeypatch.setattr(planner, "segment_gap", count)
+    assert grid.lava_clearance((110, 30), (110, 60), 20) == 10
+    assert checked == [((100, 0), (100, 100))]
+    assert grid.lava_clearance((50, 30), (50, 60), 20) == 0
+    assert grid.lava_clearance((110, 30), (110, 60), 5) == 5
+
+
 def test_walks_around_an_l_and_a_table():
     start, door = (0, 0), (400, 0)
     for grid in (room(rectangle(120, -80, 160, 50), rectangle(160, 20, 275, 50)),

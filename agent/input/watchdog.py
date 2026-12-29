@@ -146,7 +146,9 @@ class CombatInputWatchdog:
         if parts is not None:
             # Seconds the caller thought, this step waited for a (settled) frame, it then took until
             # the keys, and the last step waited for its frames (handoff 238).
-            fields["spent"] = [None if part is None else round(part, 3) for part in parts]
+            fields["spent"] = [None if part is None else round(part, 3) for part in parts[:4]]
+            if parts[4:] and parts[4] is not None:
+                fields["thought_cpu"] = round(parts[4], 3)  # of the first, its own computing (handoff 323)
         self.log(event, **fields)
         applied = action if pulse is None else Action()
         # Presses are measured against what the controller held until now, so
