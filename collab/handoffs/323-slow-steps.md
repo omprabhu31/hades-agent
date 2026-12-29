@@ -1,5 +1,5 @@
 # 323: slow decisions beside the lava
-Status: DONE (offline implementation and verification)
+Status: merged 29 December 2026 (the live check is open)
 Owner: Codex
 
 ## Goal
