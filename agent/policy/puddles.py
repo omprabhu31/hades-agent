@@ -74,7 +74,7 @@ class Puddles:
         self._marks: list[tuple] = []  # (place, until when)
         self._shaken: list[tuple] = []  # (when, where) brutes shook
         self._threw: dict = {}  # id of a brute: when its last launch was
-        self._bites: dict = {}  # id: (when its bite's pose was last seen, when that began)
+        self._bites: dict = {}  # id: (when its bite's pose was last seen, from when on a launch is that bite)
         self._trail: list[tuple] = []  # (when, where) he was, the last two seconds
         self._hp = None
         self._level = 0  # HP a tick, the most seen in this poisoning
@@ -122,17 +122,18 @@ class Puddles:
             if unit.get("name") not in BRUTES or unit.get("lastSeen") or lost_sight(unit.get("id")):
                 continue
             place = unit.get("x"), unit.get("y")
-            launched = self._launched(now, unit)
-            if None not in place and (launched or (unit.get("windup") or {}).get("name") in _SHAKES):
+            if None in place:
+                continue
+            if self._launched(now, unit) or (unit.get("windup") or {}).get("name") in _SHAKES:
                 self._shaken = [row for row in self._shaken if math.dist(row[1], place) > _SAME] + [(now, place)]
 
     def _launched(self, now, unit) -> bool:
         """Whether it has just launched what can only be its puddles, no bite."""
         ident, pose, ago = unit.get("id"), unit.get("windup") or {}, unit.get("firedAgo")
-        bites = [self._bites.get(ident, (-math.inf, 0.0))]
+        bites = [self._bites.get(ident, (-math.inf, math.inf))]
         if pose.get("name") == _BITE:
-            # Begun out of the picture it may be of any age: then its launch is a bite.
-            self._bites[ident] = now, -math.inf if pose.get("late") else now - (pose.get("ago") or 0.0)
+            # Begun out of the picture it may be of any age: then any launch since he sees it is the bite.
+            self._bites[ident] = now, now - (pose.get("ago") or 0.0) + (-0.03 if pose.get("late") else _BITES)
             bites.append(self._bites[ident])
         if ago is None or not 0 <= ago <= _LAUNCH:
             return False
@@ -140,7 +141,7 @@ class Puddles:
         if fired <= self._threw.get(ident, -math.inf) + 0.03:
             return False
         self._threw[ident] = fired
-        return not any(fired - seen < _POSED and fired - began >= _BITES for seen, began in bites)
+        return not any(fired - seen < _POSED and fired >= since for seen, since in bites)
 
     def _mark(self, now, place) -> None:
         """A small puddle at that place, unless one known covers it or no brute can have thrown it there."""

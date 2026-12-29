@@ -92,6 +92,20 @@ def test_a_bite_begun_out_of_the_picture_is_still_a_bite():
     assert look(puddles, 2.0, poisoned=True) == []
 
 
+def test_a_bite_that_comes_into_view_does_not_explain_an_earlier_launch():
+    puddles = Puddles()
+    late = {"name": "EnemyRatThugAttackBite_Start", "ago": 0.02, "kind": "pose", "late": True}
+    look(puddles, 1.0, [brute(windup=late, firedAgo=0.25)])
+    assert len(puddles._shaken) == 1
+
+
+def test_a_row_without_a_place_does_not_use_up_the_launch():
+    puddles = Puddles()
+    look(puddles, 1.0, [brute(x=None, firedAgo=0.05)])
+    look(puddles, 1.1, [brute(firedAgo=0.15)])
+    assert len(puddles._shaken) == 1
+
+
 def test_where_a_brute_walks_after_its_launch_no_puddles_lie():
     puddles = Puddles()
     look(puddles, 1.0, [brute(x=600.0, firedAgo=0.05)])
@@ -534,3 +548,15 @@ def test_a_dash_over_the_pit_held_back_is_not_counted(geometry, monkeypatch):
     for _ in range(12):
         assert sent(policy, TAKEOFF, pools=(), poisoned=False, enemies=[foe], frames=40)[1] != DASH
     assert policy._pit_steps <= 2  # the one made and the one just meant
+
+
+@pytest.mark.parametrize("pictured", [True, False])
+def test_before_the_first_picture_no_launch_counts(pictured):
+    policy = HeuristicPolicy()
+    obs = {"room": {"name": "D_Combat02", "depth": 50, "combat": True}, "hud": True, "elapsed_frames": 2,
+           "hero": {"x": 0.0, "y": 0.0, "angle": 0, "hp": 100, "maxHp": 100}, "enemies": [brute(firedAgo=0.05)],
+           "doors": [], "traps": [], "breakables": []}
+    if pictured:
+        obs["view"] = {"x": 0, "y": 0, "halfWidth": 1066, "halfHeight": 600}
+    policy.act(obs)
+    assert bool(policy._puddles._shaken) is pictured
