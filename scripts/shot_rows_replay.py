@@ -186,7 +186,7 @@ class Replay:
     def _by_death(self, hit: dict) -> Shot | None:
         if self.weapons[hit["weapon"]].kind in (WAVE, ROAR):  # it goes through him and flies on
             near = [(math.dist(shot.at(hit["t"]), (hit["x"], hit["y"])), -shot.launched, shot) for shot in self.shots
-                    if shot.weapon == hit["weapon"] and 0 < hit["t"] - shot.launched < shot.model.lifetime
+                    if shot.weapon == hit["weapon"] and 0 < hit["t"] - shot.launched < shot.model.flight(shot.start)
                     and hit["x"] is not None]
             distance, _, shot = min(near, key=lambda row: row[:2], default=(math.inf, 0, None))
             return shot if distance <= WAVE_DISTANCE else None

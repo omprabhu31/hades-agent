@@ -18,6 +18,9 @@ UNSEEN_SPEED = 1000.0
 BASELINE = 0.15        # seconds of rows that make a speed: the rounding is then up to 170 units/s
 ROUNDING = 12.5
 TRACK = 60.0           # furthest a row may be from the line of the one before
+AGE_STEP, AGE_SLACK = (0.9, 1.3), 0.03  # of a row's age to the policy's clock, as for the Wave-Makers' waves
+MEMORY = 1.0           # seconds a wave without a row is remembered; none flies for more than 2.4
+ROW_TURN = math.radians(5)  # a row's direction is rounded to 10 degrees
 STRAIGHT = 150.0       # flown so far, its own two places tell its direction better than a row
 
 
@@ -58,26 +61,46 @@ def read(rows) -> list[tuple[tuple[float, float], float, float]]:
     return out
 
 
-def follow(waves: list[RoarWave], rows, now: float) -> list[RoarWave]:
-    """The waves drawn now, each with what was learnt of it from earlier rows."""
-    before, out = list(waves), []
-    for point, heading, age in read(rows):
-        found = []
-        for index, wave in enumerate(before):
-            step = age - wave.age
-            ahead = wave.along(point)
-            if (wave.row_heading == heading and 0 < step <= now - wave.time + 0.1 and wave.aside(point) <= TRACK
-                    and SPEEDS[0] * step - 3 * ROUNDING <= ahead <= SPEEDS[1] * step + 3 * ROUNDING):
-                found.append((abs(ahead - wave.travel(step)), index, wave))
-        if not found:
+def _carries_on(wave: RoarWave, row, now: float) -> float | None:
+    """How far a row is from where this wave should be by now, or None if it is another one."""
+    point, heading, age = row
+    step, passed = age - wave.age, now - wave.time
+    ahead, aside = wave.along(point), wave.aside(point)
+    if (wave.row_heading != heading or step <= 0 or aside > TRACK
+            or not AGE_STEP[0] * passed - AGE_SLACK <= step <= AGE_STEP[1] * passed + AGE_SLACK
+            or not SPEEDS[0] * step - 3 * ROUNDING <= ahead <= SPEEDS[1] * step + 3 * ROUNDING):
+        return None
+    return math.hypot(ahead - wave.travel(step), aside)
+
+
+def follow(waves: list[RoarWave], rows, now: float, gone: list[RoarWave] | None = None) -> list[RoarWave]:
+    """The waves drawn now, each with what was learnt of it from earlier rows.
+
+    `gone` holds those without a row for a while (out of the box for the rows, or
+    hidden). It is kept up to date here, so that one that comes back is known."""
+    seen = read(rows)
+    known = [*waves, *(gone or ())]
+    # The best pairs first, whatever the order of the rows: the three waves of
+    # a fan have one age and nearly one direction, and differ to the side.
+    pairs = sorted((gap, index, number) for index, row in enumerate(seen) for number, wave in enumerate(known)
+                   if (gap := _carries_on(wave, row, now)) is not None)
+    match, taken = {}, set()
+    for _, index, number in pairs:
+        if index not in match and number not in taken:
+            match[index] = known[number]
+            taken.add(number)
+    out = []
+    for index, (point, heading, age) in enumerate(seen):
+        wave = match.get(index)
+        if wave is None:
             out.append(RoarWave(point, heading, now, age, (point, age), heading))
             continue
-        wave = min(found)[2]
-        before.remove(wave)
         step, base = age - wave.age, age - wave.first[1]
         (x, y), flown = wave.first[0], math.dist(point, wave.first[0])
         if flown >= STRAIGHT:
-            wave.heading = math.atan2(y - point[1], point[0] - x)
+            # A row's direction is right to 5 degrees, so what two rounded places say beyond that is wrong.
+            turn = math.remainder(math.atan2(y - point[1], point[0] - x) - heading, math.tau)
+            wave.heading = heading + max(-ROW_TURN, min(ROW_TURN, turn))
         if wave.followed or base < BASELINE:
             speed = wave.speed + ACCELERATION * step
         else:  # the mean speed since its first row, brought on to now
@@ -85,4 +108,6 @@ def follow(waves: list[RoarWave], rows, now: float) -> list[RoarWave]:
         wave.speed = min(SPEEDS[1], max(SPEEDS[0], speed))
         wave.point, wave.time, wave.age = point, now, age
         out.append(wave)
+    if gone is not None:
+        gone[:] = [wave for number, wave in enumerate(known) if number not in taken and now - wave.time <= MEMORY]
     return out

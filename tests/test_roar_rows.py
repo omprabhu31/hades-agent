@@ -1,5 +1,6 @@
 """The waves of the Hydra's side heads drawn on screen: their rows and his dodge (handoff 327)."""
 import math
+from dataclasses import replace
 
 import pytest
 
@@ -9,6 +10,7 @@ from agent.env.shot_view import BOX, ROARS, WEAPONS, ShotView
 from agent.macro import planner
 from agent.policy import HeuristicPolicy, roar_waves
 from scripts import shot_probe_report as report
+from scripts.shot_rows_replay import Replay
 from tests.test_dart_rows import act, warm
 from tests.test_hydra import FAR, ROAR, fight, step, wave
 from tests.test_shot_view import WITCH, Game, Grid, launch
@@ -75,6 +77,17 @@ def test_a_slow_start_flies_longer(grid):
     game.until(12.85)  # 2.25 s: over for a wave along the picture, not for one up it
     assert 0 in {shot.index for shot in game.view.shots}
     assert not [shot for shot in shots(Game(roar(x=-1400)), 12.85).values()]
+
+
+def test_the_replay_counts_a_late_hit_of_a_slow_start(grid):
+    game = Game(roar(x=0, y=1400), y=0)
+    replay = Replay("no file", roars=True)
+    replay.shots = list(shots(game, 12.85).values())
+    middle = next(shot for shot in replay.shots if shot.index == 0)
+    x, y = middle.at(game.t)
+    hit = {"t": game.t, "weapon": NAME, "x": x, "y": y}
+    assert game.t - middle.launched > middle.model.lifetime
+    assert replay._by_death(hit) is middle
 
 
 def test_a_row_tells_only_what_is_drawn(grid):
@@ -155,6 +168,45 @@ def test_the_speed_and_direction_are_measured_from_the_rows():
     assert not roar_waves.follow(waves, [], 10.3)
 
 
+def test_two_waves_of_a_fan_keep_their_own_tracks():
+    """One age, one rounded direction, 50 units apart: only the place to the side tells them apart."""
+    def at(age, order):
+        x = -500 + 25 * round(24 * age)
+        return [row(x, y, 0, age) for y in ((0, 50) if order else (50, 0))]
+    waves = roar_waves.follow([], at(0.2, True), 10.0)
+    for index in range(1, 6):  # whatever the order of the rows
+        waves = roar_waves.follow(waves, at(round(0.2 + 0.05 * index, 2), index % 2), 10 + 0.05 * index)
+        assert [wave.first[0][1] for wave in waves] == [wave.point[1] for wave in waves]
+    assert [wave.heading for wave in waves] == [0, 0]
+
+
+def test_a_row_is_only_the_same_wave_if_its_age_fits_the_clock():
+    waves = roar_waves.follow([], [row(-500, 0, 0, 0.2)], 10.0)
+    later, = roar_waves.follow(waves, [row(-475, 0, 0, 0.25)], 10.6)  # 0.6 s on, but only 0.05 s older
+    assert later is not waves[0] and later.first == ((-475, 0), 0.25)
+
+
+def test_the_measured_heading_stays_within_the_rounding_of_the_rows_own():
+    waves = roar_waves.follow([], [row(0, 0, 0, 0.2)], 10.0)
+    found, = roar_waves.follow(waves, [row(150, -25, 0, 0.4)], 10.2)  # 9.5 degrees by the two places
+    assert math.degrees(found.heading) == pytest.approx(5)
+
+
+@pytest.mark.parametrize("away, known", [(0.4, True), (1.2, False)])
+def test_a_wave_that_comes_back_is_known_for_a_while(away, known):
+    waves, gone = [], []
+    for index in range(5):  # 500 units a second
+        waves = roar_waves.follow(waves, [row(-800 + 25 * index, 0, 0, round(0.05 * index, 2))],
+                                  10 + 0.05 * index, gone)
+    slow, = waves
+    assert roar_waves.follow(waves, [], 10.25, gone) == [] and gone == [slow]
+    roar_waves.follow([], [], 10.15 + away, gone)  # as at every decision
+    place = -700 + 25 * round(slow.travel(away) / 25)
+    back, = roar_waves.follow([], [row(place, 0, 0, round(0.2 + away, 2))], 10.2 + away, gone)
+    assert (back is slow) == known and gone == []
+    assert back.speed == (pytest.approx(500 + 450 * away, abs=100) if known else roar_waves.UNSEEN_SPEED)
+
+
 @pytest.mark.parametrize("bad", [None, "x", [None], [{"kind": "roar"}], [row(math.nan, 0, 0)], [row(1e300, 0, 0)],
                                  [row("1", 0, 0)], [row(True, 0, 0)]])
 def test_broken_rows_are_no_waves(bad):
@@ -189,7 +241,39 @@ def test_a_drawn_wave_takes_the_place_of_its_own_one_and_of_no_other():
     assert len(followed([row(700, 300, 180)])._hydra_undrawn_roars()) == 1
 
 
+@pytest.mark.parametrize("facing, start", [(180.0, 300.0), (90.0, 195.0)])
+def test_a_side_heads_followed_wave_starts_slower_up_the_picture(facing, start):
+    policy = followed(facing=facing, after=facing)
+    found, = policy._hydra_roars
+    assert found.side and found.start == pytest.approx(start)
+    now = found.launch + 1.08  # one second of flight
+    assert found.centre(now) == pytest.approx(start + 225)
+    assert replace(found, side=False).centre(now) == pytest.approx(525)  # the main head's, as before
+
+
+def test_a_wave_drawn_far_up_the_picture_is_still_its_heads_own_and_gets_its_speed():
+    policy = followed(facing=90.0, after=90.0)
+    found, = policy._hydra_roars
+    policy._game_now = found.launch + 1.48  # 1.4 s of flight: 714 units, where 300 at the start would give 861
+    x, y = found.origin
+    # 80 units short of the reckoned place, as a late launch would have it
+    policy._hydra_waves = roar_waves.follow([], [row(x, y - 634, 90)], policy._game_now)
+    assert len(policy._hydra_undrawn_roars()) == 2
+    assert policy._hydra_waves[0].speed == pytest.approx(195 + 450 * 1.4)
+
+
+def test_a_wave_that_the_zone_leaves_out_would_reach_him_before_a_dash_protects():
+    """Review of dbb74082: a wave over him or just before him brings no dash.
+
+    The part left out ends at travel(0.2) - 130. A wave strikes from 85 units
+    ahead of its middle, and a dash protects from 0.05 s after the decision."""
+    for speed in range(200, 1241, 20):
+        wave_ = roar_waves.RoarWave((0, 0), 0.0, 0.0, 0.0, ((0, 0), 0.0), 0.0, float(speed))
+        assert wave_.travel(0.2) - 130 < wave_.travel(0.05) + 85
+
+
 def test_the_next_room_forgets_the_waves():
     policy = followed([row(700, 0, 180)])
+    policy._hydra_waves_gone.append(policy._hydra_waves[0])
     policy.act(fight() | {"room": {"name": "B_Combat01", "depth": 25, "combat": True}})
-    assert policy._hydra_waves == []
+    assert policy._hydra_waves == [] and policy._hydra_waves_gone == []
