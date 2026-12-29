@@ -415,6 +415,31 @@ def test_hades_strikes_on_time_though_his_pose_ends_early():
     assert watch.fights.attacks[1].launch == pytest.approx(launch)
 
 
+def test_a_stone_hades_drops_is_not_the_launch_of_his_spin():
+    # live130, twice: the dash went on the stone and the spin struck 0.43 and 0.51 s later, 50 HP.
+    watch = Watch()
+    for ago in (0.0, 0.1):
+        watch(unit(pose="HadesSpinPreview", ago=ago))
+    due = watch.now + 0.5
+    for age in (0.05, 0.15, 0.25, 0.35):  # the stone fell 0.15 s into the wind-up
+        watch(unit(firedAgo=age))
+        assert not watch.fights.attacks[1].fired and watch.fights.attacks[1].launch == pytest.approx(due)
+    watch(unit(firedAgo=0.02))  # the spin, a little before it was due
+    assert watch.fights.attacks[1].fired and watch.fights.attacks[1].launch == pytest.approx(watch.now - 0.02)
+
+
+def test_out_of_hiding_an_early_launch_still_tells_when_he_struck():
+    watch = Watch()
+    watch(unit())
+    fights = watch.fights
+    fights._back = watch.now
+    watch(unit())
+    guess = fights.attacks[1]
+    assert guess.kind == "spin" and not guess.fired
+    watch(unit(firedAgo=0.02))
+    assert guess.fired and guess.launch == pytest.approx(watch.now - 0.02)
+
+
 def test_a_skull_he_walks_to_meet_comes_sooner():
     def left(pace):
         watch, due = Watch(), None
