@@ -30,6 +30,8 @@ Work only in `~/projects/hades-318` (branch `fix/318-theseus-flank`); own folder
 - Commit on the branch. Do not edit `AGENTS.md`, `collab/STATUS.md`, `collab/LOG.md` or `README.md`.
 
 ## Report
+(First part, df5c4e79, for Theseus alone. The rule, its tests and the live check are replaced by "Second part: every room" at the end; the figures for Theseus are the same with the general rule.)
+
 A small gain from a small fix: he no longer takes the half second in which a cast holds him for a wall. About 4% more damage in Theseus' openings; two larger ideas were tried and left out.
 
 ### Where the time goes (`runtime/analysis/318/`: `budget.py`, `near.py`, `openings.py`, `check.py`)
@@ -86,3 +88,61 @@ Base (nine fights): 39 sidesteps after 287 casts, 0.136 a cast (0.091 without li
 - Not seen live. `opening.py` knows no pillars and does not model hits on the hero, so whether he takes more or fewer hits is unknown.
 - The same false alarm exists while Asterius lives (26 sidesteps in 1,235 s, 22 after casts), and probably in every room, since Unstick is general. Left alone as out of scope; dropping the condition on Theseus would cover it, after a check of its own.
 - He fetches stones in 4% of his decisions in the openings after a return. Not looked into.
+
+## Second part: every room
+Asked for by the lead after the first part. The false alarm is common everywhere, so the rule now holds in every room and with every weapon.
+
+### How common (`all/`: `index.py`, `stream.py`, `count.py`)
+live118 to live121 and live123 to live125, 441 fights, 22,798 s, 5,657 casts, replayed open loop with Unstick as it was before 318. A sidestep counts if the replay turns him and the record shows the same turned heading in at least six of nine decisions: 428. "After a cast": at least one of the five steps it judged lay within 0.62 s of a cast; nearly always it was three or more.
+
+| | all sidesteps | after a cast | seconds of those | HP lost in those | signs of a real obstacle |
+|---|---|---|---|---|---|
+| Tartarus | 95 | 81 | 75 | 12 | 10 |
+| its bosses | 15 | 3 | 3 | 0 | 1 |
+| Asphodel | 47 | 42 | 41 | 13 | 2 |
+| Hydra | 67 | 50 | 49 | 0 | 1 |
+| Elysium | 103 | 85 | 82 | 33 | 3 |
+| Theseus and Asterius | 61 | 52 | 49 | 39 | 6 |
+| Styx | 18 | 17 | 15 | 8 | 0 |
+| Hades | 22 | 20 | 19 | 7 | 2 |
+| **all** | **428** | **350** | **334** | **112** | **25** |
+
+- Four of five sidesteps are false alarms, one for every 16 casts and 1.5% of the fighting time.
+- What it costs is time, not hits: he lost 0.34 HP a second in them against 0.97 over all fights.
+- "Signs of a real obstacle": at least two of the five steps with a move sent, under 15 units of way and no cast, swing or dash to explain it.
+- **Weapon** (`root.py`): the root is the same with sword and rail. At 0.3 s after the last cast he is moving in 9% and 3% of the cases, at 0.6 s in 89% and 71%, at 0.7 s in 91% and 85%. So one length, 0.62 s, for both. The rail's row rests on 11 to 86 cases a step.
+
+### Change
+- `rooted_by_cast`: his own last cast was less than 0.62 s ago, in any room.
+- `UnstickPolicy`: the root is now **cut out** of the trail instead of emptying it. The steps before and after it are joined, so evidence of a wall adds up over several casts. The first form began anew after each cast, and casts with fewer than five free steps between them would have hidden a wall.
+
+### The risk: a real obstacle that is no longer noticed (`rules.py`, `four.py`; `real.py` runs the branch's own `UnstickPolicy`)
+At each recorded sidestep the hero was held where he was and still sent the same way, until the new rule turned him.
+
+| decisions later than before | 0 | 1 | 3 to 5 | more |
+|---|---|---|---|---|
+| no cast near (56) | 56 | | | |
+| signs of an obstacle (25) | 21 | 1 | 3 | |
+| after a cast, no such sign (347) | | | 7 (4 or 5) | 340 (6 to 11) |
+
+- The three at 3 to 5 are no obstacles. In each a second cast, pressed within the first one's root, held him for up to 1.2 s (live120 A_MiniBoss03 frame 112334, live124 C_Boss01 102090, live125 C_Combat11 36125). In the last he stood on for three more decisions after the turn; in the others he was moving as it came. So every sidestep off a real obstacle still comes, at most one decision later.
+- In the last row nobody can tell a wall from the root while the root lasts, and a turn during it moves him nowhere. If there was a wall behind any of them, he turns at most 11 decisions (1.2 s) later than before.
+- Along the recorded way it turned him 508 more times within 1.3 s of a cast before, 2 times now; away from casts 138 times both.
+- **Casts without end at a wall:** five free steps in all are enough, however many casts lie between them (tests with one, two and three free decisions between casts). With none between them only his stones limit it: the longest unbroken root in 2,401 was 3.75 s, 29 were over 2 s.
+- **A_Combat20 in live124** is not a case for Unstick: a move was sent in only 13% of the 1,800 decisions, with 9 casts in 194 s, and Unstick looks only at moves sent. This change makes it neither better nor worse.
+
+### Checks
+- Tests: `tests/test_cast_root.py`, 29, in place of the first file. Ten planted faults (`mut2.py`), among them the first form of the rule: all noticed.
+- Openings with Theseus alone, again: +6.7 +- 1.6 damage (183 to 190), the same as with the first form.
+- Suite: see "After the merge".
+
+### Live check (`318/check2.py LIVE..`; `check2.py base` gives the base)
+From the record alone, so its counts differ a little from the table above. Base: 341 sidesteps after a cast in 5,657 casts (0.060 a cast), 10 others an hour; the longest time with a move sent all along and under 60 units of way 4.0 s.
+- One session with at least 600 casts: pass at 0.020 sidesteps a cast or fewer; at 0.045 or more the rule does nothing and goes.
+- Go back also if he stands at an obstacle for over 6 s with a move sent and casts in between.
+
+### Open
+- Outside the Theseus fight no gain was modelled. The 334 s are what the sidesteps took, not what will be saved.
+- Some false sidesteps may have carried him out of a blow by chance. That is not in any figure here.
+- The rule for a double cast is the same 0.62 s after the last press; three of 25 cases above lasted longer. Five free steps come on top, so a root of about 1.1 s still gives no false alarm.
+- `agent/learn/dataset.py` uses Unstick as a teacher, so labels made from now on differ after casts.

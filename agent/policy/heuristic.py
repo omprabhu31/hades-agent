@@ -2825,8 +2825,8 @@ class HeuristicPolicy:
 
     @property
     def rooted_by_cast(self) -> bool:
-        """Whether a cast at Theseus still holds him: that he gets nowhere then is no sign of an obstacle (handoff 318)."""
-        return self._fights_theseus and 0 <= self._game_now - self._cast_at < _CAST_ROOT_SECONDS
+        """Whether his own cast still holds him, with any weapon: that he gets nowhere then is no sign of an obstacle (handoff 318)."""
+        return 0 <= self._game_now - self._cast_at < _CAST_ROOT_SECONDS
 
     def reset(self) -> None:
         self._reset(CombatApproach())
@@ -2924,7 +2924,6 @@ class HeuristicPolicy:
         self._pool_route = None  # to a cure pool: its id, the way there, when it was planned, the traps and puddles then
         self._pool_try = None  # its id, how much of the way was left at best and how long he has tried since
         self._pools_left = {}  # pools given up: until when
-        self._fights_theseus = False  # Asterius is dead: only Theseus is left to go for
         self._shield_side = 0  # which way round Theseus he walks
         self._shield_since = 0.0
         self._shield_step = None  # the last step of that walk: heading and place
@@ -12274,7 +12273,6 @@ class HeuristicPolicy:
         targets = nearest_units(hero, [enemy for enemy in obs.get("enemies", [])
                                        if hazard_class(enemy) is None])
         goals = _stadium_goals(self._frame_room[0], _hydra_goals(targets))
-        self._fights_theseus = bool(self._frame_room[0] == _STADIUM and goals and goals[0][3].get("name") == "Theseus")
         adjacent = self._adjacent_target(obs, position, goals)
         fuses = _fuse_rows(hazards)
         self._see_mines(_room_visit(obs), hazards)  # before any reflex returns

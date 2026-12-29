@@ -39,6 +39,7 @@ class UnstickPolicy:
         self._escape = 0
         self._escape_move = 0
         self._side = 1
+        self._rooted = False  # by a cast, when he last chose
 
     def act(self, raw_obs: dict) -> np.ndarray:
         action = self.base.act(raw_obs)
@@ -52,12 +53,6 @@ class UnstickPolicy:
             # Dodges, hazard escapes and certified pulses steer themselves.
             self._trail.clear()
             self._escape = 0
-            return action
-        if self._escape <= 0 and getattr(self.base, "rooted_by_cast", False):
-            # Standing still in a cast tells nothing about the way ahead. After
-            # two or three casts it used to pass for a wall, and he walked
-            # sideways for eight decisions (handoff 318).
-            self._trail.clear()
             return action
         hero = raw_obs.get("hero") or {}
         pos = (hero.get("x"), hero.get("y"))
@@ -73,7 +68,19 @@ class UnstickPolicy:
             self._trail.clear()
             self._note_applied(action)
             return action
+        # Standing still in a cast tells nothing about the way ahead: two or three
+        # casts used to pass for a wall, and he walked sideways for eight
+        # decisions (handoff 318). The root is cut out of the trail. What came
+        # before stays, so that casts at a wall do not hide it for long.
+        rooted, was_rooted = bool(getattr(self.base, "rooted_by_cast", False)), self._rooted
+        self._rooted = rooted
+        if was_rooted and self._trail:
+            (x, y), _ = self._trail.pop()
+            dx, dy = pos[0] - x, pos[1] - y
+            self._trail = deque((((a + dx, b + dy), move) for (a, b), move in self._trail), maxlen=self.config.window)
         self._trail.append((pos, int(action[0])))
+        if rooted:
+            return action
         if len(self._trail) == self._trail.maxlen and all(m for _, m in self._trail):
             # Travel along the directions asked for, step by step: each
             # observed step is projected on the movement sent before it.
