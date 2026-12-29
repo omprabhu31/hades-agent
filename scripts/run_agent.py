@@ -1098,6 +1098,15 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             visits.record("talk", talk_done(talk))
                             _house_log(rec, runs_started, visit=visits.visit, talk=talk)
                             continue
+                        if (house.get("map") == "DeathArea" and known_keepsakes is not None
+                                and SPEARPOINT not in known_keepsakes and visits.pending("achilles")):
+                            # Patroclus takes no gift before they are properly introduced, and that
+                            # waits for the Codex, which Achilles gives in a talk (handoff 315).
+                            talk = talk_to(macro, bridge, "NPC_Achilles_01")
+                            print("talk", talk, flush=True)
+                            visits.record("achilles", talk_done(talk))
+                            _house_log(rec, runs_started, visit=visits.visit, talk=talk)
+                            continue
                         if house.get("map") == "DeathArea" and visits.pending("contractor"):
                             do_contractor()
                             continue
