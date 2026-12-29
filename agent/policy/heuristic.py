@@ -13,7 +13,7 @@ from agent.env import navigation
 from agent.env.actions import AIM_RADIUS_FRACTION, AIM_SECTORS, ATTACK, CALL, CAST, DASH, IDLE, SPECIAL, SECTOR_ANGLE, aim_sector
 from agent.env.last_seen import LastSeen, SEARCH_ID, SEARCH_NAME, boss_bars
 from agent.env.camera_view import CueView, cue_in_view, EDGE_MARGIN as _VIEW_EDGE_MARGIN, on_screen as _in_view
-from agent.env.lightning import cue_box, in_box, landing_box, picture
+from agent.env.lightning import EDGE_HEIGHT, cue_box, in_box, landing_box, picture
 from agent.env.shot_view import BOX
 from agent.macro import planner, styx as temple, walkgraph
 from agent.macro.planner import blast_shape as _blast_shape
@@ -2011,7 +2011,6 @@ _POOL_REPLAN = 1.0
 _POOL_PATIENCE = 1.5  # without getting nearer, or at the prompt without a cure
 _POOL_REST = 1.0  # then he leaves that pool alone for so long
 _POOL_BODY = 90.0
-_POOL_VIEW_TOP_MARGIN = 100.0  # leave room for error in the picture's centre
 _BULL_GAP = 0.3  # out of view for longer, he may have leapt (a leap's wind-up is drawn for 0.41 s)
 _BULL_COMBO = 6.0  # no combo lasts longer
 _BULL_HITS = 0.2
@@ -8357,8 +8356,9 @@ class HeuristicPolicy:
         if shown is None:
             return
         left, right, top, bottom = self._cue_view.box
-        # A ready pool glows at ground level, above the top cutoff used to read enemy poses.
-        pool_top = min(top, shown[1] - shown[3] + _POOL_VIEW_TOP_MARGIN)
+        # A pool lies on the ground: it shows higher up than the pose of an enemy can be read. The margin
+        # allows for an error in the picture's centre, and for a camera that lags behind a dash.
+        pool_top = min(top, shown[1] - shown[3] + EDGE_HEIGHT)
         pool_view = left, right, pool_top, bottom
         for row in obs.get("interactables") or ():
             if row.get("kind") == "curePool" and cue_in_view(pool_view, unit_position(row)):

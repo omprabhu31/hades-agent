@@ -18,9 +18,14 @@ Worktree `hades-334` only (branch `fix/334-poison-again`): `agent/policy/puddles
 - Focused tests and pyflakes clean; no slower a decision by more than 2 ms at the 99th percentile.
 - A live check with base, pass and revert bars.
 ## The lead's decision (2026-12-29)
-The candidate below is applied: a cure pool is seen when its ground point is in the bridge's picture and at least 100 units below its upper edge; left, right and bottom as before. The limit of 2 ms was the lead's own round figure. The slowest decisions of the room rise from 1.8 to 4.5 ms (99th percentile), out of about 106 ms between decisions and only while a way to the pool is searched; that is accepted.
+The candidate below is applied: a cure pool is seen when its ground point is in the bridge's picture and at least 115 units below its upper edge (`EDGE_HEIGHT`; first 100); left, right and bottom as before. The limit of 2 ms was the lead's own round figure. The slowest decisions of the room rise from 1.8 to 4.5 ms (99th percentile), out of about 106 ms between decisions and only while a way to the pool is searched; that is accepted.
 
 Checked against the clip, since hard rule 5 rests on it: `room_0050.mp4` runs about three seconds behind the log here, so the report's frames at 2499 to 2500 s are too early (they still show 91 HP and no pool). At 15.8 to 16.1 s, where the health bar reads 88 and 86, the pool with its glow stands at the top in the middle, at the place the log gives (0.79 of the half height above the centre). With the camera at rest, in the second visit (`room_0094.mp4`, 27.1 s), its glow lies on the calculated point as well.
+
+## Reviews (2026-12-29)
+- Claude: merge. No bug, no breach of rule 5; nothing tested the sides and the lower edge (test added). The way to the pool can be much longer than the straight line (1,485 for 535 units in the fatal room): left as it is. It also found why he stood in the puddles, see 335.
+- Antigravity: merge after fixes. Right after a dash upwards the camera lags by about 54 units, and a spent pool has no glow above its basin: the margin is now `EDGE_HEIGHT`, 115, as elsewhere. Tests added for the edge and for a spent pool. These fixes are tested, not reviewed again.
+- Replay with the final code: 16 of 116 decisions change in the fatal room, the first at 2500.75 (84 HP), none of 803 in four other rooms. The replay follows the recorded path, so no cure is shown.
 
 ## Report
 
