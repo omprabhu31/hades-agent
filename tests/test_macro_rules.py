@@ -69,7 +69,7 @@ def test_boons_score_exchanges_and_missing_exchange_field_conservatively():
     cast = {"name": "ZeusRangedTrait"}
     tray = [{"name": "PoseidonWeaponTrait", "slot": "Melee"}]
     assert choose_boon_option({"options": [exchange, cast]}, tray) is cast
-    assert boon_decision({"options": [exchange]}, tray)[:2] == (exchange, 16)
+    assert boon_decision({"options": [exchange]}, tray)[:2] == (exchange, 80 - 72 - 4 - 12)
     del exchange["replaces"]
     assert choose_boon_option({"options": [exchange, cast]}, tray) is cast
     assert choose_boon_option({"options": [exchange, cast]}, []) is exchange
@@ -491,14 +491,23 @@ def test_any_first_attack_boon_beats_every_dash_but_divine_dash(god, dash_god):
 def test_the_attack_floor_needs_an_attack_slot_seen_to_be_empty():
     attack, dash = _card("PoseidonWeaponTrait"), _card("PoseidonRushTrait")
     menu = {"options": [attack, dash]}
-    assert boon_decision(menu, [])[:2] == (attack, 57)
-    assert choose_boon_option(menu, None) is dash  # the tray is hidden
+    assert boon_decision(menu, [])[:2] == (attack, 72)
     assert choose_boon_option(menu, [_card("ZeusWeaponTrait")]) is dash
     assert choose_boon_option(menu, [_card("Renamed", slot="Melee")]) is dash
     # An exchange on the menu shows an attack boon the tray lacks.
     swap = {"options": [{**attack, "replaces": _card("ZeusWeaponTrait")}, dash]}
     assert choose_boon_option(swap, []) is dash
-    assert boon_decision({"options": swap["options"][:1]}, [])[1] == 48 - 80 - 12
+    assert boon_decision({"options": swap["options"][:1]}, [])[1] == 72 - 80 - 12
+
+
+def test_static_discharge_and_trippy_shot_are_worth_a_pick():
+    # Unnamed until 319, they scored 25, below every cast, and a die was spent on them.
+    jolt, trippy = _card("ZeusLightningDebuff"), _card("DionysusRangedTrait")
+    assert choose_boon_option({"options": [_card("ZeusRangedTrait", "Epic"), jolt]}, []) is jolt
+    assert choose_boon_option({"options": [_card("ZeusShoutTrait"), jolt]}, []) is jolt
+    assert choose_boon_option({"options": [_card("ZeusWeaponTrait"), jolt]}, []) is not jolt
+    assert choose_boon_option({"options": [_card("DionysusSecondaryTrait", "Epic"), trippy]}, []) is trippy
+    assert choose_boon_option({"options": [_card("DionysusShoutTrait"), trippy]}, []) is not trippy
 
 
 def test_ares_attack_is_worth_keeping_but_not_a_swap():

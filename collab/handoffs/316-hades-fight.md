@@ -1,6 +1,6 @@
 # 316: Damage in the Hades fight
 
-Status: ready for lead review and live check
+Status: DONE (reviewed twice and once more after the fixes; the last round of tests by the author, finished by the lead; the live check is open)
 
 Owner: Codex
 
@@ -69,6 +69,8 @@ Replayed all 6,684 decisions on identical recorded inputs with and without the f
 The first column counts decisions across all threats marked due by Styx, including cases ineligible for the wall fallback. The second counts dash orders 0.05–0.29 s before the recorded hit on its original trajectory. The contact and terrain traces are in `trace-short-A.jsonl`. Re-run the comparison with `review-B316.py live119 live121 live124 live125` in the same scratch directory and locked environment.
 
 After both review commits, 157 focused tests passed and Pyflakes was clean. The earlier test attempt used a read-only readiness property as fixture setup. The final fixture establishes readiness through the normal policy state.
+
+The last review added direct checks for the wall-dash offer and for each guarded escape condition, including shallow positions that can walk clear. With the integration branch applied, the paired replay still moved only the same two dashes. The fallback uses the ordinary Styx due flag, so 311's input hold takes effect after either dash.
 
 For a live pass, log at least five eligible wall-limited melee dodges with an open short path and inspect the corresponding clips. At least four should produce a dash 0.05–0.29 s before contact or clear the blow without needing the protection. Revert after any confirmed fallback into a pit, ring or beam, or if two of the five confirmed timely presses still fail because the wall stops the dash. Compare the same melee windows before and after, including the next hit in a combo.
 
@@ -159,3 +161,8 @@ Time and lead are game seconds. The cue column reports bridge-visible poses and 
 | 2784.415 | `HadesGraspingHands`, 30 | Urn broke 0.39 s, 103 units (scaled), in view | SW 0.34, SW 0.24, S 0.13, S 0.02 | No response to the visible break; due 0.13/0.02, dash ready none |
 | 2794.598 | `HadesAmmoWeapon`, 20 | Stone vanished 1.03 s, 991 units (scaled), outside confirmed view | SW+dash 0.33, N 0.22, S 0.11, S 0.01 | Dash and wave still intersected; timing, heading or protection cannot be separated; due 0.22/0.11/0.01, dash ready none |
 | 2798.529 | `HadesBidentArcCombo2`, 26 | AttackArcOne_Start 0.87 s | SW 0.33, SW 0.23, SW 0.12, SW 0.01 | The dash 0.44 s earlier was spent before the follow-up and the south-west retreat stayed within reach; due 0.23/0.12/0.01, dash ready none |
+
+## Reviews
+- Claude, of c755193f: merge after fixes (the hands stay live for a second behind their front; nothing kept him from walking into them; an urn ignored beside any other zone). Of a07fd080: all closed; merge after fixes (conditions of the wall dash untested; a walk where a walk does).
+- Antigravity, of c755193f: merge (low findings: a wind-up not yet due, a blocked walk, more tests).
+- Codex' usage ran out while it merged `integration`; the lead finished the merge and left out one unfinished edit that would have dropped `not rings` from the conditions of the wall dash.

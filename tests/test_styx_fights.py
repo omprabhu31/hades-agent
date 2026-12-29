@@ -4,10 +4,10 @@ import math
 import pytest
 
 import agent.policy.heuristic as heuristic
-from agent.env.actions import ATTACK, DASH, IDLE
+from agent.env.actions import ATTACK, CAST, DASH, IDLE, SPECIAL
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
-from agent.policy.heuristic import _RangedZone, _StoneRing
+from agent.policy.heuristic import HeuristicConfig, _RangedZone, _StoneRing
 from agent.policy.styx import StyxFights
 from offline_hades_fight import Fight
 
@@ -648,7 +648,7 @@ def test_wall_stopped_hades_dash_requires_a_safe_exit_and_time_to_use_it(monkeyp
     policy.act(frame)
     assert policy._protective_dash_ready
     wall = Arena()
-    monkeypatch.setattr(policy._combat_approach, "terrain_view", lambda _: (None, wall, (True, False)))
+    monkeypatch.setattr(policy._combat_approach, "terrain_view", lambda _: (None, wall, (True, None)))
     if obstacle == "pit":
         monkeypatch.setattr(heuristic, "gap_step_clear", lambda *args: False)
     if obstacle == "trap":
@@ -1003,3 +1003,60 @@ def test_he_begins_no_swing_when_his_dash_is_all_but_back_as_a_ring_arrives():
         return watch.now
     assert due(0.85) and all(left < 260 for left in due(0.85))
     assert not due(3.0)
+
+
+# A weapon pressed during a dash ends its protection (handoff 311) -------------
+
+def pressed_after(monkeypatch, wants, seconds, flag="_styx_due"):
+    """What he presses so long after a dash, when he would like to press `wants`."""
+    policy = HeuristicPolicy()
+
+    def dash(*args):
+        if flag:
+            setattr(policy, flag, True)  # as `_choose` finds it out
+        return 3, DASH, 1
+
+    monkeypatch.setattr(policy, "_choose", dash)
+    act(policy, unit(at=(900.0, 0.0)))
+    assert policy._previous_button == DASH
+    monkeypatch.setattr(policy, "_choose", lambda *args: (0, wants, 1))
+    policy._dash_at -= seconds - 2 * policy.frame_seconds  # finer than whole frames
+    act(policy, unit(at=(900.0, 0.0)), frames=2)
+    return policy._previous_button
+
+
+@pytest.mark.parametrize("flag", ["_styx_due", "_spin_due", "_bull_due", "_rush_due"])
+def test_no_weapon_until_a_dash_through_a_blow_has_done_its_work(monkeypatch, flag):
+    for wants in (ATTACK, SPECIAL, CAST):
+        assert pressed_after(monkeypatch, wants, 0.1, flag) == IDLE
+        assert pressed_after(monkeypatch, wants, 0.24, flag) == IDLE
+        assert pressed_after(monkeypatch, wants, 0.3, flag) == wants
+
+
+def test_after_any_other_dash_he_strikes_at_once(monkeypatch):
+    assert pressed_after(monkeypatch, ATTACK, 0.1, None) == ATTACK
+
+
+@pytest.mark.parametrize("seconds, pressed", [(0.22, False), (0.3, True)])
+def test_an_ordinary_call_waits_as_well(monkeypatch, seconds, pressed):
+    policy, free = HeuristicPolicy(HeuristicConfig(use_call=True)), []
+
+    def dash(*args):
+        policy._styx_due = True
+        return 3, DASH, 1
+
+    monkeypatch.setattr(policy, "_choose", dash)
+    monkeypatch.setattr(policy, "_call_press", lambda *args: free.append(args[4]))
+    act(policy, unit(at=(900.0, 0.0)))
+    monkeypatch.setattr(policy, "_choose", lambda *args: (0, IDLE, 1))
+    obs_ = obs(unit(at=(900.0, 0.0)), frames=2)
+    policy._dash_at -= seconds - 2 * policy.frame_seconds
+    policy.act(obs_)
+    assert free == [pressed]
+
+
+def test_a_dash_that_was_never_sent_holds_nothing_back(monkeypatch):
+    policy = HeuristicPolicy()
+    policy._previous_button, policy._dash_through = DASH, True
+    policy.note_applied_button(IDLE)
+    assert not policy._dash_through

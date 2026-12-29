@@ -13,7 +13,8 @@ the turning beams and counts what it costs.
 
 Launches he saw count: crystals whose `firedAgo` has passed `CueView`. One out
 of view stays where he last saw it. A fan from a crystal he was not looking at
-gives itself away when it burns him (`burnt`, handoff 299).
+gives itself away when it burns him (`burnt`, handoff 299). So does a beam that
+gets past what the map gives as a wall (`pierced`, handoff 320).
 """
 
 import math
@@ -28,6 +29,7 @@ TURN = 18.0  # degrees a second, MaxAdjustRate (EnemyProjectiles.sjson)
 REACH = 1330.0  # Range 1300 and a barrel of 30
 HALF = 50.0  # half a beam's width with his body
 TICK = 0.1  # seconds between two burns of one fan
+_SPARED = 0.15  # one decision
 _SAME = 0.25  # two readings of one launch differ by less; a crystal fires every 3.9 s
 
 
@@ -42,6 +44,11 @@ class Fan:
     place: tuple[float, float]
     beams: list[float]  # bearings in degrees
     felt: bool = False  # not seen fired: what is known of it is a guess
+    pierces: bool = False  # it burnt him past what the map gives as a wall
+    spared: float = -math.inf  # when it last lay on him, walls apart, and he lost nothing
+
+    def stop(self, wall):
+        return _nothing_stops if self.pierces else wall
 
 
 class Fans:
@@ -97,7 +104,29 @@ class Fans:
     def on_him(self, now, hero, wall) -> bool:
         """Whether a burning beam of a fan he knows lies on him. `wall` as in `burns`."""
         return any(now - fan.launch >= WARM - TICK and any(
-            _touches(fan.place, beam, hero, wall) for beam in fan.beams) for fan in self.fans.values())
+            _touches(fan.place, beam, hero, fan.stop(wall)) for beam in fan.beams) for fan in self.fans.values())
+
+    def _over_him(self, now, hero):
+        """The burning fans he saw fired that lie on him, walls apart."""
+        return [fan for fan in self.fans.values() if not fan.felt and now - fan.launch >= WARM - TICK
+                and any(_touches(fan.place, beam, hero, _nothing_stops) for beam in fan.beams)]
+
+    def spare(self, now, hero) -> None:
+        """He has lost no health since the last decision: whatever lies on him is stopped."""
+        for fan in self._over_him(now, hero):
+            fan.spared = now
+
+    def pierced(self, now, hero, wall) -> bool:
+        """He loses health where only a wall of the map keeps a burning beam he knows
+        off him: the map is wrong there, and this fan stops at nothing; of two the
+        nearer. Not one that lay on him a moment ago and did nothing: that wall is
+        real, and something else burns him (handoff 320). Whether there was one."""
+        if self.on_him(now, hero, wall):
+            return False
+        through = [fan for fan in self._over_him(now, hero) if now - fan.spared > _SPARED]
+        if through:
+            min(through, key=lambda fan: math.dist(fan.place, hero)).pierces = True
+        return bool(through)
 
     def burnt(self, now, hero, wall) -> None:
         """He loses health from one decision to the next, as in a beam, off every
@@ -118,14 +147,14 @@ class Fans:
         up to `until`. `wall(place, bearing, reach)`: how far a beam gets."""
         count = 0
         for fan in self.fans.values():
-            age, beams = now - fan.launch, list(fan.beams)
+            age, beams, stop = now - fan.launch, list(fan.beams), fan.stop(wall)
             for step in range(1, math.ceil(min(until, FUSE - age) / TICK) + 1):
                 at = step * TICK
                 point = way(at)
                 _turn(beams, fan.place, point, TICK)
                 if age + at < WARM or shielded[0] <= at <= shielded[1]:
                     continue
-                count += any(_touches(fan.place, beam, point, wall) for beam in beams)
+                count += any(_touches(fan.place, beam, point, stop) for beam in beams)
         return count
 
     def _hero_at(self, when):
@@ -137,6 +166,10 @@ class Fans:
                 return tuple(a + (b - a) * part for a, b in zip(before[1], after[1]))
             after = before
         return after[1]
+
+
+def _nothing_stops(place, bearing, reach):
+    return reach
 
 
 def _gap(place, hero) -> float:
