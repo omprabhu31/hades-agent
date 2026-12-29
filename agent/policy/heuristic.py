@@ -2061,6 +2061,7 @@ _PAIR_WIDTH = 120.0  # he strikes 200 to each side, but he aims anew as he flies
 _DASH_SHIELD = 0.25  # after a dash through a blow no weapon for so long: a press ends its protection (handoff 311)
 _SPEAR_RANGE = 1200
 _SPEAR_WIDTH = 100
+_SPEAR_BEHIND = 350  # farther than he walks before it is back at Theseus
 _SPEAR_SPEED = 4000
 # While Theseus aims, the game draws a marker on the hero. It ended with the
 # launch, 1.34 to 1.80 s after it appeared, in 31 of 31 throws (handoff 228).
@@ -2101,7 +2102,8 @@ _SHIELD_TURN = math.radians(50)  # of it at a time, so that it keeps clear of hi
 _SHIELD_ORBIT = 140.0
 _SHIELD_NEAR = 350.0  # from farther off, the ordinary approach
 _SHIELD_PATIENCE = 3.0  # if he turns with the hero, no longer than this; then the ordinary fight for as long
-_SPEAR_ROOM = 450.0  # from nearer than this no walk clears the spear after the release
+_SPEAR_ROOM = 650.0  # room for a walk to clear the spear after the release (handoff 337)
+_SPEAR_WALK = 480.0  # from nearer than this no walk clears it: straight away from him first
 _SPEAR_NEAR = 600.0  # from farther off, the ordinary approach
 
 
@@ -4469,7 +4471,8 @@ class HeuristicPolicy:
         if position is not None and room == _STADIUM:
             self._wrath.observe(_room_visit(raw_obs), self._game_now, position, hud.get("hp"), next(
                 (enemy for enemy in raw_obs.get("enemies") or () if enemy.get("name") == "Theseus"
-                 and not enemy.get("lastSeen") and not self._cue_view.lost_sight(enemy.get("id"))), None))
+                 and not enemy.get("lastSeen") and not self._cue_view.lost_sight(enemy.get("id"))), None),
+                next((bar["hpFrac"] for bar in bars.values() if bar["name"] == "Theseus"), None))
             if not self._call_protected and self._wrath.live(self._game_now):
                 meant = movement, button
                 movement, button = self._out_of_marks(
@@ -7456,9 +7459,18 @@ class HeuristicPolicy:
         """Walk round Theseus instead of swinging at his shield, and make room for a dodge while he aims."""
         if (self._frame_room[0] != _STADIUM or position is None or not goals
                 or goals[0][3].get("name") != "Theseus"):
+            self._shield_side = 0  # a walk begun must not go on when Theseus is the target again
             return None
         distance, _, _, boss = goals[0]
         off, pose = self._shield_off(position, boss), boss.get("windup") or {}
+        at = self._theseus_place
+        if (off is None and self._shield_side and not self._call_protected and at is not None and math.dist(at, position) >= 1
+                and (obs.get("hero") or {}).get("targeted") is True):
+            # Room up or down the picture takes him out of it, but his marker is still on the
+            # hero, so he goes on making it from where Theseus was last seen.
+            off, distance, pose = 0.0, math.dist(at, position), {"name": _SPEAR_CHARGE}
+            boss = {**boss, "x": at[0], "y": at[1], "windup": pose,
+                    "angle": math.degrees(math.atan2(at[1] - position[1], position[0] - at[0]))}
         # He turns with the hero until the release. Behind a Call's shield no room is needed.
         aims = pose.get("name") == _SPEAR_CHARGE and not self._call_protected
         near = _SHIELD_NEAR if not aims else _SPEAR_NEAR + 100 * bool(self._shield_side)
@@ -7479,11 +7491,17 @@ class HeuristicPolicy:
             self._shield_blocked[sent[0]] = position
         self._shield_blocked = {move: at for move, at in self._shield_blocked.items() if math.dist(at, position) < 60}
         place, aim = unit_position(boss), aim_sector(_bearing(goals[0], facing))
-        orbit = _SHIELD_ORBIT
-        if aims:  # late, only across his line: he can not get away from it any more
-            orbit = distance if (pose.get("ago") or 0.0) >= 1.0 else max(distance, _SPEAR_ROOM + 50)
-        for side in (self._shield_side, -self._shield_side):
-            step = _SHIELD_TURN / 2 if aims else min(_SHIELD_TURN, _SHIELD_BACK - side * off)
+        # Alone he throws 1.0 to 1.4 s after he begins to aim, so there is no
+        # late part of the aim in which to go across his line only.
+        orbit = max(distance, _SPEAR_ROOM) if aims else _SHIELD_ORBIT
+        ways = [(side, _SHIELD_TURN / 2 if aims else min(_SHIELD_TURN, _SHIELD_BACK - side * off))
+                for side in (self._shield_side, -self._shield_side)]
+        if aims and distance < _SPEAR_WALK:
+            ways.insert(0, (self._shield_side, 0.0))
+        if aims:  # in a pocket, square across his line rather than nowhere
+            square = max(_SHIELD_TURN / 2, math.acos(min(1.0, distance / orbit)))
+            ways += [(self._shield_side, square), (-self._shield_side, square)]
+        for side, step in ways:
             on = off + side * step + math.radians(boss["angle"])
             goal = place[0] + orbit * math.cos(on), place[1] - orbit * math.sin(on)
             reach = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds)
@@ -7492,8 +7510,10 @@ class HeuristicPolicy:
                 dx, dy = combat_direction(move - 1)
                 return dx * (goal[0] - position[0]) + dy * (goal[1] - position[1])
 
-            for move in sorted(range(1, AIM_SECTORS + 1), key=along, reverse=True)[:3]:
-                if (move not in self._failed_moves and move not in self._shield_blocked
+            for move in sorted(range(1, AIM_SECTORS + 1), key=along, reverse=True)[:3 if step else 1]:
+                dx, dy = combat_direction(move - 1)
+                nearer = dx * (position[0] - place[0]) + dy * (position[1] - place[1]) < -0.1 * distance
+                if (not (aims and distance < _SPEAR_ROOM and nearer) and move not in self._failed_moves and move not in self._shield_blocked
                         and self._dash_clears_pits(obs, position, move, reach=reach)
                         and self._heading_clear(obs, position, move, reach, fuses, (), ())):
                     self._shield_side, self._shield_step = side, (move, position, self._game_now)
@@ -11670,9 +11690,12 @@ class HeuristicPolicy:
             before = self._previous_position or position
             here = (before[0] + position[0]) / 2, (before[1] + position[1]) / 2
             if place is not None and lasted >= _SPEAR_BROKEN and math.dist(place, here) >= 1:
-                # It comes back to Theseus along the line of the throw.
+                # It comes back to Theseus along the line of the throw. He may
+                # have come nearer since he was last seen, so the lane reaches past the
+                # hero, and too far for him to back out of its end.
+                length = max(_SPEAR_RANGE, math.dist(place, here) + _SPEAR_BEHIND)
                 self._spear_back = now + _SPEAR_BACK, _stadium_lane(
-                    place, math.atan2(place[1] - here[1], here[0] - place[0]), _SPEAR_RANGE, _SPEAR_WIDTH)
+                    place, math.atan2(place[1] - here[1], here[0] - place[0]), length, _SPEAR_WIDTH)
 
     def _plain_approach(self, movement) -> bool:
         """Whether the chosen step is just the planner's walk to an enemy.

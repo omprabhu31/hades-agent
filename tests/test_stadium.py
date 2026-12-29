@@ -27,8 +27,11 @@ def test_walks_through_tracking_charge_then_dashes_at_release():
         move, button, _ = step(policy, hero, boss | {
             "windup": {"name": "TheseusSpearThrow_Charge", "ago": age}})
         assert move and button == IDLE
-        # Left/right would move largely along this nearly horizontal lane.
-        assert abs(combat_direction(move - 1)[1]) >= 0.4
+        dx, dy = combat_direction(move - 1)
+        if age < 1.2:  # room first (337): so near no walk clears the spear, and he turns with the hero
+            assert dx < -0.5
+        else:  # it can come any moment: across the nearly horizontal lane
+            assert abs(dy) > 0.9
     assert policy._dash_wait == 0
     move, button, _ = step(policy, hero, boss | {"firedAgo": 0.02})
     assert move and button == DASH

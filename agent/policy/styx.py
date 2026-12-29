@@ -32,6 +32,8 @@ _HADES = {**{pose: ("spin", 0.6) for pose in _SPIN}, _THRUST: ("thrust", 0.35), 
           _COMBO_CAST: ("combo", 0.2), _ARC: ("arc", 0.65), _BEAM: ("beam", 2.0)}
 CUES = frozenset(_HADES) | {_BITE, _DART, _MINIGUN}
 _CHAINED_SPIN = 0.35  # the spin that ends his arc combo
+# A launch sooner than this before a spin he saw wind up is a stone Hades drops: 4 came 0.17 to 0.42 s early, 85 spins at most 0.02 (handoff 336).
+_SPIN_EARLY = 0.1
 _CHAINED_THRUST = 0.1  # the thrust that ends his cast combo
 _COMBO_THROWS = 0.45, 0.75  # its second skull leaves 0.6 s after the first, a lone cast is never followed so soon
 _BEAM_ALL_ROUND = 1.5
@@ -89,6 +91,7 @@ class _Attack:
     all_round: bool = False
     held: bool = False  # the pose lasts longer than it should: only the launch tells when
     placed: float = -math.inf  # when `place` was last drawn after the wind-up
+    guess: bool = False  # back out of hiding, no pose seen yet: it may be any of his blows
 
 
 @dataclass
@@ -265,12 +268,14 @@ class StyxFights:
                     # Back, and about to strike with something. Of all he can
                     # do, the spin reaches farthest round him.
                     self.attacks[ident] = _Attack("spin", HADES, self._back, self._back + _BACK,
-                                                  _place(unit), _bearing(_place(unit), position))
+                                                  _place(unit), _bearing(_place(unit), position), guess=True)
                 continue
             known.place, known.placed = _place(unit), now
             # Back in the picture as the second swing of a combo leaves, that is not the first.
             second = known.kind == "arc" and fired is not None and now - fired > known.launch + 0.2
-            if fired is not None and now - fired > known.began + 0.05 and not known.fired and not second:
+            stone = (known.kind == "spin" and not known.guess
+                     and fired is not None and now - fired < known.launch - _SPIN_EARLY)
+            if fired is not None and now - fired > known.began + 0.05 and not known.fired and not second and not stone:
                 known.launch, known.fired, known.held = now - fired, True, False
                 if known.kind in ("spin", "arc", "cast") and unit.get("angle") is not None:
                     known.axis = math.radians(unit["angle"])

@@ -177,3 +177,15 @@ def test_the_line_goes_through_the_middle_of_his_last_step():
     lane = policy._spear_back[1]
     (nx, ny), (ox, oy) = lane.normals[0], lane.origin
     assert abs((0 - ox) * nx + (75 - oy) * ny) < 1
+
+
+def test_the_way_back_reaches_him_when_theseus_was_last_seen_farther_off_than_it_flies():
+    """Live118 and live131: he stood still in it, 1,319 and 1,337 units from that place (handoff 338)."""
+    policy = HeuristicPolicy(infer_stalls=False)
+    act(policy, theseus(1320.0), bull(0.0, -400.0), view=400)  # seen once, then beyond the edge
+    for _ in range(16):
+        act(policy, bull(0.0, -400.0), aimed=True)
+    act(policy, bull(0.0, -400.0))  # let go
+    assert policy._spear_back[1].clearance((0.0, 0.0), (0.0, 0.0)) < 1
+    assert policy._spear_back[1].clearance((-300.0, 0.0), (-300.0, 0.0)) < 1  # nor by backing off
+    assert policy._spear_back[1].clearance((0.0, 160.0), (0.0, 160.0)) > 1

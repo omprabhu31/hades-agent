@@ -1,5 +1,5 @@
 # 334: the rats' poison after 324
-Status: DONE, for review (not merged)
+Status: DONE, merged 2026-12-29
 Owner: Codex (analysis, patch), Claude (lead: decision, check of the picture)
 ## Goal
 The Rat Thugs' poison no longer decides attempts in the Temple of Styx.
