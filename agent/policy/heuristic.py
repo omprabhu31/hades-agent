@@ -7462,7 +7462,7 @@ class HeuristicPolicy:
         # What `_stadium_threats` leaves out because he fights on or walks for now.
         if self._bull_pair is not None and self._bull_pair.axis is None:
             zones.append(_RangedZone(self._bull_pair.origin, _BULL_CLEAR))  # he still turns to the hero
-        if self._rush is not None:
+        if self._rush is not None and not self._rush.launched:  # then the lane counts, until he is past
             zones.append(_RangedZone(self._rush.place, _BULL_CLEAR))
         zones += [_RangedZone(unit_position(enemy), _LEAP_REACH) for enemy in obs.get("enemies") or ()
                   if enemy.get("name") == "Minotaur" and (enemy.get("windup") or {}).get("name") == _BULL_LEAP
@@ -7482,7 +7482,7 @@ class HeuristicPolicy:
                                            max(_SPEAR_RANGE, math.dist(place, position) + _SPEAR_BEHIND), _SPEAR_WIDTH))
         bodies = [_RangedZone(unit_position(enemy), _PAIR_BODIES[enemy["name"]]) for enemy in obs.get("enemies") or ()
                   if enemy.get("name") in _PAIR_BODIES and unit_position(enemy) is not None
-                  and not enemy.get("lastSeen") and enemy.get("hpFrac") != 0
+                  and not enemy.get("lastSeen")  # a bar that looks empty may be a living one's: the dead have no row
                   and (not self._cue_view.lost_sight(enemy.get("id")) or self._cue_view.drawn(unit_position(enemy)))]
         stood = [zone.clearance(position, position) for zone in zones]
         beside = [min(1.0, body.clearance(position, position)) for body in bodies]

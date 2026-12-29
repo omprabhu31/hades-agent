@@ -313,3 +313,23 @@ def test_each_zone_is_kept_once_and_none_for_the_next_room(monkeypatch):
     policy.act({"hero": dict(HERO, hp=100), "room": {"name": "C_PostBoss01", "depth": 37, "combat": False}, "hud": {},
                 "view": VIEW, "enemies": [], "elapsed_frames": 2})
     assert policy._stadium_zones == policy._rush_zones == []
+
+
+@pytest.mark.parametrize("name", ["Theseus", "Minotaur"])
+def test_a_boss_whose_bar_looks_empty_still_has_a_body(monkeypatch, name):
+    """The bar is rounded to a hundredth: below half of one he lives on at 0.0 (second review)."""
+    make, reach = (bull, 219) if name == "Minotaur" else (theseus, 139)
+    policy, (move, button) = decide(monkeypatch, [[make(6740, 9000, hpFrac=0.0)]], THREE)
+    assert button != DASH or min(math.dist((6740, 9000), point) for point in way(policy, move)) >= reach
+
+
+def test_a_charge_that_is_past_does_not_forbid_the_dash(monkeypatch):
+    looks = [[bull(6600, 9000, angle=180, windup={"name": "Minotaur_BullRushCharge", "ago": 0.65})],
+             [bull(6560, 9000, angle=180, firedAgo=0.02)], [bull(6450, 9000, angle=180, firedAgo=0.12)],
+             [bull(6350, 9000, angle=180, firedAgo=0.22)]]
+    policy, _ = decide(monkeypatch, looks, [warning(0.63)])
+    clear = policy._dash_off_the_pair({"enemies": looks[-1]}, AT)
+    assert clear(1) and not clear(5)  # away from him, not after him
+    policy, _ = decide(monkeypatch, looks[:1], [warning(0.63)])
+    clear = policy._dash_off_the_pair({"enemies": looks[0]}, AT)
+    assert not any(clear(move) for move in range(1, 9))  # he still turns

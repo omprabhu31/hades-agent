@@ -69,3 +69,10 @@ Verification after these changes:
 - No mark in view: the same hashes as before over live126 and live128.
 - The three replays and the counts of `veto.py` are unchanged from the first version: no wind-up of a leap changed a decision there.
 - Cost with 42 marks: median 0.69 ms, slowest 1.59 ms.
+
+## Second review (Codex, 29 December): fix first; done by the lead
+
+- A living boss below half a hundredth of his health is sent with a bar of 0.0 and lost his body in the check. The dead have no row at all, so the bar is no longer asked.
+- A charge that had run past the hero still forbade every heading. The circle of 560 now holds only until the launch; after it the lane counts, as long as he comes on.
+- Open, for the live check: a leap from just over 780 units that turns by 35 degrees can come down 287 units from the end of an allowed dash. No recorded hit shows it.
+- Three new cases; they fail without the change.
