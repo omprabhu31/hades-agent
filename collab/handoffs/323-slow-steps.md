@@ -75,3 +75,37 @@ Across all 23,592 paired decisions, action indices and short-bank, approach and 
 - Pass the live check when both thinking measures fall and neither lava measure rises across matched visits to the affected rooms. Revert on a reproducible newly accepted wet route from a checked pose, or if either lava measure rises across the matched batch. If thinking remains flat with comparable frame delivery, the speed change has missed its live objective. Live timing and lava outcomes remain unverified.
 
 Local analysis is under `runtime/analysis/323/`. The compact frame join is `extract.py` and `count.py`. The fixed-pose timing comparison uses `poses.py`, `compare.py` and `summarise.py`. The paired terrain and closed-loop model comparisons use `geometry.py` and `model.py`.
+
+### Second pass on the takeoff search
+
+The committed change keeps the synchronous search and its choices. A mapped crossing can use the first mapped lava intersection as evidence of water before the landing instead of collecting and merging intervals. A heading with no mapped intersection still checks unmatched visible lava. Landing and dispatch checks run as before. The queue rejects steps outside the launch radius or in an already visited bucket before inserting them, while retaining the order of equal-cost candidates and checking each edge before marking its bucket visited.
+
+| Replay | Compared actions | Takeoff search calls | Thread CPU p95 at `25718525` | Thread CPU p95 after | Speed-up |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| live123 | 7,181 | 19 | 220.07 ms | 49.47 ms | 4.45× |
+| live125 | 4,926 | 57 | 84.40 ms | 57.11 ms | 1.48× |
+| live126 | 11,485 | 200 | 175.06 ms | 55.97 ms | 3.13× |
+
+Across the 23,592 fixed-pose comparisons, every action index and short-bank, approach and wading flag agreed. The exact optimisation missed the threefold target on live125. A wider map-bounds filter measured 55.52 ms there, with more code and a higher maximum of 100.06 ms versus 79.25 ms. It was dropped.
+
+I also tried keeping the takeoff frontier across neutral decisions. It resumed only with the same pose, approach and visible constraints, and left dodges ahead of the search. With 48 candidate checks per slice, p95 was 3.54, 4.82 and 4.99 ms in session order. This was the cost per resumed decision. It changed 210 fixed-pose decisions, failed 20 targeted tests and raised simulated spreader miniboss damage from 875 to 1,075 HP across four fights. With 240 checks, nine tests still failed in the smaller bank-routing batch and the model took 970 HP. All four fights cleared with zero lava entries at both budgets. Slicing introduces holds that break existing approaches and can cost more HP, so it was dropped.
+
+### Where the live wall time may go
+
+The live executable tails the bridge file with `LogTailBridge`, on the decision thread. The game launcher parses stdout and writes JSONL in its own process. The screen recorder is an FFmpeg subprocess. The Python clip join worker writes a segment list, starts FFmpeg and probes the resulting clip. Normal combat does not join a clip on the decision thread. Input JSONL writes, the episode metrics and the Quartz safety check are synchronous.
+
+Replayed 45 fixed-pose decisions from the live126 miniboss at the recorded wall times. The excerpt was 8.147 s and fed 147 recorded frames in both threaded variants. The tail variant used a lightweight thread to append preformatted frames and ran the real tail parser, fairness callback and episode metrics with the policy. The shared-reader variant additionally parsed and reserialised frames in the appender, counterfactually moving launcher work into the policy's interpreter. The logged input row was a stand-in written to an already-open file. No live Quartz, capture or clip subprocess ran in the probe.
+
+| Pace variant | Policy thread CPU p95 | Policy wall p95 | p95 policy wall minus CPU |
+| --- | ---: | ---: | ---: |
+| Quiet | 16.155 ms | 16.218 ms | 0.112 ms |
+| Tail and synchronous bookkeeping | 16.262 ms | 16.307 ms | 0.203 ms |
+| Tail with reader JSON in the same interpreter | 16.416 ms | 16.455 ms | 0.211 ms |
+
+In the tail variant, 1,354 polls consumed 27.271 ms of thread CPU in total, including 16.311 ms in polls taking over 0.05 ms. Metrics and the extra tail read before a decision took 0.141 ms at wall p95. The stand-in input write took 0.075 ms at wall p95. Parsing and reserialising in the appender cost 32.140 ms of producer CPU across the excerpt, against 4.608 ms for preformatted writes. The longest policy decision in normal tail mode was 105.102 ms wall and 103.947 ms thread CPU. This did not reproduce the live four- to fivefold gap. The existing live timing combines policy and other caller work, and lacks a thread CPU clock. Quartz and external process load remain unmeasured.
+
+The measured costs do not justify changing the recorder or moving JSON writes. Reading only the latest observation would lose the intervening frames used by the fairness check and bank-settling certificate. The next authorised live diagnostic can record paired wall and thread CPU deltas around `policy.act`, episode metrics, the input safety check and tail polling. Associate those samples with each existing `spent` row and its frame so a slow policy call can be separated from a caller wait or a delivery pause.
+
+Second-pass local evidence is under `runtime/analysis/323/`. The main outputs are `round2-part.log`, `round2-exact3.log`, the paced replay outputs and the paired model summary. Use the same live latency and lava gates above. Live improvement remains unverified.
+
+Second-pass verification repeated the 34,166 exact terrain comparisons in ten rooms. The two three-seed models (262 and 276) returned identical outcomes with zero wet walks or dashes. The four-seed 321 comparison returned identical outcomes, four clears, 875 HP lost and zero lava entries. The targeted `python -B -m pytest -q -p no:cacheprovider` batch covered `test_bc03_combat_approach.py`, `test_bc05_combat_approach.py`, `test_asphodel_crossings.py`, `test_narrow_bank.py`, `test_lava_ways.py`, `test_lava_room_search.py` and `test_walk_planner.py`. It returned 250 passed, 12 skipped and one expected failure. The final two work-count regressions both passed and both failed after restoring the methods from `25718525`. The Hades environment's `pyflakes scripts agent` and `git diff --check` were clean.

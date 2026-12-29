@@ -1372,16 +1372,19 @@ class CombatApproach:
 
             def launch_from(point, hazards=dash_zones):
                 world = planner.transform(point, mirror)
+                mapped_world = planner.transform(world, mirror)
                 for choice in headings:
                     near, far = crossing_view.landing_span(world, choice, planner.LAVA_DASH_DISTANCE)
+                    mapped_near = planner.transform(near, mirror)
+                    if (mapped_crossing and not any(grid.lava_intervals(mapped_world, mapped_near))
+                            and not crossing_view.intervals(world, near, live_only=True)):
+                        continue
                     actual = planner.transform(
                         crossing_view.end(world, choice, planner.LAVA_DASH_DISTANCE), mirror)
-                    if mapped_crossing and not crossing_view.intervals(world, near):
-                        continue
+                    mapped_far = planner.transform(far, mirror)
                     if (grid.terrain_step_clear(actual, leg.point)
                             and crossing_view.dash_clear(world, choice, planner.LAVA_DASH_DISTANCE)
-                            and grid.zones_clear(point, planner.transform(far, mirror), hazards,
-                                                 escape=True, tight=True)
+                            and grid.zones_clear(point, mapped_far, hazards, escape=True, tight=True)
                             and grid.zones_clear(actual, leg.point, hazards, escape=True, tight=True)):
                         return choice
                 return None
@@ -1520,22 +1523,27 @@ class CombatApproach:
         max_depth = math.ceil(2 * launch_radius / stride)
         order = itertools.count()
         queue = []
+        seen = {(round(start[0] / 10), round(start[1] / 10))}
+        kinds = ((walk_steps, BANK_WALK_COST),) if walk_steps else ()
+        kinds = (*kinds, (safe_steps, BANK_PULSE_COST))
 
         def add(point, path, cost, depth):
-            kinds = ((walk_steps, BANK_WALK_COST),) if walk_steps else ()
-            for steps, step_cost in (*kinds, (safe_steps, BANK_PULSE_COST)):
-                for end, sector, *safe in steps(point):
-                    heapq.heappush(queue, (cost + step_cost, next(order), end, safe,
+            for steps, step_cost in kinds:
+                for candidate in steps(point):
+                    end, sector = candidate[:2]
+                    key = round(end[0] / 10), round(end[1] / 10)
+                    if key in seen or math.dist(end, takeoff) > launch_radius:
+                        continue
+                    safe = candidate[2] if len(candidate) == 3 else None
+                    heapq.heappush(queue, (cost + step_cost, next(order), end, key, safe,
                                            (*path, (sector + 1, steps is walk_steps, end)), depth + 1))
 
-        seen = {tuple(round(c / 10) for c in start)}
         add(start, (), 0, 0)
         # The launch disk and bucket size already bound the frontier. A step
         # is checked only once it is taken, which is about a tenth of them.
         while queue:
-            cost, _, point, safe, path, depth = heapq.heappop(queue)
-            key = tuple(round(c / 10) for c in point)
-            if key in seen or math.dist(point, takeoff) > launch_radius or (safe and not safe[0]()):
+            cost, _, point, key, safe, path, depth = heapq.heappop(queue)
+            if key in seen or (safe is not None and not safe()):
                 continue
             seen.add(key)
             if can_launch(point):

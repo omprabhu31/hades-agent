@@ -520,6 +520,30 @@ def test_short_dash_advances_the_crossed_leg_at_observed_landing(monkeypatch):
     assert planned_crossing not in approach._legs
 
 
+def test_mapped_takeoff_does_not_merge_visible_lava_intervals(monkeypatch):
+    grid = island_grid(width=60)
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    crossing = planner.Leg((312.5, 12.5), (12.5, 12.5))
+    monkeypatch.setattr(grid, "combat_search", lambda *args, **kwargs: iter(
+        [[crossing, planner.Leg((412.5, 12.5))]]))
+    start = -80, 12.5
+    near = navigation.LavaView.end(start, 1, planner.LAVA_DASH_DISTANCE * planner.LAVA_DASH_FRACTIONS[0])
+    intervals = navigation.LavaView.intervals
+    checks = []
+
+    def count(self, a, b, **kwargs):
+        if (a, b) == (start, near):
+            checks.append(kwargs)
+        return intervals(self, a, b, **kwargs)
+
+    monkeypatch.setattr(navigation.LavaView, "intervals", count)
+    enemy = spread_shot(1, 625)
+    obs = island_observation(start[0], [enemy], cast_ammo=0)
+    approach = navigation.CombatApproach()
+    assert approach.move(obs, start, enemy, 240, False, infer_stalls=False, island=True) == (1, DASH)
+    assert checks == []
+
+
 def test_bank_search_can_take_more_than_eight_short_pulses():
     def safe_steps(point):
         # Model a corridor where only the forward sector is clear.
@@ -527,6 +551,27 @@ def test_bank_search_can_take_more_than_eight_short_pulses():
 
     assert navigation.CombatApproach._bank_pulse(
         (-175, 0), (0, 0), 35, 210, safe_steps, lambda point: point[0] >= 175) == (1, False)
+
+
+def test_bank_search_skips_known_rejects_before_queueing(monkeypatch):
+    pushed = []
+    push = navigation.heapq.heappush
+
+    def count(queue, entry):
+        pushed.append(entry)
+        push(queue, entry)
+
+    def steps(point):
+        assert point == (0, 0)
+        yield (-100, 0), 4  # Outside the launch disk.
+        yield (1, 0), 0  # Already in the starting bucket.
+        yield (20, 0), 1, lambda: False
+        yield (21, 0), 2, lambda: True  # Same bucket, reached on a safe edge.
+
+    monkeypatch.setattr(navigation.heapq, "heappush", count)
+    assert navigation.CombatApproach._bank_pulse(
+        (0, 0), (20, 0), 20, 30, steps, lambda point: True) == (3, False)
+    assert len(pushed) == 2
 
 
 @pytest.mark.parametrize("stride", [35, 25, 20])
