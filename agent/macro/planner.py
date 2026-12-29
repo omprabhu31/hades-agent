@@ -327,11 +327,17 @@ class RoomGrid:
         self._lava_start = len(geometry["blocking_polygons"]) + len(geometry["gap_polygons"])
         self.lava_ids = {item["id"] for item in geometry.get("lava_polygons", ()) if "id" in item}
         self._bounds = []
+        self._edges = []
         self._polygon_bins = defaultdict(list)
         for i, item in enumerate(self._polygons):
-            xs, ys = zip(*item["vertices"])
+            vertices = item["vertices"]
+            xs, ys = zip(*vertices)
             left, right, top, bottom = min(xs), max(xs), min(ys), max(ys)
             self._bounds.append((left, right, top, bottom))
+            self._edges.append(tuple(
+                (a, b, min(a[0], b[0]), max(a[0], b[0]), min(a[1], b[1]), max(a[1], b[1]))
+                for a, b in zip(vertices[-1:] + vertices[:-1], vertices)
+            ))
             for x in range(int(left // POLYGON_BIN), int(right // POLYGON_BIN) + 1):
                 for y in range(int(top // POLYGON_BIN), int(bottom // POLYGON_BIN) + 1):
                     self._polygon_bins[x, y].append(i)
@@ -534,10 +540,9 @@ class RoomGrid:
             if (px1 < left - HERO_RADIUS or px0 > right + HERO_RADIUS
                     or py1 < top - HERO_RADIUS or py0 > bottom + HERO_RADIUS):
                 continue
-            vertices = self.polygons[i]
-            for a, b in zip(vertices[-1:] + vertices[:-1], vertices):
-                if (max(a[0], b[0]) < left - HERO_RADIUS or min(a[0], b[0]) > right + HERO_RADIUS
-                        or max(a[1], b[1]) < top - HERO_RADIUS or min(a[1], b[1]) > bottom + HERO_RADIUS):
+            for a, b, ex0, ex1, ey0, ey1 in self._edges[i]:
+                if (ex1 < left - HERO_RADIUS or ex0 > right + HERO_RADIUS
+                        or ey1 < top - HERO_RADIUS or ey0 > bottom + HERO_RADIUS):
                     continue
                 gap = segment_gap(start, end, a, b)
                 if gap >= HERO_RADIUS - 1e-6:
@@ -572,18 +577,18 @@ class RoomGrid:
             if x1 < left or x0 > right or y1 < top or y0 > bottom:
                 continue
             item = self._polygons[i]
-            vertices = item["vertices"]
             inside = False
-            previous = vertices[-1]
-            for current in vertices:
-                if segments_intersect(a, b, previous, current):
+            for previous, current, ex0, ex1, ey0, ey1 in self._edges[i]:
+                # Nearby polygons may have many edges far from this segment.
+                # Those edges cannot touch it, but still count in the ray test.
+                if (ex0 <= x1 and ex1 >= x0 and ey0 <= y1 and ey1 >= y0
+                        and segments_intersect(a, b, previous, current)):
                     yield item
                     break
                 cx, cy = previous
                 dx, dy = current
                 if (cy > ay) != (dy > ay) and ax < cx + (dx - cx) * (ay - cy) / (dy - cy):
                     inside = not inside
-                previous = current
             else:
                 if inside:
                     yield item
@@ -673,9 +678,10 @@ class RoomGrid:
             px0, px1, py0, py1 = self._bounds[i]
             if px1 < left - limit or px0 > right + limit or py1 < top - limit or py0 > bottom + limit:
                 continue
-            vertices = self.polygons[i]
-            limit = min(limit, *(segment_gap(start, end, a, b)
-                                 for a, b in zip(vertices[-1:] + vertices[:-1], vertices)))
+            for a, b, ex0, ex1, ey0, ey1 in self._edges[i]:
+                if (ex1 >= left - limit and ex0 <= right + limit
+                        and ey1 >= top - limit and ey0 <= bottom + limit):
+                    limit = min(limit, segment_gap(start, end, a, b))
         return limit
 
     def lava_dash_clear(self, start, near, far, zones=()):
