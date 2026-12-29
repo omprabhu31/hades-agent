@@ -7460,6 +7460,14 @@ class HeuristicPolicy:
             return None
         distance, _, _, boss = goals[0]
         off, pose = self._shield_off(position, boss), boss.get("windup") or {}
+        at = self._theseus_place
+        if (off is None and self._shield_side and at is not None and math.dist(at, position) >= 1
+                and (obs.get("hero") or {}).get("targeted") is True):
+            # Room up or down the picture takes him out of it, but his marker is still on the
+            # hero, so he goes on making it from where Theseus was last seen.
+            off, distance, pose = 0.0, math.dist(at, position), {"name": _SPEAR_CHARGE}
+            boss = {**boss, "x": at[0], "y": at[1], "windup": pose,
+                    "angle": math.degrees(math.atan2(at[1] - position[1], position[0] - at[0]))}
         # He turns with the hero until the release. Behind a Call's shield no room is needed.
         aims = pose.get("name") == _SPEAR_CHARGE and not self._call_protected
         near = _SHIELD_NEAR if not aims else _SPEAR_NEAR + 100 * bool(self._shield_side)
@@ -7487,6 +7495,9 @@ class HeuristicPolicy:
                 for side in (self._shield_side, -self._shield_side)]
         if aims and distance < _SPEAR_WALK:
             ways.insert(0, (self._shield_side, 0.0))
+        if aims:  # in a pocket, square across his line rather than nowhere
+            square = max(_SHIELD_TURN / 2, math.acos(min(1.0, distance / orbit)))
+            ways += [(self._shield_side, square), (-self._shield_side, square)]
         for side, step in ways:
             on = off + side * step + math.radians(boss["angle"])
             goal = place[0] + orbit * math.cos(on), place[1] - orbit * math.sin(on)

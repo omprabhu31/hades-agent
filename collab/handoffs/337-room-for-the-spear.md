@@ -12,13 +12,19 @@ Alone with Theseus, the hero has walked far enough off when the spear is let go 
 ## Change (`agent/policy/heuristic.py`, `_round_the_shield`)
 - While he aims, the walk leads to 650 units instead of 500, for the whole aim (no cut at 1.0 s).
 - Nearer than 480 units it goes straight away from him first; with that way blocked, the slanted ways as before.
-- Nothing new is read: his place, his angle and his drawn pose, while he is in view.
+- Room up or down the picture takes Theseus out of it at 450 to 500 units. While the drawn marker on the hero says that
+  he still aims, the hero goes on making room from where Theseus was last seen (first review).
+- With no way out at all, square across the line rather than standing there with a cast (first review).
+- Nothing new is read: his place, his angle and his drawn pose while he is in view, then the marker and his last place.
 ## Evidence
-- Model of the 203 recorded throws (`sim_q3_cal.py`): 38.5 hits before, 0 after; with a slower hero, a wider spear and
-  more delay 156.5 before, 1 after. The model has him stand still and leaves out Wrath, spins and the way back in, so
-  the real saving will be smaller.
+- The real policy from the recorded start of each of the 203 throws, on the map's floor, Theseus standing still
+  (`runtime/analysis/337/lead/`, the reviewer's loop): median distance at the launch 452 to 579, under 480 units 144 to
+  15; less than 55 units across the line 69 to 37, and 28 to 12 not counting those with a dash at the release. The
+  first version, without the remembered place, was no better there (32). Not hit rates: a real dash is often too late.
+- The analysis' own simpler model (38.5 hits before, 0 after) always has Theseus in view and does not run the policy.
 - Cost by the same model: 115 units farther off at the launch, about 0.21 s of a 9.25 s cycle.
-- Seven new test cases fail without the change.
+- The new tests fail without the change. `test_stadium.py` had asked for a walk across the line at 197 units; now it asks
+  for room, since he turns with the hero until the release.
 ## Live check (`runtime/analysis/337/audit_all.py`)
 At least 60 throws of Theseus alone; base 39 of 214 (0.182). Pass: at most 6 in 60, median distance at the launch 520
 or more, damage a second to Theseus alone not over 10% lower. Revert: 11 or more in 60, or over 15% lower.

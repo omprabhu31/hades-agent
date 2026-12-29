@@ -107,6 +107,34 @@ def test_he_backs_straight_away_until_a_walk_would_do(ago):
     assert ux < 0 and abs(uy) > 0.4
 
 
+@pytest.mark.parametrize("up", [1, -1])
+def test_he_goes_on_making_room_with_theseus_out_of_the_picture(up):
+    """Up or down it holds 450 to 600 units; the marker on the hero says that he still aims."""
+    policy, (x, y), far = HeuristicPolicy(infer_stalls=False), (0.0, 200.0 * up), []
+    for tick in range(11):
+        boss = theseus(0.0, angle=math.degrees(math.atan2(-y, x)) % 360,
+                       windup={"name": "TheseusSpearThrow_Charge", "ago": round(tick * 0.11, 2)})
+        seen = abs(y) < 440
+        move, button, _ = map(int, policy.act({
+            "room": {"name": "C_Boss01", "depth": 36, "combat": True}, "hud": {}, "elapsed_frames": 2,
+            "enemies": [boss], "hero": {"x": x, "y": y, "angle": 0, "hp": 100, "targeted": True},
+            "view": {"x": x, "y": y, "halfWidth": 1066, "halfHeight": 600 if seen else 300}}))
+        assert button == IDLE and move
+        ux, uy = combat_direction(move - 1)
+        x, y = x + 59 * ux, y + 59 * uy
+        far.append(math.hypot(x, y))
+    assert far[-1] > 550 and all(b > a - 1 for a, b in zip(far, far[1:]))
+
+
+def test_in_a_pocket_he_goes_square_across_the_line():
+    policy, windup = HeuristicPolicy(infer_stalls=False), {"name": "TheseusSpearThrow_Charge", "ago": 0.8}
+    act(policy, theseus())
+    row = [(390.0, 1, 0, theseus(390.0, windup=windup))]
+    policy._failed_moves = {move for move in range(1, 9) if abs(combat_direction(move - 1)[0]) > 0.1}
+    move, button, _ = policy._round_the_shield({}, (0.0, 0.0), 0, row, [])
+    assert button == IDLE and abs(combat_direction(move - 1)[1]) > 0.9
+
+
 def test_late_in_the_aim_he_still_makes_room():
     policy, windup = HeuristicPolicy(infer_stalls=False), {"name": "TheseusSpearThrow_Charge", "ago": 1.1}
     act(policy, theseus())
