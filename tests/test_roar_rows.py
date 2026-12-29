@@ -9,6 +9,7 @@ from agent.env.actions import DASH
 from agent.env.shot_view import BOX, ROARS, WEAPONS, ShotView
 from agent.macro import planner
 from agent.policy import HeuristicPolicy, roar_waves
+from agent.policy.heuristic import _HYDRA_ROAR_DELAY, _HYDRA_ROAR_HALF, _HydraRoar
 from scripts import shot_probe_report as report
 from scripts.shot_rows_replay import Replay
 from tests.test_dart_rows import act, warm
@@ -277,3 +278,26 @@ def test_the_next_room_forgets_the_waves():
     policy._hydra_waves_gone.append(policy._hydra_waves[0])
     policy.act(fight() | {"room": {"name": "B_Combat01", "depth": 25, "combat": True}})
     assert policy._hydra_waves == [] and policy._hydra_waves_gone == []
+
+
+def test_a_wave_is_forgotten_after_its_second_also_when_nothing_was_asked_meanwhile():
+    gone = []
+    known, = roar_waves.follow([], [row(0, 0, 0, 0)], 10)
+    assert roar_waves.follow([known], [], 10.05, gone) == [] and gone == [known]
+    back, = roar_waves.follow([], [row(800, 0, 0, 1.1)], 11.1, gone)
+    assert back is not known
+
+
+def test_one_drawn_wave_stands_for_one_lane_of_two_fans():
+    for order in (1, -1):
+        policy = HeuristicPolicy()
+        policy._game_now = 10
+        fans = [_HydraRoar((0, 0), 0, 9.2, _HYDRA_ROAR_HALF, 1, side=True),
+                _HydraRoar((75, 50), 0, 9.5, _HYDRA_ROAR_HALF, 2, side=True)]
+        policy._hydra_roars = fans[::order]
+        flown = fans[0].centre(10)
+        policy._hydra_waves = roar_waves.follow([], [row(25 * round(flown / 25), 0, 0, 0)], 10)
+        left = policy._hydra_undrawn_roars()
+        # The other head's fan is still followed whole, and the speed is that of its own.
+        assert sorted((one.owner, one.half > 0) for one in left) == [(1, False), (1, False), (2, True)]
+        assert policy._hydra_waves[0].speed == pytest.approx(fans[0].start + 450 * (0.8 - _HYDRA_ROAR_DELAY))

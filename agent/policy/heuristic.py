@@ -8678,22 +8678,32 @@ class HeuristicPolicy:
 
         A drawn wave takes the place of its own one of the three. The others
         may be out of the box for the rows, so they are still followed."""
-        rows = []
-        for roar in self._hydra_roars:
-            if roar.half != _HYDRA_ROAR_HALF or not self._hydra_waves:
-                rows.append(roar)
+        lanes = [[replace(roar, axis=roar.axis + turn, half=0.0) for turn in (-roar.half, 0.0, roar.half)]
+                 if roar.half == _HYDRA_ROAR_HALF and self._hydra_waves else None for roar in self._hydra_roars]
+        # One wave is one lane, also where the fans of two heads cross: the best pairs first.
+        pairs = []
+        for fan, lane, one in ((fan, lane, one) for fan, three in enumerate(lanes) for lane, one in enumerate(three or ())):
+            flown = one.centre(self._game_now)
+            due = one.origin[0] + flown * math.cos(one.drawn), one.origin[1] - flown * math.sin(one.drawn)
+            for number, wave in enumerate(self._hydra_waves):
+                turn = abs(math.remainder(one.drawn - wave.heading, math.tau))
+                if (turn <= _HYDRA_ROAR_SAME_TURN and wave.aside(one.origin) <= _HYDRA_ROAR_SAME
+                        and abs(-wave.along(one.origin) - flown) <= _HYDRA_ROAR_SAME):
+                    pairs.append((math.dist(due, wave.point) + _HYDRA_ROAR_SAME * turn, fan, lane, number))
+        drawn, taken = set(), set()
+        for _, fan, lane, number in sorted(pairs):
+            if (fan, lane) in drawn or number in taken:
                 continue
-            left = [replace(roar, axis=roar.axis + turn, half=0.0) for turn in (-roar.half, 0.0, roar.half)]
-            age = max(0.0, self._game_now - roar.launch - _HYDRA_ROAR_DELAY)
-            for wave in self._hydra_waves:
-                own = min(left, key=lambda one: abs(math.remainder(one.drawn - wave.heading, math.tau)), default=None)
-                if (own is not None and abs(math.remainder(own.drawn - wave.heading, math.tau)) <= _HYDRA_ROAR_SAME_TURN
-                        and wave.aside(roar.origin) <= _HYDRA_ROAR_SAME
-                        and abs(-wave.along(roar.origin) - own.centre(self._game_now)) <= _HYDRA_ROAR_SAME):
-                    left.remove(own)
-                    if not wave.followed:
-                        wave.followed, wave.speed = True, own.start + 450.0 * age
-            rows.extend(left if len(left) < 3 else [roar])
+            drawn.add((fan, lane))
+            taken.add(number)
+            wave, own = self._hydra_waves[number], lanes[fan][lane]
+            if not wave.followed:
+                age = max(0.0, self._game_now - own.launch - _HYDRA_ROAR_DELAY)
+                wave.followed, wave.speed = True, own.start + 450.0 * age
+        rows = []
+        for fan, roar in enumerate(self._hydra_roars):
+            left = [one for lane, one in enumerate(lanes[fan] or ()) if (fan, lane) not in drawn]
+            rows.extend(left if lanes[fan] and len(left) < 3 else [roar])
         return rows
 
     def _hydra_pose_kind(self, enemy, pose, targets):

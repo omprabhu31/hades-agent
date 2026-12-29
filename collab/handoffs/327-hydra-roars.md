@@ -152,3 +152,10 @@ Checked with `track.py`: the policy's waves against `ShotView`'s own, at the rec
 Open loop, eleven sessions (live112 to live115, live120, live121, live123 to live127): 361 of 40,530 decisions differ by the rows, 1093 dashes against 1068, none landing on lava. 99th percentile of a decision 1.3 to 1.6 ms, 1.4 to 1.8 without the rows. A launch followed 11 of 12 due Roars of the main head; the one without is in live112 or live113 and is the same with `dbb74082`.
 
 Still open: a wave's first row, when he did not see it leave the head, is taken as 1000 units/s, 280 (live112 to live115) and 510 (live120 to live127) too fast in the median, until 0.15 s of rows give its speed. The dash can come early then. Not in the review and not changed.
+
+## 9. Review by Codex (2026-12-29): merge after fixes
+- Fixed by the lead (tested, not re-reviewed): one drawn wave could stand for a lane in the fans of two heads at once, and took its speed from whichever was looked at first. Waves and lanes are now paired one to one over all fans, the best pairs first.
+- Fixed: a wave without a row could be taken up again after its second of memory, where nothing had been asked meanwhile.
+- Confirmed: leaving out the first review's finding 2 (a dash asked for in all 3 contacts 0.05 to 0.10 s away and 13 of 14 at 0.10 to 0.30 s); the gates on 914 rows (none outside the box or before 0.1 s; six rounded places cross its edge by the rounding); the report's independence and the other weapons' scores.
+- The 1,000 units a second for a wave whose launch he did not see stay: over nine paired starts 48 hits and 409 dashes, against 49 and 403 with 600.
+- After the fixes three recorded fights (live115, live121, live126) were replayed as logged without an error.

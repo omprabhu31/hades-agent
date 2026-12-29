@@ -79,7 +79,7 @@ def follow(waves: list[RoarWave], rows, now: float, gone: list[RoarWave] | None 
     `gone` holds those without a row for a while (out of the box for the rows, or
     hidden). It is kept up to date here, so that one that comes back is known."""
     seen = read(rows)
-    known = [*waves, *(gone or ())]
+    known = [*waves, *(wave for wave in gone or () if now - wave.time <= MEMORY)]
     # The best pairs first, whatever the order of the rows: the three waves of
     # a fan have one age and nearly one direction, and differ to the side.
     pairs = sorted((gap, index, number) for index, row in enumerate(seen) for number, wave in enumerate(known)
