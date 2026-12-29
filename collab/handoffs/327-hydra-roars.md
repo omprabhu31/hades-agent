@@ -1,5 +1,5 @@
 # 327: the Hydra's roars, the side heads' first
-Status: DONE, for review (not merged, not yet live)
+Status: DONE, merged (reviewed by Antigravity and Codex); live check open
 Owner: Claude (implementer)
 ## Goal
 Fewer HP lost to the waves of the Hydra's Wavemakers, without fewer swings a minute at the heads.

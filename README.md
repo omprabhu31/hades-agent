@@ -27,7 +27,11 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet. The policies trained so far saw attack cues from off screen, so they are retired and need retraining |
 | Beat Hades at Heat 0 | **Done on 27 December 2026 (live121), again on 28 December (live125) and on 29 December (live128)**: three wins in six fights against him; not yet reliably. The first (live119) was lost with 16% of the first of his two health bars left, the third (live124) after the agent had come to him on low health, the fifth (live126) at the start of his second bar |
 
-### Latest session: 29 December 2026 (live128), the third win
+### Latest session: 29 December 2026 (live129)
+
+One short batch with the sword (normal speed, Heat 0, no God Mode): 23 of 23 fights won, Megaera and the Hydra among them, no death, 714 HP lost. It ended after 28 of 105 minutes, because the agent could not walk round a corner to the character in a story room of Elysium and then stopped the whole batch. Both are corrected (331). New for the next session: the agent sees the waves of the Hydra's side heads and dashes across them (327).
+
+### 29 December 2026 (live128), the third win
 
 One batch with the hand-written policy and the sword (normal speed, Heat 0, no God Mode), the first with 323 (a cheaper search for ways beside the lava) and 325 (the armoured Pests' bombs).
 
