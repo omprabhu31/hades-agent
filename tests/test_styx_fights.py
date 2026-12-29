@@ -1060,3 +1060,74 @@ def test_a_dash_that_was_never_sent_holds_nothing_back(monkeypatch):
     policy._previous_button, policy._dash_through = DASH, True
     policy.note_applied_button(IDLE)
     assert not policy._dash_through
+
+
+def test_hades_cast_holds_weapons_before_its_dash():
+    watch = Watch()
+    # Early in the wind-up (left ~0.58 > 0.45): free to swing.
+    watch(unit(at=(100.0, 0.0), pose="HadesBattleAttackRange_StartHold", ago=0.02))
+    assert not watch.fights.hold_weapon
+    # Inside 0.45 s and before the dash window: hold weapons so a swing cannot block the dash.
+    watch(unit(at=(100.0, 0.0), pose="HadesBattleAttackRange_StartHold", ago=0.12))
+    watch(unit(at=(100.0, 0.0), pose="HadesBattleAttackRange_StartHold", ago=0.22))
+    assert watch.fights.hold_weapon
+    # Without a dash ready in time, do not hold weapons.
+    watch_no_dash = Watch()
+    watch_no_dash(unit(at=(100.0, 0.0), pose="HadesBattleAttackRange_StartHold", ago=0.22), dash=False)
+    assert not watch_no_dash.fights.hold_weapon
+    # Once urgent, the dash takes over so hold_weapon clears.
+    watch(unit(at=(100.0, 0.0), pose="HadesBattleAttackRange_StartHold", ago=0.32))
+    _, due = watch(unit(at=(100.0, 0.0), pose="HadesBattleAttackRange_StartHold", ago=0.42))
+    assert due and not watch.fights.hold_weapon
+
+
+def test_satyr_dart_does_not_hold_weapons():
+    watch = Watch()
+    satyr = {"id": 2, "name": "SatyrRangedElite", "x": 400.0, "y": 0.0, "los": True,
+             "angle": 180.0, "windup": {"kind": "pose", "name": "SatyrRangedAttack_Start", "ago": 0.3}}
+    watch(satyr)
+    assert not watch.fights.hold_weapon
+
+
+@pytest.mark.parametrize("room, wants, expected", [
+    ("D_Boss01", ATTACK, IDLE),
+    ("D_Boss01", SPECIAL, IDLE),
+    ("D_Boss01", CAST, IDLE),
+    ("D_Boss01", DASH, DASH),
+    ("D_Combat01", ATTACK, ATTACK),
+])
+def test_hades_cast_hold_suppresses_weapons_only_in_hades_room(monkeypatch, room, wants, expected):
+    policy = HeuristicPolicy(infer_stalls=False)
+
+    def fake_choose(*args):
+        policy._styx.hold_weapon = True
+        return 0, wants, 1
+
+    monkeypatch.setattr(policy, "_choose", fake_choose)
+    policy._sword_chain = ((0, 0, 0, True), 1, 0.0)
+    action = policy.act(obs(unit(at=(100.0, 0.0)), room=room))
+    assert action[1] == expected
+    if room == "D_Boss01" and wants in (ATTACK, SPECIAL, CAST):
+        assert policy._sword_chain is None
+
+
+def test_hades_cast_hold_stops_real_attack_decision():
+    policy = HeuristicPolicy(infer_stalls=False)
+    row = unit(at=(100.0, 0.0), pose="HadesBattleAttackRange_StartHold", ago=0.22)
+    action = act(policy, row)
+    assert policy._styx.hold_weapon
+    assert action[1] == IDLE
+
+
+def test_hades_cast_hold_keeps_call_available(monkeypatch):
+    policy, free = HeuristicPolicy(HeuristicConfig(use_call=True), infer_stalls=False), []
+
+    def fake_choose(*args):
+        policy._styx.hold_weapon = True
+        return 0, ATTACK, 1
+
+    monkeypatch.setattr(policy, "_choose", fake_choose)
+    monkeypatch.setattr(policy, "_call_press", lambda *args: free.append(args[4]))
+    action = policy.act(obs(unit(at=(100.0, 0.0))))
+    assert action[1] == IDLE
+    assert free == [True]

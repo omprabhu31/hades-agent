@@ -4463,7 +4463,8 @@ class HeuristicPolicy:
                 dodging |= (movement, button) != meant
         shielded = (self._dash_through and self._dash_at is not None
                     and 0 <= self._game_now - self._dash_at < _DASH_SHIELD - 1e-6)
-        if shielded and button in (ATTACK, SPECIAL, CAST):
+        cast_hold = bool(self._frame_room) and self._frame_room[0] == styx.HADES_ROOM and self._styx.hold_weapon
+        if (shielded or cast_hold) and button in (ATTACK, SPECIAL, CAST):
             button = IDLE
             self._sword_chain = None  # this swing is not taken
         if self.nova_weave and not rail_held:

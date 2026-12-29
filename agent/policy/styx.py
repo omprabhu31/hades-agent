@@ -96,6 +96,7 @@ class _Blow:
     follows: bool = False  # no walk gets out of its way
     early: float = 0.0  # dash this much sooner than for others
     leave: bool = False  # more blows follow: get away from the start
+    hold: bool = False  # hold weapons before its dash so a swing cannot block it
 
 
 def _place(unit):
@@ -140,6 +141,7 @@ class StyxFights:
         self._urns_at = -math.inf
         self.urn_escape: list = []
         self.wall_dash_offer = None  # (melee zone, seconds until contact)
+        self.hold_weapon = False  # Hades' cast is close enough that a swing could block the dash
 
     # What is drawn -------------------------------------------------------
 
@@ -326,7 +328,8 @@ class StyxFights:
         # It turns after him and is faster than his dash, so the dash goes
         # across its way or to meet it: the way out leads off a circle behind him.
         behind = _ahead(position, _bearing(attack.place, position), width)
-        return [_Blow(left, self._zone(behind, 2 * width), follows=True, early=0.04)]
+        return [_Blow(left, self._zone(behind, 2 * width), follows=True, early=0.04,
+                      hold=attack.name == HADES and attack.kind == "cast")]
 
     def _three_darts(self, attack, position, now):
         """Three straight darts 30 degrees apart, 0.1 s one after the other.
@@ -529,6 +532,7 @@ class StyxFights:
         self.fan, self._now, self.dash_for = None, now, math.inf
         self.urn_escape = []
         self.wall_dash_offer = None
+        self.hold_weapon = False
         if position is None:
             return [], False
         before, self._step_from = self._step_from, (now, position)
@@ -578,6 +582,9 @@ class StyxFights:
                 self.wall_dash_offer = blow.zone, blow.left
             if inside and (blow.follows or walk >= blow.left - step):
                 self.dash_for = min(self.dash_for, blow.left)
+            if (blow.hold and inside and not urgent and blow.left <= _HOLD
+                    and dash_ready_in(blow.left - latest)):
+                self.hold_weapon = True
             # Too deep to walk out: the dash is for the blow. Until then he fights on.
             if (not inside or urgent or blow.left <= _HOLD or walk < blow.left - step
                     or blow.leave or not dash_ready_in(blow.left - latest)) and (urgent or not blow.follows):
