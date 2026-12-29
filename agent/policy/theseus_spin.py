@@ -16,6 +16,7 @@ REACH, FLAT = 470.0, 0.64  # as in heuristic.py
 # (4 of 8, live118 to live121): count on neither.
 LUNGE, BODY = 390.0, 80.0
 ENOUGH = 1.15  # clearance beyond this is no better
+BULL = 220.0  # nearer than this Asterius swings, and holds up whoever walks into him
 _PARTS = (1.0, 0.75, 0.5, 0.25)
 
 
@@ -40,6 +41,26 @@ def room(point, boss):
     return min(ENOUGH, math.hypot(point[0] - boss[0], (point[1] - boss[1]) / FLAT) / REACH)
 
 
+def lunge(origin, ahead, clear):
+    """How far his lunge gets before a wall ends it."""
+    for part in range(6, 0, -1):
+        way = LUNGE * part / 6
+        if clear(origin, (origin[0] + way * ahead[0], origin[1] + way * ahead[1])):
+            return way
+    return 0.0
+
+
+def past(position, move, left, bull):
+    """Whether a walk of `left` seconds along `move` leads nearer to Asterius
+    at `bull` than he may be, and nearer than the hero is to him now."""
+    dx, dy = combat_direction(move - 1)
+    size, way = math.hypot(dx, dy), WALK * left
+    along = ((bull[0] - position[0]) * dx + (bull[1] - position[1]) * dy) / size ** 2
+    along = min(way, max(0.0, along))
+    near = math.hypot(position[0] + dx * along - bull[0], position[1] + dy * along - bull[1])
+    return near < min(BULL, math.dist(position, bull) - 1.0)
+
+
 def after_walk(position, origin, move, left, clear, best=0.0):
     """The clearance at the second strike of the best dash, if he walks along
     `move` until the launch in `left` seconds, whether or not the hero stops the lunge.
@@ -47,9 +68,10 @@ def after_walk(position, origin, move, left, clear, best=0.0):
     launch = reach(position, move, WALK * left, clear)
     axis = math.atan2(launch[1] - origin[1], launch[0] - origin[0])
     start = reach(launch, move, WALK * (ORDER + DASH_LAG), clear)
-    far = math.dist(origin, launch)
-    bosses = [(origin[0] + lunge * math.cos(axis), origin[1] + lunge * math.sin(axis))
-              for lunge in (LUNGE, min(LUNGE, max(0.0, far - BODY)))]
+    ahead = math.cos(axis), math.sin(axis)
+    full = lunge(origin, ahead, clear)
+    bosses = [(origin[0] + way * ahead[0], origin[1] + way * ahead[1])
+              for way in (full, min(full, max(0.0, math.dist(origin, launch) - BODY)))]
     way = carried(SECOND - ORDER)
     ends = []
     for dash in range(1, AIM_SECTORS + 1):

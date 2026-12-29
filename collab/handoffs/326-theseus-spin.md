@@ -1,5 +1,5 @@
 # 326: Theseus' spin, the second strike
-Status: DONE, awaiting review
+Status: DONE, reviewed by Claude, fixes in; second review (Antigravity) to come
 Owner: Claude (taken over from Codex, which ran out of usage)
 
 ## Goal
@@ -63,3 +63,14 @@ The model: from the first look at the wind-up the hero goes where the policy sen
 - How often a lunge stops at the hero is known from 8 spins only.
 - live124 is no better in the model; the cause was not looked into.
 - A live game ran during the timings.
+
+### Review by a fresh Claude session of `04b6d48d` (29 December): merge after fixes
+Fixes by the lead, in the commit after it:
+1. **The walk could lead through Asterius** (three spins of 205; live he would be held up within reach of his swing). Refused now: a walk that comes within 220 units of him, seen, before the launch, unless it leads away from him.
+2. **A walk that did nothing about another attack on him was accepted** (once in 210). The wind-up's walk now stands back while he is in any other zone.
+3. **The planned lunge ignored walls.** It now ends at them, to a sixth of its length. This was part of live124's 4 to 6. `spin_dash` still plans with the full lunge.
+4. **Tests** for the walk past Asterius, another attack on him, no dash into another attack, lightning, the wall behind him and the lunge that stops at the hero; each fails with its part undone. Without a test: the 0.22 s limit of the dash's cover, and his last seen place in the choice of the dash.
+
+After the fixes, the reviewer's run of the model over all nine sessions: 14 of 205 spins hit (old policy 47, before the fixes 15); live124 4 (old 4).
+
+The reviewer varied the model: the gain holds each time, but depends on the delay from an order to its effect: at 0.08 s instead of 0.04 s 77 hits against 103. Expect less live than the model shows. The replay of two whole fights (4,074 decisions) differs in 138, all during a spin.

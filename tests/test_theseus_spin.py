@@ -5,7 +5,7 @@ import pytest
 
 from agent.env.actions import DASH, IDLE
 from agent.env.navigation import combat_direction
-from agent.policy import HeuristicPolicy, theseus_spin
+from agent.policy import HeuristicPolicy, heuristic, theseus_spin
 
 # As measured in live086 and live101, apart from the policy's own numbers.
 LAUNCH, BLOWS, LUNGE, SPEED = 0.6, (0.2, 0.4), 390.0, 1350.0
@@ -341,3 +341,109 @@ def test_a_wrath_goes_first(monkeypatch):
     policy._wrath.until = 99.0
     monkeypatch.setattr(policy._wrath, "live", lambda now: True)
     assert launched(policy, (300.0, 0.0), math.pi) != (7, DASH)
+
+
+def ready(monkeypatch, *walls):
+    """At the launch, his dash due, with the north shut: the plain answer is a dash south."""
+    policy = on_floor(monkeypatch, *walls or (-60.0, 360.0))
+    for tick in range(6):
+        evaded(policy, tick / 10, (300.0, 0.0), math.pi)
+    return policy
+
+
+def test_lightning_keeps_the_ordinary_dash(monkeypatch):
+    policy = ready(monkeypatch)
+    policy._lightning_drawn = True
+    assert evaded(policy, 0.70, (300.0, 0.0), math.pi)[:2] != (7, DASH)
+
+
+def test_no_dash_into_another_attack(monkeypatch):
+    policy = ready(monkeypatch)
+    threats = policy._stadium_threats
+
+    def with_another(*args):
+        zones, due, extra = threats(*args)
+        return [*zones, heuristic._RangedZone((0.0, 270.0), 90.0)], due, extra
+
+    monkeypatch.setattr(policy, "_stadium_threats", with_another)
+    assert evaded(policy, 0.70, (300.0, 0.0), math.pi)[:2] != (7, DASH)
+
+
+@pytest.mark.parametrize("bull", [None, (0.0, 0.0)])
+def test_another_attack_on_him_keeps_its_own_walk(monkeypatch, bull):
+    """As in the test of the wind-up's walk, but he stands in another attack too."""
+    policy, start = on_floor(monkeypatch, -9000.0, 150.0), (0.0, -200.0)
+    threats = policy._stadium_threats
+
+    def with_another(*args):
+        zones, due, extra = threats(*args)
+        return [*zones, *([heuristic._RangedZone(bull, 60.0)] if bull else [])], due, extra
+
+    monkeypatch.setattr(policy, "_stadium_threats", with_another)
+    asked = []
+    monkeypatch.setattr(theseus_spin, "after_walk", lambda *args, **options: asked.append(args) or 0.0)
+    evaded(policy, 0.1, start, -math.pi / 2)
+    assert (len(asked) > 1) == (bull is None)  # other walks than the ordinary one are looked at only without it
+
+
+def test_where_the_lunge_would_stop_at_the_hero_counts_too():
+    """Theseus comes from the north. If he flies past, the way back north is far
+    from him; if he stops before the hero, it is not."""
+    clear, start = Floor(south=60.0).terrain_step_clear, (0.0, -300.0)
+    both = theseus_spin.after_walk((0.0, 0.0), start, 1, 0.1, clear)
+    past = theseus_spin.BODY
+    theseus_spin.BODY = -999.0  # he never stops at the hero
+    try:
+        assert theseus_spin.after_walk((0.0, 0.0), start, 1, 0.1, clear) > both
+    finally:
+        theseus_spin.BODY = past
+
+
+def test_a_wall_ends_the_planned_lunge():
+    ahead = 0.0, -1.0
+    assert theseus_spin.lunge((0.0, 0.0), ahead, Floor().terrain_step_clear) == theseus_spin.LUNGE
+    assert theseus_spin.lunge((0.0, 0.0), ahead, Floor(north=-200.0).terrain_step_clear) == pytest.approx(195.0)
+    assert theseus_spin.lunge((0.0, 0.0), ahead, Floor(north=-10.0).terrain_step_clear) == 0.0
+
+
+@pytest.mark.parametrize("bull, move, refused", [
+    ((300.0, 0.0), 1, True),  # straight at him
+    ((300.0, 0.0), 5, False),  # away
+    ((100.0, 0.0), 5, False),  # already near him, and away
+    ((100.0, 0.0), 1, True),
+    ((250.0, 150.0), 1, True),  # past him, too near
+    ((900.0, 0.0), 1, False),  # not as far as that before the launch
+])
+def test_a_walk_past_asterius(bull, move, refused):
+    assert theseus_spin.past((0.0, 0.0), move, 0.5, bull) == refused
+
+
+def test_the_walk_in_the_wind_up_does_not_lead_into_asterius(monkeypatch):
+    start = (0.0, -200.0)
+
+    def walk(*bulls):
+        policy, him = on_floor(monkeypatch, -9000.0, 150.0), theseus(0.1, start, -math.pi / 2)
+        policy._frame_room, policy._game_now = ("C_Boss01", 36), 0.1
+        rows = [(math.hypot(row["x"], row["y"]), row["x"], row["y"], row) for row in (him, *bulls)]
+        zones, due, _ = policy._stadium_threats({}, (0.0, 0.0), rows)
+        return policy._evade_ranged(zones, {"room": {"name": "C_Boss01", "depth": 36}}, (0.0, 0.0), 0.0, rows, [], [],
+                                    due, reserve_dash=not due)[0]
+
+    free = walk()
+    dx, dy = combat_direction(free - 1)
+    bull = {"id": 7, "name": "Minotaur", "boss": True, "x": 250 * dx, "y": 250 * dy, "angle": 0.0, "hpFrac": 0.8, "los": True}
+    held = walk(bull)
+    assert held != free and not theseus_spin.past((0.0, 0.0), held, 0.5, (bull["x"], bull["y"]))
+
+
+def test_the_walk_reckons_with_the_wall_behind_him():
+    """Theseus lunges north and the wall there stops him: the way out is south, not past him."""
+    start = (0.0, 200.0)
+    shut = Floor(north=-30.0)
+    cut = theseus_spin.after_walk((0.0, 0.0), start, 1, 0.1, shut.terrain_step_clear)
+    monkey = theseus_spin.lunge
+    theseus_spin.lunge = lambda *args: theseus_spin.LUNGE
+    try:
+        assert theseus_spin.after_walk((0.0, 0.0), start, 1, 0.1, shut.terrain_step_clear) != cut
+    finally:
+        theseus_spin.lunge = monkey

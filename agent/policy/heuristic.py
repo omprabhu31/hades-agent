@@ -10327,11 +10327,15 @@ class HeuristicPolicy:
             after = partial(theseus_spin.after_walk, position, spin.origin, left=spin.left, clear=floor_clear)
             best, better = after(chosen) if chosen else 0.0, None
             others = [(zone, gap) for zone, gap in zip(threats, initial) if zone is not spin]
+            if any(gap < 1 for _, gap in others):
+                return None  # the ordinary walk gets him out of that one
             before = tuple(sorted(min(1.0, gap) for _, gap in others))
+            bull = self._in_sight(targets, "Minotaur")
             for move in moves:
                 if best >= theseus_spin.ENOUGH:
                     break
-                if move == chosen or (rank := walk_score(move, pairs=others)) is None or rank < before:
+                if (move == chosen or (rank := walk_score(move, pairs=others)) is None or rank < before
+                        or bull is not None and theseus_spin.past(position, move, spin.left, unit_position(bull))):
                     continue
                 gain = after(move, best=best + _SPIN_BETTER)
                 if gain > best + _SPIN_BETTER:
