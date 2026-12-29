@@ -13,9 +13,13 @@ from agent.macro import planner, styx
 
 SECTORS = 8
 # From the decision to the end of a dash 251 of them in live116 went 278 to 320
-# units (10% and 90%), 353 at the 98th percentile. The second row is for a bank
-# that has no place for all of these: half of them end between 292 and 310.
-LANDINGS = tuple(range(280, 351, 10)), (290, 300, 310)
+# units (10% and 90%), 353 at the 98th percentile. On open floor 120 went 259 to
+# 283, median 268 (handoff 322), and nine over a pit 257 to 362, all to the far
+# side. So every length from about that median on must end on floor. A shorter
+# one can end over the last 8 units of the pit's rim as the map has it (his
+# width and a cell); the engine set him down beyond it in all nine. The second
+# row is for a bank that has no place for all of these.
+LANDINGS = (265, 365), (290, 310)
 STEP = 54.0  # units he walks from one decision to the next
 MAX_STEPS = 400  # places looked at in one decision
 
@@ -54,9 +58,10 @@ class PitCrossing:
         floor = self._banks[bank]
         for sector in range(SECTORS):
             dx, dy = combat_direction(sector)
-            ends = [(point[0] + dx * far, point[1] + dy * far) for far in LANDINGS[loose]]
-            if (all(planner.cell_at(*end) in floor for end in ends)
-                    and planner.RoomGrid.zones_clear(ends[0], ends[-1], zones, tight=True)):
+            near, far = ((point[0] + dx * reach, point[1] + dy * reach) for reach in LANDINGS[loose])
+            if (planner.cell_at(*near) in floor and planner.cell_at(*far) in floor
+                    and self._grid.terrain_step_clear(near, far)
+                    and planner.RoomGrid.zones_clear(near, far, zones, tight=True)):
                 return sector
         return None
 
@@ -76,6 +81,28 @@ class PitCrossing:
         launch = self._launch(start, there, loose, zones)
         if launch is not None:
             return move(launch), True
+        way = self._walk(grid, start, here, there, loose, zones)
+        if not way:
+            return None
+        ahead = math.atan2(start[1] - way[0][1], way[0][0] - start[0])
+        return move(round(ahead / (math.tau / SECTORS)) % SECTORS), False
+
+    def dash(self, grid, mirror, position, goal, zones=()):
+        """The movement of a dash from here to the goal's bank, or 0."""
+        start, goal = planner.transform(position, mirror), planner.transform(goal, mirror)
+        here, there = self.banks(grid, start, goal)
+        launch = None if None in (here, there) or here == there else self._launch(start, there, False, zones)
+        if launch is None:
+            return 0
+        return ((SECTORS // 2 - launch) % SECTORS if mirror is not None else launch) + 1
+
+    def route(self, grid, start, goal, zones=()):
+        """The steps to a place from which he can dash to the goal's bank, or as near to one
+        as he gets; None if there is no such place. All in map orientation."""
+        here, there = self.banks(grid, start, goal)
+        return self._walk(grid, start, here, there, False, zones)
+
+    def _walk(self, grid, start, here, there, loose, zones):
         if (here, there, loose) not in self._takeoffs:
             self._takeoffs[here, there, loose] = [
                 point for point in map(planner.centre, self._banks[here])
@@ -90,23 +117,27 @@ class PitCrossing:
 
         # He cannot stop between two decisions, so a way ends where one of his
         # steps does: heading for the nearest place alone, he walks to and fro over it.
-        frontier, seen, best, count = [(left(start), 0, 0, start, None)], set(), None, 0
-        while frontier and len(seen) < MAX_STEPS:
-            _, _, steps, point, first = heapq.heappop(frontier)
+        frontier, before, best, count = [(left(start), 0, 0, start, None)], {}, None, 0
+        while frontier and len(before) < MAX_STEPS:
+            _, _, steps, point, last = heapq.heappop(frontier)
             key = round(point[0] / 12), round(point[1] / 12)
-            if key in seen:
+            if key in before:
                 continue
-            seen.add(key)
-            if first is not None:
-                if self._launch(point, there, loose, zones) is not None:
-                    return move(first), False
-                if best is None or left(point) < best[0]:
-                    best = left(point), first
+            before[key] = last, point
+            if last is not None:
+                there_yet = self._launch(point, there, loose, zones) is not None
+                if there_yet or best is None or left(point) < best[0]:
+                    best = left(point), key
+                if there_yet:
+                    break
             for sector in range(SECTORS):
                 dx, dy = combat_direction(sector)
                 end = point[0] + dx * STEP, point[1] + dy * STEP
                 if grid.terrain_step_clear(point, end) and grid.zones_clear(point, end, zones, escape=True, tight=True):
                     count += 1
-                    heapq.heappush(frontier, ((steps + 1) * STEP + left(end), count, steps + 1, end,
-                                              sector if first is None else first))
-        return (move(best[1]), False) if best else None
+                    heapq.heappush(frontier, ((steps + 1) * STEP + left(end), count, steps + 1, end, key))
+        way, key = [], best and best[1]
+        while key and before[key][0] is not None:
+            key, point = before[key]
+            way.append(point)
+        return way[::-1] or None

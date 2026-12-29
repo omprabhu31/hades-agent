@@ -190,6 +190,7 @@ def test_every_length_of_dash_counts_and_the_usual_ones_after_a_while():
     crossing.banks(ROOM, (500.0, 300.0), (500.0, -200.0))
     hole = [(500.0, -165.0, 8.0)]  # where only a dash of about 335 units ends
     assert crossing._launch((500.0, 170.0), 1, False, hole) is None
+    assert crossing._launch((500.0, 170.0), 1, False, [(500.0, -98.0, 1.0)]) is None  # 268, the usual one
     assert crossing._launch((500.0, 170.0), 1, True, hole) == 2
 
 
@@ -201,3 +202,20 @@ def test_casts_that_do_nothing_do_not_keep_him():
         policy._game_now += 0.1
         asked.append(policy._cross_pit(obs, (500.0, 500.0), row, [row], True) is not None)
     assert not any(asked[:55]) and all(asked[65:])
+
+
+def test_no_post_stands_between_the_shortest_and_the_longest_landing():
+    grid = room_of()
+    post = planner.RoomGrid({**grid.geometry, "blocking_polygons": [
+        *grid.geometry["blocking_polygons"], {"id": 50, "kind": "wall", "vertices": box(490, -140, 510, -135)}]})
+    for room, sector in ((grid, 2), (post, None)):
+        crossing = PitCrossing()
+        crossing.banks(room, (500.0, 300.0), (300.0, -200.0))
+        assert crossing._launch((500.0, 175.0), 1, False) == sector
+
+
+def test_the_usual_shortest_dash_must_clear_the_pit():
+    crossing = PitCrossing()
+    crossing.banks(ROOM, (500.0, 300.0), (500.0, -200.0))
+    assert crossing._launch((500.0, 210.0), 1, False) == 2
+    assert crossing._launch((500.0, 225.0), 1, False) is None and crossing._launch((500.0, 225.0), 1, True) == 2
