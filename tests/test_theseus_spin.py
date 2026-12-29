@@ -481,3 +481,84 @@ def test_the_walk_past_asterius_counts_on_until_the_dash(monkeypatch):
     monkeypatch.setattr(theseus_spin, "past", lambda *args: asked.append(args[2]) or past(*args))
     test_the_walk_in_the_wind_up_does_not_lead_into_asterius(monkeypatch)
     assert asked and asked[0] > 0.6  # 0.5 s to the launch, and the time to the dash after it
+
+
+# Demeter as his god (handoff 347): the launch chills the hero, unless a dash protects him from it.
+
+def chilled(*losses, launch=1.0, dashed=-math.inf, visit="here"):
+    """The chill after `losses`: (time, health lost), looked at every 0.1 s."""
+    chill, hp = theseus_spin.Chill(), 100
+    for tick in range(30):
+        now = tick / 10
+        hp -= sum(lost for at, lost in losses if abs(at - now) < 0.01)
+        chill.observe(visit, now, hp, launch if now >= launch else None, dashed)
+    return chill
+
+
+def test_a_small_loss_at_the_launch_tells_demeter():
+    assert chilled((1.1, 2)).known
+    assert not chilled().known  # any other god: the launch costs nothing
+    assert not chilled((1.1, 17)).known  # a blow
+    assert not chilled((0.8, 2)).known  # before the launch
+    assert not chilled((0.1, 3), (1.1, 3)).known  # poison, once a second
+
+
+def test_she_is_forgotten_with_the_room():
+    chill = chilled((1.1, 2))
+    chill.observe("elsewhere", 3.0, 98, None, -math.inf)
+    assert not chill.known
+
+
+def test_the_cold_lasts_a_second_and_a_dash_ends_it():
+    chill = theseus_spin.Chill()
+    chill.observe("here", 0.0, 100, None, -math.inf)
+    chill.observe("here", 0.1, 98, 0.05, -math.inf)
+    assert chill.length(0.5) == pytest.approx(90.0) and chill.left(0.5) == pytest.approx(0.6)
+    assert chill.length(1.2) == theseus_spin.DASH and chill.left(1.2) == 0
+    chill.observe("here", 0.6, 98, 0.05, 0.5)
+    assert chill.length(0.6) == theseus_spin.DASH
+
+
+def of_demeter(monkeypatch, start, clocks, *walls, known=True, busy=None):
+    """His answers during a wind-up that launches 0.49 s after it began, the hero at (0, 0)."""
+    policy = on_floor(monkeypatch, *walls)
+    policy._frame_room, policy._game_now = ("C_Boss01", 36), 0.0
+    evaded(policy, 0.0, start, math.pi)
+    policy._spin_chill.known = known
+    if busy:
+        setattr(policy, busy, True)
+    return [evaded(policy, clock, start, math.pi)[:2] for clock in clocks]
+
+
+def test_with_demeter_he_dashes_through_the_launch(monkeypatch):
+    (_, before), (move, button) = of_demeter(monkeypatch, (400.0, 0.0), (0.3, 0.4))
+    assert before == IDLE and button == DASH
+    # The whole way of the dash and the walk on: out of both strikes, also if he stops at the hero.
+    free, heading = theseus_spin.through((0.0, 0.0), (400.0, 0.0), 0.09, Floor().terrain_step_clear, theseus_spin.DASH)
+    assert move == heading and free >= theseus_spin.OUT
+
+
+def test_with_another_god_he_keeps_the_dash_for_the_blow(monkeypatch):
+    assert [button for _, button in of_demeter(monkeypatch, (400.0, 0.0), (0.3, 0.4), known=False)] == [IDLE, IDLE]
+
+
+@pytest.mark.parametrize("start, walls", [((60.0, 0.0), ()), ((250.0, 0.0), (-60.0, 60.0))])
+def test_no_dash_through_the_launch_that_ends_in_a_strike(monkeypatch, start, walls):
+    floor = Floor(*walls)
+    if walls:  # shut in on all sides but Theseus'
+        floor.terrain_step_clear = lambda begin, end, **_: walls[0] < end[1] < walls[1] and end[0] > -60.0
+        monkeypatch.setattr(Floor, "terrain_step_clear", lambda self, *args, **options: floor.terrain_step_clear(*args))
+    free, _ = theseus_spin.through((0.0, 0.0), start, 0.09, floor.terrain_step_clear, theseus_spin.DASH)
+    dashed = of_demeter(monkeypatch, start, (0.4,), *walls)[0][1] == DASH
+    assert dashed == (free >= theseus_spin.OUT) and (not walls or not dashed)
+
+
+def test_lightning_holds_back_the_dash_through_the_launch(monkeypatch):
+    assert of_demeter(monkeypatch, (400.0, 0.0), (0.4,), busy="_lightning_drawn")[0][1] == IDLE
+
+
+def test_a_chilled_hero_reckons_with_the_short_dash():
+    clear = Floor().terrain_step_clear
+    args = (0.0, 0.0), (400.0, 0.0), 0.09, clear
+    whole, short = (theseus_spin.through(*args, length)[0] for length in (300.0, 90.0))
+    assert whole >= theseus_spin.OUT > short

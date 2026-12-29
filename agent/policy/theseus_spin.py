@@ -1,7 +1,13 @@
 """Where to stand, and which way to dash, for Theseus' spin (handoff 326).
 
 He lunges at the hero and strikes twice, 0.2 and 0.4 s after the launch. One dash
-protects from the first strike only, so what counts is where it ends."""
+protects from the first strike only, so what counts is where it ends.
+
+With Demeter as his god the launch itself chills the hero, however far off he
+stands (23 of 23 spins, live123 and live132): for a second he walks at a third of
+his speed, and a dash carries him 90 units instead of 290, but ends the cold. Its
+protection keeps the cold off as well, so one ordered just before the launch goes
+its full length (handoff 347)."""
 import math
 
 from agent.env.actions import AIM_SECTORS
@@ -17,6 +23,16 @@ REACH, FLAT = 470.0, 0.64  # as in heuristic.py
 LUNGE, BODY = 390.0, 80.0
 ENOUGH = 1.15  # clearance beyond this is no better
 BULL = 220.0  # nearer than this Asterius swings, and holds up whoever walks into him
+STRIKES = (0.2, SECOND)
+SPEED = 1350.0  # of the lunge
+# The policy counts on a launch 0.6 s after the wind-up began. It came after 0.48 to
+# 0.5 s in nine spins of ten, else after 0.6 to 0.62 s: a dash ordered so long
+# before the earlier time covers either (0.03 to 0.25 s after its order).
+EARLY = 0.11
+THROUGH = (0.04, 0.15)
+OUT = 0.96  # clearance that is enough for it: 447 units off nothing was hit (handoff 326)
+LEAD = 0.1  # a dash through the launch is ordered about so long before it
+COLD_WALK, COLD_SECONDS = 168.0, 1.0
 _PARTS = (1.0, 0.75, 0.5, 0.25)
 
 
@@ -85,3 +101,84 @@ def after_walk(position, origin, move, left, clear, best=0.0):
         end = reach(start, dash, way, clear)
         best = max(best, min(room(end, boss) for boss in bosses))
     return best
+
+
+class Chill:
+    """The cold of Theseus' god, as the hero's health bar shows it: his spin's
+    launch costs 1 to 3 health at once, with Demeter alone."""
+
+    def __init__(self) -> None:
+        self._visit = None
+        self.clear()
+
+    def clear(self) -> None:
+        self.known = False  # his god is Demeter
+        self._hp = self._now = None
+        self._small = -math.inf  # the last small loss: poison takes one a second
+        self.until, self.dash = -math.inf, 1.0  # the cold's end, and the share of a dash left in it
+
+    def observe(self, visit, now, hp, launch, dashed) -> None:
+        """`launch`: when he was seen to launch a spin, else None; `dashed`: the order of the last dash."""
+        if visit != self._visit or self._now is not None and now < self._now:
+            self._visit = visit
+            self.clear()
+        lost = self._hp - hp if self._hp is not None and hp is not None else 0
+        self._hp, self._now = hp, now
+        if 0 < lost <= 3 and launch is not None and 0 <= now - launch <= STRIKES[0] and not 0.8 < now - self._small < 1.2:
+            self.known = True
+        if 0 < lost <= 6:
+            self._small = now
+            # A loss seen just after a dash came before it, and the dash ended the cold.
+            if self.known and not 0 <= now - dashed <= 0.25:
+                # The marks of his passive and his Wrath take 5, and chill longer.
+                self.until, self.dash = (now + COLD_SECONDS, 0.30) if lost <= 3 else (now + 2.2, 0.15)
+        if self.until > now and now - dashed <= 0.25:
+            self.until = -math.inf
+
+    def left(self, now) -> float:
+        return max(0.0, self.until - now)
+
+    def length(self, now) -> float:
+        """How far a dash carries him now."""
+        return DASH * (self.dash if self.until > now else 1.0)
+
+
+def through(position, origin, left, clear, length, best=0.0):
+    """The best dash ordered now, `left` seconds before the launch: its clearance
+    at the worse of the two strikes, from where the walk on along it has led him
+    by then, and its heading (0: none better than `best`)."""
+    def way(seconds):
+        return (length * min(1.0, max(0.0, seconds - DASH_LAG) / DASH_SECONDS)
+                + WALK * max(0.0, seconds - DASH_LAG - DASH_SECONDS))
+
+    def worst(move, clear):
+        launch = reach(position, move, way(left), clear)
+        axis = math.atan2(launch[1] - origin[1], launch[0] - origin[0])
+        ahead = math.cos(axis), math.sin(axis)
+        full = lunge(origin, ahead, clear)
+        free = ENOUGH
+        for strike in STRIKES:
+            end = reach(position, move, way(left + strike), clear)
+            gone = min(full, SPEED * (strike - 0.01))
+            for far in (gone, min(gone, max(0.0, math.dist(origin, launch) - BODY))):
+                free = min(free, room(end, (origin[0] + far * ahead[0], origin[1] + far * ahead[1])))
+        return free
+
+    # As in `after_walk`, the map only while a heading could still be better on open
+    # floor. (A wall that stops his lunge can make one better yet: not looked for.)
+    heading = 0
+    for free, move in sorted(((worst(move, lambda *_: True), move) for move in range(1, AIM_SECTORS + 1)), reverse=True):
+        if free <= best:
+            break
+        if (free := worst(move, clear)) > best:
+            best, heading = free, move
+    return best, heading
+
+
+def through_walk(position, origin, move, left, clear, best=0.0, *, cold=0.0, share=1.0):
+    """As `after_walk`, for a dash through the launch in `left` seconds. The hero
+    is chilled for another `cold` seconds, and a dash then goes only `share` as far."""
+    walk = max(0.0, left - LEAD)
+    slow = min(walk, cold)
+    start = reach(position, move, COLD_WALK * slow + WALK * (walk - slow), clear)
+    return through(start, origin, min(left, LEAD), clear, DASH * (share if cold > walk else 1.0), best)[0]
