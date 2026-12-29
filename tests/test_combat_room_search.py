@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from agent.env import navigation
+from agent.env.actions import CAST
 from agent.env.navigation import COMBAT_PLAN_EXPANSIONS, Navigator, combat_direction
 from agent.macro import planner
 from agent.policy import HeuristicPolicy, UnstickPolicy
@@ -89,7 +90,7 @@ def test_room_search_stays_unroutable_for_a_sealed_target(monkeypatch):
 
 
 def walk(policy, nav, obs, grid, goal, stride, limit, mirror=None):
-    """Advance the hero along issued walks; a pulse into mapped terrain leaves him put."""
+    """Advance the hero along issued walks; a pulse into mapped terrain leaves him put, and a cast costs a stone."""
     hero = obs["hero"]
     for decision in range(limit):
         position = hero["x"], hero["y"]
@@ -98,6 +99,8 @@ def walk(policy, nav, obs, grid, goal, stride, limit, mirror=None):
             return decision
         obs["elapsed_frames"] = 2
         action = policy.act(obs)
+        if int(action[1]) == CAST and hero.get("castAmmo"):
+            hero["castAmmo"] -= 1  # as in the game: he cannot cast without end
         issued = nav.adjust(action, obs, paused=policy.reflex_movement, approach_pulse=policy.approach_pulse)
         if issued[0]:
             dx, dy = combat_direction(int(issued[0]) - 1)

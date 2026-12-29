@@ -162,6 +162,7 @@ _HOLD_CLOSE = _CLOSE_THREATS - {"bomber"}
 # Witches' bolts are too frequent.
 _OPENING_CAST_THREATS = {"bomber", "brimstone"}
 _CAST_ROOT_SECONDS = 0.62  # 13 frames of charge and 24 of lock at 60 a second
+_CAST_ROOTS_LONGEST = 1.5  # one cast upon the other for longer than this may be casts at a wall: then Unstick decides again
 _CAST_LODGED_SECONDS = 16.0  # a stone falls out of a living enemy after this
 _CAST_COAST = 30.0  # a walking frame before the root takes hold, 27 units at 540 a second
 _ADJACENT_FIRE_WINDOW = 0.6  # include the existing post-swing punish window
@@ -2824,6 +2825,18 @@ class HeuristicPolicy:
     def short_bank_pulse(self) -> bool:
         return self.approach_pulse and self._following_approach and self._combat_approach.short_bank_pulse
 
+    @property
+    def rooted_by_cast(self) -> bool:
+        """Whether his own cast still holds him, with any weapon: that he gets nowhere then is no sign of an obstacle (handoff 318)."""
+        return self._cast_holds() and self._game_now - self._root_since < _CAST_ROOTS_LONGEST
+
+    def _cast_holds(self) -> bool:
+        """Within the root of the last cast, which a dash cuts short.
+
+        Traits that shorten it (RapidCastTrait, PoseidonAresProjectileTrait) are not known here."""
+        return (0 <= self._game_now - self._cast_at < _CAST_ROOT_SECONDS
+                and not (self._dash_at is not None and self._dash_at >= self._cast_at))
+
     def reset(self) -> None:
         self._reset(CombatApproach())
 
@@ -2988,6 +3001,9 @@ class HeuristicPolicy:
         self._opening_cast_until = -math.inf  # game time the root of the last one ends
         self._opening_casts: dict = {}  # (room visit, enemy id) -> game time of its last one
         self._cast_at = -math.inf  # game time of the last cast press, whichever rule sent it
+        self._root_since = -math.inf  # and of the first of those that hold him without a break
+        self._was_rooted = False  # whether a cast held him at the last decision, however long
+        self._root_before = -math.inf, -math.inf, False  # the three before the last press
         self._walk_cue: tuple | None = None
         self._bolt_origins: dict = {}
         self._beam_left = 0
@@ -4462,8 +4478,15 @@ class HeuristicPolicy:
             self._rail.note(self._game_now, button == ATTACK)
             if button == SPECIAL:
                 self._rail.bomb_at = self._game_now
+        rooted = self._cast_holds()
         if button == CAST:
-            self._cast_at = self._game_now
+            self._root_before = self._cast_at, self._root_since, self._was_rooted
+            # A press just after the root is no break: he has had no free decision.
+            if not rooted and not self._was_rooted:
+                self._root_since = self._game_now
+            self._cast_at, rooted = self._game_now, True
+        self._was_rooted = rooted and button != DASH
+        if button == CAST:
             if opening_cast:
                 self._opening_cast_until = self._game_now + _CAST_ROOT_SECONDS
                 self._opening_casts[self._opening_cast[3]] = self._game_now
@@ -5018,6 +5041,8 @@ class HeuristicPolicy:
             self._call = None  # it was never sent
         if self._previous_button == DASH and button != DASH:
             self._dash_from, self._dash_through = None, False  # it was never sent: no rest after it, no shield
+        if self._previous_button == CAST and button != CAST:
+            self._cast_at, self._root_since, self._was_rooted = self._root_before  # it was never sent
         if button == DASH or self._previous_button == CAST and button != CAST:
             self._opening_cast_until = -math.inf  # a dash took over, or the stone was never thrown
         if button == DASH and self._previous_button != DASH:
