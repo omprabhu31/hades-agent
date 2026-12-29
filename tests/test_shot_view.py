@@ -12,7 +12,7 @@ from agent.bridge.game import PREFIX, GameBridge
 from agent.bridge.tail import LogTailBridge
 from agent.env import CombatConfig, HadesCombatEnv, combat, shot_view
 from agent.env.actions import DASH, IDLE
-from agent.env.shot_view import BOLTS, CIRCLE, DEATH_ROWS, WEAPONS, ShotView
+from agent.env.shot_view import BOLTS, CHECKED_WITH_CHILL, CIRCLE, DEATH_ROWS, SLOWING_TRAITS, WEAPONS, ShotView
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
 from agent.policy.heuristic import _RangedZone
@@ -337,14 +337,40 @@ def test_gate_5_demeters_chill_hides_no_checked_shot(grid, name, weapon, fields)
     assert game.until(10.5)[10.5]
 
 
+def test_gate_5_every_other_weapon_is_left_out_with_chill():
+    """A weapon joins only after its own live check with a boon of hers."""
+    assert CHECKED_WITH_CHILL == {WITCH, SPREADER, "RangedBurrowerWeapon"}
+
+
 @pytest.mark.parametrize("weapon,projectile", [("ArcherTrapWeapon", "ArcherTrapWeapon"), ("HydraDart", "HydraDart"),
                                                ("RangedBurrowerWeaponElite", "RangedBurrowerWeapon"),
                                                ("SawTrapWeapon", "SawTrapWeapon")])
 def test_gate_5_chill_hides_the_shots_not_checked_with_it(grid, weapon, projectile):
     fired = {**launch(weapon=weapon, x=-700), "projectile": projectile}
     assert any(Game(fired).until(11).values())
-    for traits in (CHILL, [{"name": "DemeterRushTrait"}], [{"name": "Any", "god": "Demeter"}]):
+    for traits in (CHILL, [{"name": "DemeterRushTrait"}], [{"name": "Any", "god": "Demeter"}],
+                   [{"name": "HarvestBoonTrait"}], [{"name": "BlizzardOrbTrait", "god": "Poseidon"}]):
         assert not any(Game(fired, traits=traits).until(11).values())
+
+
+@pytest.mark.parametrize("name", sorted(SLOWING_TRAITS))
+def test_gate_5_each_slowing_boon_hides_every_shot(grid, name):
+    assert not any(Game(launch(), traits=[{"name": name, "god": "Demeter"}]).until(12).values())
+
+
+def test_her_colder_chill_counts_as_slowing():
+    assert "MaximumChillBonusSlow" in SLOWING_TRAITS
+
+
+def test_gate_5_a_boon_of_hers_taken_and_lost_in_flight(grid):
+    trap = {**launch(weapon="ArcherTrapWeapon", x=-700, seq=2, owner=101), "projectile": "ArcherTrapWeapon"}
+    game = Game(launch(x=-700), trap)
+    both = game.until(10.4)[10.4]
+    game.hero["traits"] = CHILL
+    one = game.step()
+    game.hero["traits"] = []
+    after = game.step()
+    assert (len(both), len(one), len(after)) == (2, 1, 1)
 
 
 @pytest.mark.parametrize("gap", ["frames", "lost", "error", "absent"])

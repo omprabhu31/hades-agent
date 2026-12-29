@@ -135,12 +135,20 @@ SLOWING_TRAITS = {
     "FreezeTimeDashTrait", "SlowProjectileTrait",
     "DemeterRetaliateTrait", "InstantChillKill", "ShieldLoadAmmo_DemeterRangedTrait", "StationaryRiftTrait",
     "IceStrikeArrayTrait",
+    "MaximumChillBonusSlow",  # a second slowdown once every enemy is fully chilled
     "CollisionTouchTrait", "HermesRushAreaSlow", "HermesPlannedRushTrait", "HermesPlannedRushTrait2",
 }
 # With any other boon of Demeter only these weapons give rows: her Chill slows the
 # enemy, not a shot that has left, but each has to pass a live check with such a
 # boon first (handoffs 282 and 303; user, 2026-12-27). These did in live124.
 CHILLING_GOD = "Demeter"
+# Hers too, though neither their name nor the tray's god says so: the boon tray
+# gives no god or another's (TraitData.lua).
+CHILLING_TRAITS = {
+    "HarvestBoonTrait", "ZeroAmmoBonusTrait", "MaximumChillBlast", "InstantChillKill", "CastNovaTrait",
+    "HealingPotencyTrait", "NoLastStandRegenerationTrait", "SelfLaserTrait", "HomingLaserTrait",
+    "JoltDurationTrait", "BlizzardOrbTrait", "IceStrikeArrayTrait", "StationaryRiftTrait",
+}
 CHECKED_WITH_CHILL = {"SpreadShotWeapon", "LightRangedWeapon", "RangedBurrowerWeapon"}
 # The bridge sends each launch, death and deflection in three snapshots.
 MAX_FRAME_STEP = 3
@@ -176,7 +184,7 @@ def _slows(trait) -> bool:
 
 def _chills(trait) -> bool:
     name, god = _table(trait).get("name"), _table(trait).get("god")
-    return god == CHILLING_GOD or isinstance(name, str) and CHILLING_GOD in name
+    return god == CHILLING_GOD or isinstance(name, str) and (CHILLING_GOD in name or name in CHILLING_TRAITS)
 
 
 def _event_key(kind: str, row: dict) -> tuple[str, str]:
