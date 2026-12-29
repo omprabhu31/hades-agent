@@ -53,6 +53,12 @@ class UnstickPolicy:
             self._trail.clear()
             self._escape = 0
             return action
+        if self._escape <= 0 and getattr(self.base, "rooted_by_cast", False):
+            # Standing still in a cast tells nothing about the way ahead. After
+            # two or three casts it used to pass for a wall, and he walked
+            # sideways for eight decisions (handoff 318).
+            self._trail.clear()
+            return action
         hero = raw_obs.get("hero") or {}
         pos = (hero.get("x"), hero.get("y"))
         if None in pos:
