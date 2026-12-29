@@ -4160,7 +4160,8 @@ class HeuristicPolicy:
                 # Before the bridge's first picture a row may be of a crystal he has never seen.
                 self._fans.observe(_room_visit(raw_obs), self._game_now, position,
                                    raw_obs.get("enemies") if self._cue_view.pictured else (),
-                                   self._cue_view.lost_sight, lambda place: self._fell(place, _FAN_DRIFT))
+                                   self._cue_view.lost_sight, lambda place: self._fell(place, _FAN_DRIFT),
+                                   self._cue_view.drawn)
         if hero.get("petrified"):
             self._lava_bank_tap = 0
             self._lava_bank_taps.clear()
