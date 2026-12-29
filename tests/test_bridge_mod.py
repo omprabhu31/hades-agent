@@ -2249,6 +2249,69 @@ def test_ground_warning_tracks_confirmed_lightning_decal(lua, delivery):
     assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0
 
 
+@pytest.mark.parametrize("god,projectile,fuse,scattered", [
+    ("Athena", "TheseusAthenaBolt", 0.75, False),
+    ("Artemis", "TheseusArtemisBolt", 1.0, False),
+    ("Demeter", "TheseusDemeterBolt", 1.5, False),
+    ("Zeus", "TheseusLightningBolt", 0.75, True),
+])
+def test_passive_marks_keep_their_own_fuse_and_log_impact(lua, god, projectile, fuse, scattered):
+    lua.execute(f"""
+      _worldTime = 12
+      fireEnemy = ActiveEnemies[7]
+      fireEnemy.ObjectId = 7
+      locs[51] = {{ X = 120, Y = 456 }}
+      passive = "Theseus{god}UpgradePassive"
+      projectile = "{projectile}"
+      FireWeaponFromUnit({{ Weapon = "Theseus{god}UpgradeWrath", Id = 7,
+                            DestinationId = 51, Projectile = projectile }})
+      FireWeaponFromUnit({{ Weapon = passive, Id = 7, DestinationId = 51, Projectile = projectile }})
+      Destroy({{ Id = 51 }})
+      _worldTime = 12 + {fuse} - 0.02
+    """)
+    obs, info = lua.eval("AgentBridge.Snapshot()")
+    assert obs.groundWarnings is None
+    row, = list(info.groundWarnings.values())
+    assert (row.kind, row.targetX, row.targetY, row.volley) == (f"Theseus{god}UpgradePassive", 120, 456, 1)
+    assert (row.x, row.y) == ((None, None) if scattered else (120, 456))
+    assert row.age == pytest.approx(fuse - 0.02)
+    impact_x = 440 if scattered else 120
+    lua.globals().impactX = impact_x
+    lua.execute("""
+      for _, hook in ipairs(projectileDeathHooks) do
+        hook({ name = projectile, WeaponName = passive, AttackerTable = fireEnemy,
+               LocationX = impactX, LocationY = 456, ProjectileVolley = 1 })
+      end
+    """)
+    _, info = lua.eval("AgentBridge.Snapshot()")
+    assert len(info.groundWarnings) == 0
+    impact, = list(info.groundWarningImpacts.values())
+    assert (impact.kind, impact.x, impact.y, impact.volley) == (row.kind, impact_x, 456, 1)
+
+
+def test_passive_salvo_can_queue_all_eighteen_distinct_slots(lua):
+    lua.globals().fireDelivery = "deferred"
+    lua.execute("""
+      _worldTime = 12
+      fireEnemy = ActiveEnemies[7]
+      fireEnemy.ObjectId = 7
+      passive = "TheseusAthenaUpgradePassive"
+      volleys[passive] = 0
+      for i = 1, 18 do
+        locs[51] = { X = 100 + i, Y = 456 }
+        FireWeaponFromUnit({ Weapon = passive, Id = 7, DestinationId = 51 })
+        Destroy({ Id = 51 })
+      end
+      for i = 1, 18 do
+        FireEvent(fireEnemy, passive, queuedFires[i].volley, "TheseusAthenaBolt", 100 + i, 456)
+      end
+    """)
+    rows = lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")
+    assert [(row.volley, row.x) for row in rows.values()] == [(i, 100 + i) for i in range(1, 19)]
+    lua.execute("_worldTime = 12.75")
+    assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 0
+
+
 def test_ground_warning_omits_unfired_slots_and_unmatched_launches(lua):
     lua.execute("""
       fireEnemy = ActiveEnemies[7]
