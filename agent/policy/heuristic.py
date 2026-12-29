@@ -335,6 +335,7 @@ _FAN_SWING = 1  # burns that a swing may cost
 _FAN_DODGE = 4  # burns that must be at stake to turn another dodge (a burn is 2 HP)
 _FAN_DOSE, _GAS_DOSES = 10.0, 0.8  # burns that a dose of poison counts for, seconds between two (a dose takes up to 50 HP)
 _FAN_LOSS = 12  # health lost to closed fans between two decisions: 1 to 10 in live120 and live121; a saw takes 20
+_FAN_OVER_POISON = 3  # health lost between two decisions that poison alone does not take (one a dose)
 _FAN_DRIFT = 50.0  # a crystal does not leap: this near the edge and not to be seen, it has gone
 _FAN_GAP = 0.35  # game seconds: a decision that took longer says nothing about when the health went
 _FAN_LAG = 0.1  # seconds from a decision to the first step
@@ -11713,12 +11714,20 @@ class HeuristicPolicy:
         visit, last, then, sick, burnt = self._fan_hp
         now, hp, poisoned = self._game_now, visible_hud(obs).get("hp"), bool(hero.get("poisoned"))
         wall = self._fan_wall(obs)
-        loss = (visit == _room_visit(obs) and hp and last is not None and 0 < last - hp <= _FAN_LOSS
-                and 0 < now - then <= _FAN_GAP and not sick and not poisoned and self._cue_view.pictured
-                and (obs.get("room") or {}).get("combat") is True and not self._fans.on_him(now, position, wall)
-                and not any(_PuddleZone(place, clear, y_scale=scale).clearance(position, position) < 1
-                            for place, clear, scale in self._lying_poison(0.0)))
-        self._fan_hp = _room_visit(obs), hp, now, poisoned, bool(loss)
+        lost = last - hp if hp and last is not None and visit == _room_visit(obs) and 0 < now - then <= _FAN_GAP else 0
+        loss = pierced = False
+        if (0 < lost <= _FAN_LOSS and self._cue_view.pictured and (obs.get("room") or {}).get("combat") is True
+                and not self._fans.on_him(now, position, wall)):
+            loss = not sick and not poisoned and not any(
+                _PuddleZone(place, clear, y_scale=scale).clearance(position, position) < 1
+                for place, clear, scale in self._lying_poison(0.0))
+            # One loss is enough where a beam he saw fired lies, but for a wall of
+            # the map. Poison takes one at a time: more than two are not its doing.
+            pierced = (loss or lost >= _FAN_OVER_POISON) and self._fans.pierced(now, position, wall)
+        if not lost:
+            self._fans.spare(now, position)
+        loss = loss and not pierced  # explained: it says nothing about a fan he did not see
+        self._fan_hp = _room_visit(obs), hp, now, poisoned, loss
         if loss and burnt:
             self._fans.burnt(now, position, wall)
 
@@ -11733,7 +11742,7 @@ class HeuristicPolicy:
             if key not in self._fan_walls:
                 if len(self._fan_walls) > 2000:
                     self._fan_walls.clear()
-                self._fan_walls[key] = self._projectile_wall_stop(obs, place, key[3], reach)
+                self._fan_walls[key] = self._projectile_wall_stop(obs, place, key[3], reach, beam=True)
             return self._fan_walls[key]
         return wall
 
@@ -12015,23 +12024,24 @@ class HeuristicPolicy:
             self._combat_approach.interrupt()
         return best, best_button
 
-    def _projectile_wall_stop(self, obs, origin, angle_deg: float, reach: float) -> float:
+    def _projectile_wall_stop(self, obs, origin, angle_deg: float, reach: float, beam=False) -> float:
         """Clip a visible launch estimate against the aligned room walls."""
         along, _side = _facing_axes(angle_deg)
         _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
         if not aligned:
             return reach
+        stopped = grid.beam_stopped if beam else grid.shot_stopped
         start = planner.transform(origin, mirror)
         far = planner.transform(
             (origin[0] + along[0] * reach, origin[1] + along[1] * reach), mirror)
-        if not grid.shot_stopped(start, far):
+        if not stopped(start, far):
             return reach
         lo, hi = 0.0, reach
         for _step in range(14):
             mid = (lo + hi) / 2
             end = planner.transform(
                 (origin[0] + along[0] * mid, origin[1] + along[1] * mid), mirror)
-            if grid.shot_stopped(start, end):
+            if stopped(start, end):
                 hi = mid
             else:
                 lo = mid
