@@ -273,7 +273,7 @@ class StyxFights:
             known.place, known.placed = _place(unit), now
             # Back in the picture as the second swing of a combo leaves, that is not the first.
             second = known.kind == "arc" and fired is not None and now - fired > known.launch + 0.2
-            stone = (known.kind == "spin" and known.name == HADES and not known.guess
+            stone = (known.kind == "spin" and not known.guess
                      and fired is not None and now - fired < known.launch - _SPIN_EARLY)
             if fired is not None and now - fired > known.began + 0.05 and not known.fired and not second and not stone:
                 known.launch, known.fired, known.held = now - fired, True, False

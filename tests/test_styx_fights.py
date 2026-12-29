@@ -433,6 +433,15 @@ def test_a_stone_hades_drops_is_not_the_launch_of_his_spin(early):
     assert watch.fights.attacks[1].fired and watch.fights.attacks[1].launch == pytest.approx(due)
 
 
+def test_of_his_cast_an_early_launch_is_still_taken():
+    # Some of his casts and thrusts do leave 0.2 to 0.4 s early.
+    watch = Watch()
+    watch(unit(pose="HadesBattleAttackRange_StartHold", ago=0.0))
+    watch(unit(pose="HadesBattleAttackRange_StartHold", ago=0.1))
+    watch(unit(firedAgo=0.0))
+    assert watch.fights.attacks[1].fired and watch.fights.attacks[1].launch == pytest.approx(watch.now)
+
+
 def test_a_spin_a_little_before_it_was_due_is_the_spin():
     watch = Watch()
     for tick in range(5):
