@@ -1155,3 +1155,39 @@ def test_the_swing_hold_keeps_the_call(monkeypatch):
     action = policy.act(with_traits(obs(unit(at=(100.0, 0.0)))))
     assert action[1] == IDLE
     assert free == [True]
+
+
+def arc_combo(gone=False):
+    """Hades' first two arc swings as recorded: he at (0, 0) looks right, each swing carries
+    him on by 200. Returns, for each step after the first launch, the seconds since and the
+    zones; `gone`: he is out of the picture from the wind-up's end on."""
+    watch, steps = Watch(), []
+    for tick in range(1, 7):
+        watch(unit(at=(0.0, 0.0), pose="HadesBattleAttackArcOne_Start", ago=round(tick * STEP, 2), angle=0.0),
+              at=(560.0, 0.0))
+    launch = watch.fights.attacks[1].launch
+    while (since := watch.now + STEP - launch) < 0.5:
+        swings = [max(0.0, since), max(0.0, since - 0.35)]
+        x = sum(200 * min(1.0, 1 - math.exp(-7.5 * swing)) for swing in swings)
+        fired = swings[1] or swings[0]
+        row = unit(at=(x, 0.0), angle=0.0, **({"firedAgo": round(fired, 2)} if since > 0 else
+                                             {"windup": {"kind": "pose", "name": "HadesBattleAttackArcOne_Start",
+                                                         "ago": round(0.65 + since, 2)}}))
+        # He was near the picture's edge, else his absence would show that he is not there.
+        zones, _ = watch(row, at=(560.0, 0.0), **(dict(hidden=(1,), box=(-100.0, *BOX[1:])) if gone else {}))
+        if since > 0:
+            steps.append((since, zones))
+    return steps
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_the_second_arc_swing_is_expected_where_its_lunge_ends(gone):
+    # live128, 2341.72, 2346.13 and 2363.65: from 0.05 s before the second swing on its lunge
+    # was left out, he walked back in and was hit. In the first of them Hades was out of view.
+    steps = arc_combo(gone)
+    assert len(steps) >= 4
+    for since, zones in steps:
+        if 0.06 < since < 0.4:  # up to 0.05 the unseen first swing may still be to come
+            # His second swing ends about 400 from where he began, and reaches 400 from there.
+            assert any(zone.clearance((790.0, 0.0), (790.0, 0.0)) < 1 for zone in zones), since
+            assert all(zone.clearance((900.0, 0.0), (900.0, 0.0)) >= 1 for zone in zones), since

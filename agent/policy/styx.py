@@ -50,6 +50,7 @@ _SWING_HOLD = 0.6  # with Flurry Slash: no swing from here, or it holds the dash
 _HOLD = 0.45  # a dodge that needs the dash: fight on until this long before the blow
 _DASH = (0.05, 0.29)  # the dash protects from then until then after the decision
 _SPIN_LUNGE, _SPIN_SPEED, _ARC_LUNGE = 405.0, 1350.0, 200.0  # the spin: at most, 0.3 s without friction
+_ARC_LUNGES = 0.28  # seconds of it: 108 to 125 units after 0.13 s, 155 to 192 after 0.24 (live121 to live128)
 _TURN = math.radians(1500)  # a second, between the throws and the thrust of his combo
 _BEAM_FIRES = 3.1
 _BEAM_WIDTH = 24.0 + HERO
@@ -87,6 +88,7 @@ class _Attack:
     fired: bool = False
     all_round: bool = False
     held: bool = False  # the pose lasts longer than it should: only the launch tells when
+    placed: float = -math.inf  # when `place` was last drawn after the wind-up
 
 
 @dataclass
@@ -98,6 +100,11 @@ class _Blow:
     early: float = 0.0  # dash this much sooner than for others
     leave: bool = False  # more blows follow: get away from the start
     hold: bool = False  # Hades' cast: like his melee, no swing just before its dash
+
+
+def _arc_way_left(since):
+    """How far a swing of his arc combo still carries him, so long after its launch."""
+    return _ARC_LUNGE * min(1.0, max(0.0, 1 - since / _ARC_LUNGES))
 
 
 def _place(unit):
@@ -260,7 +267,7 @@ class StyxFights:
                     self.attacks[ident] = _Attack("spin", HADES, self._back, self._back + _BACK,
                                                   _place(unit), _bearing(_place(unit), position))
                 continue
-            known.place = _place(unit)
+            known.place, known.placed = _place(unit), now
             if fired is not None and now - fired > known.began + 0.05 and not known.fired:
                 known.launch, known.fired, known.held = now - fired, True, False
                 if known.kind in ("spin", "arc", "cast") and unit.get("angle") is not None:
@@ -375,12 +382,16 @@ class StyxFights:
             return blows
         if kind == "arc":
             reach = 400 + HERO
-            if not attack.fired:
+            if not attack.fired and start > -0.05:
                 return [_Blow(start + 0.03, self._zone(place, reach + _ARC_LUNGE), 0.2, leave=True)]
+            # Gone from the picture before the first swing, he still strikes on time, twice.
             # The second swing keeps the line of the first.
+            # Each lunges anew, so what is left of both lies between him and its end.
             again = 0.15 + 0.2 * (_ENRAGED if (self._hp or 1.0) <= 0.5 else 1.0)
-            return [_Blow(left, self._zone(_ahead(place, axis, _ARC_LUNGE * (left > 0.05)), reach), 0.2)
-                    for left in (start + 0.03, start + again + 0.03)]
+            since = attack.placed - attack.launch  # his place is from then
+            first, second = _arc_way_left(since), _arc_way_left(since - again)
+            return [_Blow(start + 0.03, self._zone(_ahead(place, axis, first), reach), 0.2),
+                    _Blow(start + again + 0.03, self._zone(_ahead(place, axis, first + second), reach), 0.2)]
         if kind == "bite" and attack.name == "RatThugMiniboss":
             return [_Blow(start, self._lane(place, axis, 600.0, 140 + HERO), 0.16)]  # it leaps along with the bite
         if kind == "bite":
