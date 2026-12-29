@@ -11717,7 +11717,8 @@ class HeuristicPolicy:
                 and not any(_PuddleZone(place, clear, y_scale=scale).clearance(position, position) < 1
                             for place, clear, scale in self._lying_poison(0.0)))
         self._fan_hp = _room_visit(obs), hp, now, poisoned, bool(loss)
-        if loss and burnt:
+        # One loss is enough where a beam he saw fired lies, but for a wall of the map.
+        if loss and not self._fans.pierced(now, position, wall) and burnt:
             self._fans.burnt(now, position, wall)
 
     def _fan_wall(self, obs):

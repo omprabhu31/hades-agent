@@ -371,3 +371,56 @@ def test_lying_poison_and_a_long_decision_say_nothing(monkeypatch):
     policy = policy_with_intent(monkeypatch)
     monkeypatch.setattr(policy, "_lying_poison", lambda *_: [((1200.0, 0.0), 100.0, 1.0)])
     assert not burning(policy, (0, 0, 9, 9))[0]
+
+
+def walled(place, bearing, reach):
+    return 300
+
+
+def test_a_loss_behind_a_wall_of_the_map_opens_it_for_that_fan():
+    fans, now = fired(), 10.0 + WARM
+    assert not fans.pierced(10.1, (600, 0), walled)  # the beams do not burn yet
+    assert not fans.pierced(now, (600, 150), walled)  # none lies there
+    assert not fans.on_him(now, (600, 0), walled)
+    assert not fans.burns(now, still, 0.5, walled)
+    assert fans.pierced(now, (600, 0), walled)
+    assert fans.on_him(now, (600, 0), walled)
+    assert fans.burns(now, still, 0.5, walled)
+    assert not fans.pierced(now, (600, 0), walled)  # explained now
+    watch(fans, 14.0, (600, 0), crystal(firedAgo=0.0))
+    assert not fans.on_him(14.0 + WARM, (600, 0), walled)  # mostly the walls are right
+
+
+def test_only_the_fan_that_lay_on_him_is_opened():
+    fans = Fans()
+    watch(fans, 10.0, (600, 0), crystal(firedAgo=0.0), crystal(ident=2, x=600, y=1300, firedAgo=0.0))
+    assert fans.pierced(10.0 + WARM, (700, 5), walled)
+    assert [ident for ident, fan in fans.fans.items() if fan.pierces] == [1]
+
+
+def test_a_beam_on_him_with_no_wall_and_a_guessed_fan_open_nothing():
+    fans, now = fired(), 10.0 + WARM
+    assert not fans.pierced(now, (600, 0), clear) and not fans.fans[1].pierces
+    fans.fans[1].felt = True
+    assert not fans.pierced(now, (600, 0), walled) and not fans.fans[1].pierces
+
+
+def test_he_does_not_stand_in_a_beam_because_the_map_has_a_wall_there(monkeypatch):
+    """live125, D_Combat02: 64 HP in 1.6 s on one spot (handoff 320)."""
+    def stands(loss):
+        policy, moves, hp = policy_with_intent(monkeypatch), [], 200
+        monkeypatch.setattr(policy, "_projectile_wall_stop", lambda *_: 300.0)
+        view = policy._combat_approach.terrain_view
+        monkeypatch.setattr(policy._combat_approach, "terrain_view",
+                            lambda obs: (*view(obs)[:2], (True, view(obs)[2][1])))
+        monkeypatch.setattr(policy, "_walk_clears_walls", lambda *_: True)
+        monkeypatch.setattr(policy, "_dash_clears_pits", lambda *_, **__: True)
+        for step in range(6):
+            obs = scene(0.9 + step / 10)
+            hp -= loss if step else 0
+            obs["hero"]["hp"], obs["elapsed_frames"] = hp, 2
+            moves.append(int(policy.act(obs)[0]))
+        return moves
+    assert not any(stands(0))  # behind a real wall he stays
+    moves = stands(4)
+    assert not moves[0] and any(moves[1:3]), moves
