@@ -158,6 +158,11 @@ class Butterflies:
             there = there - touch
         return total * _COSTS / _PARTS
 
+    def dash_meets(self, position, way, far) -> float:
+        """Touches expected where a dash of `far` units comes down, if he then stands there."""
+        share = np.clip((_TIMES - _LATENCY) / _DASH_TIME, 0.0, 1.0)[:, None]
+        return float(self.expected([np.asarray(position) + share * far * np.asarray(way)], since=_DASH_SAFE)[0])
+
     def step(self, position, ways, move, swing, goal, clear, dash, firing=False):
         """(heading, whether to dash) that meets clearly fewer than his own action, or None.
 
