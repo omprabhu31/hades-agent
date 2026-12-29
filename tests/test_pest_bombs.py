@@ -3,7 +3,7 @@ import math
 
 import pytest
 
-from agent.env.actions import ATTACK, DASH, IDLE
+from agent.env.actions import ATTACK, CAST, DASH, IDLE, SPECIAL
 from agent.env.lightning import visible_lightning
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
@@ -455,3 +455,60 @@ def test_he_does_not_dash_out_of_a_beam_under_a_bomb(monkeypatch):
     dx, dy = combat_direction(after - 1)
     assert after and after != move
     assert ((300 * dx - place[0]) / HALF_X) ** 2 + ((300 * dy - place[1]) / HALF_Y) ** 2 > 1
+
+
+def under(policy, place, lands):
+    """`policy` two looks into a fight in the Temple, with one bomb coming down there in `lands` seconds."""
+    for k in range(2):
+        policy.act(frame(0.1 * k, 0.0, 0.0, "SomeoneElse"))
+    policy._pest_bombs._bombs = [Bomb(place, policy._game_now + lands, policy._game_now + lands)]
+    return frame(0.2, 0.0, 0.0, "SomeoneElse"), (0.0, 0.0)
+
+
+def marks(policy, obs, position, move, button, early=0.2):
+    return policy._out_of_marks(obs, position, move, button, policy._pest_bombs, 1, 1, None, early)
+
+
+def test_he_leaves_a_ring_with_time_to_spare():
+    """Live127, D_Combat03 at 2769 s: he left when it was just enough by the reckoning, and his way bent."""
+    policy = HeuristicPolicy()
+    obs, position = under(policy, (0.0, 0.0), 0.85)
+    assert marks(policy, obs, position, 0, IDLE, early=0.0) == (0, IDLE)
+    move, button = marks(policy, obs, position, 0, IDLE)
+    assert move and button == IDLE
+    policy._pest_bombs._bombs[0].soonest = policy._pest_bombs._bombs[0].latest = policy._game_now + 1.2
+    assert marks(policy, obs, position, 0, ATTACK) == (0, ATTACK)
+
+
+def test_a_walk_out_of_another_attack_does_not_go_under_a_bomb():
+    """Live127, D_Combat03 at 2771.7 s: six units outside the ring he turned back 0.16 s before it came down."""
+    policy = HeuristicPolicy()
+    obs, position = under(policy, (-371.0, 24.0), 0.16)
+    policy.reflex_movement = True
+    move, button = marks(policy, obs, position, 5, IDLE)
+    assert button == IDLE and combat_direction(move - 1)[0] > -0.1
+
+
+def test_no_weapon_while_a_dash_carries_him_through_a_bomb():
+    policy = HeuristicPolicy()
+    obs, position = under(policy, (0.0, 0.0), 0.2)
+    move, button = marks(policy, obs, position, 0, IDLE)
+    assert button == DASH and policy._mark_due
+    policy = HeuristicPolicy()
+    obs, _ = under(policy, (0.0, 0.0), 0.2)
+    policy._pest_bombs.observe = lambda *a, **k: None
+    assert int(policy.act(obs)[1]) == DASH and policy._dash_through
+    policy.note_applied_button(DASH)
+    assert int(policy.act(frame(0.3, 200.0, 0.0, "SomeoneElse"))[1]) not in (ATTACK, SPECIAL, CAST)
+
+
+def test_a_dash_out_of_another_blow_rather_lands_clear_of_a_bomb():
+    policy = HeuristicPolicy()
+    obs, position = under(policy, (300.0, 0.0), 0.6)
+
+    def rank(move):
+        return -combat_direction(move - 1)[0]  # to the right if it can
+
+    assert combat_direction(policy._safe_dash(obs, position, rank) - 1)[0] < 0.9
+    policy._pest_bombs._bombs = []
+    assert combat_direction(policy._safe_dash(obs, position, rank) - 1)[0] > 0.9

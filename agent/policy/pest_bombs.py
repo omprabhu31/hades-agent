@@ -169,8 +169,9 @@ class PestBombs:
     def live(self, now) -> bool:
         return any(now < bomb.latest for bomb in self._bombs)
 
-    def strikes(self, now, way, until, shielded=None) -> int:
-        """Bombs that come down on him within `until` seconds if he goes `way(seconds from now)`."""
+    def strikes(self, now, way, until, shielded=None, early=0.0) -> int:
+        """Bombs that come down on him within `until` seconds if he goes `way(seconds from now)`;
+        `early`: or would, if they came down up to so much sooner, or half as much later."""
         def struck(place, left):
             if shielded and shielded[0] <= left <= shielded[1]:
                 return False
@@ -179,7 +180,7 @@ class PestBombs:
 
         hits = 0
         for bomb in self._bombs:
-            first, last = max(bomb.soonest - now, 0.0), min(bomb.latest - now, until)
+            first, last = max(bomb.soonest - early - now, 0.0), min(bomb.latest + early / 2 - now, until)
             if first > last or bomb.latest <= now:
                 continue
             steps = math.ceil((last - first) / 0.1)  # of the time in which it may come down

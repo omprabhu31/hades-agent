@@ -10,10 +10,18 @@ Fewer hits by the armoured Pests' bombs (25 HP each), which he sees coming by th
 - 2343.2 s, a Pest 2,000 units off, 25 HP: flights of 2.72 to 2.86 s, but rows were passed on only up to 2.6 s and an unseen throw was awaited for 2.1 s. The ring was still on the floor; he walked back in 0.1 s before the bomb.
 - 2362.9 s, 17 HP: he dashed out of a Snakestone's beam into the ring of a bomb due 0.6 s later. `_out_of_fans` knew nothing of bombs, and `_out_of_marks` leaves a dash alone.
 
+- D_Combat03 at depth 55 (the end of live127's first attempt, 156 HP lost, 125 to five of 13 bombs, most with a time he knew; `why.py`): he went only when it was just enough by the reckoning, and then his way bent (2769 s); the dash that was to carry him through one was followed by a swing, which ends its protection (311); six units outside the ring a walk out of another attack took him back 0.16 s before the bomb (2771.7 s); a dash out of a rat's blow took him under three (2762.9 s).
+
 ## Change
 - `agent/policy/pest_bombs.py`: a ring is the same one if its place is and its time of throwing moved by less than 0.09 s since the last look (a pair's two are 0.2 s apart); its age then corrects the bomb's times at every look. `LATEST` 2.9 s.
 - `agent/env/lightning.py`: the ring's row is passed on up to 3.2 s; the bridge ends it when the bomb lands. Only rings drawn and in the picture, as before (hard rule 5).
 - `agent/policy/heuristic.py`: the bombs are observed before `_out_of_fans`, which counts one as 12 burns of a beam (25 HP).
+- He leaves a ring with 0.2 s to spare (`_BOMB_EARLY`): a way that is only just in time counts half a bomb. For stepping in it counts 0.1 s after the reckoned landing too.
+- A walk out of another attack no longer goes under a bomb if there is a way that costs neither (`over` 1, was 2).
+- After a dash through a mark or a bomb no weapon for 0.25 s, as in 311 (also against Theseus' Wrath, 274).
+- `_safe_dash`: of its safe headings rather one that does not land where a bomb comes down within 0.75 s of the order.
+
+Open: dashes that other rules choose without `_safe_dash` (the one at 2762.9 s) still know nothing of bombs.
 
 ## Check on recordings
 `runtime/analysis/325/times.py`, the policy replayed over live127's D_Combat02 and D_Combat03, 26 bombs, half a second before each lands:
