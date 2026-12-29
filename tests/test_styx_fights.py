@@ -1062,7 +1062,7 @@ def test_a_dash_that_was_never_sent_holds_nothing_back(monkeypatch):
     assert not policy._dash_through
 
 
-def test_hades_cast_holds_weapons_before_its_dash():
+def test_his_cast_arms_the_swing_hold_before_its_dash():
     watch = Watch()
     # No blow to come: free to swing. (His cast is due 0.6 s after its first picture.)
     watch(unit(at=(100.0, 0.0)))
@@ -1085,7 +1085,8 @@ FLURRY = [{"name": "SwordTwoComboTrait"}]
 
 
 def with_traits(frame, traits=FLURRY):
-    return frame | {"hud": (frame.get("hud") or {}) | {"traits": traits}}
+    """As the bridge sends them: `hud` says whether it shows, the tray is the hero's."""
+    return frame | {"hud": True, "hero": frame["hero"] | {"traits": traits}}
 
 
 def test_satyr_dart_does_not_hold_weapons():
@@ -1103,7 +1104,7 @@ def test_satyr_dart_does_not_hold_weapons():
     ("D_Boss01", DASH, DASH),
     ("D_Combat01", ATTACK, ATTACK),
 ])
-def test_hades_cast_hold_suppresses_weapons_only_in_hades_room(monkeypatch, room, wants, expected):
+def test_the_swing_hold_stops_weapons_only_in_his_room(monkeypatch, room, wants, expected):
     policy = HeuristicPolicy(infer_stalls=False)
 
     def fake_choose(*args):
@@ -1119,7 +1120,7 @@ def test_hades_cast_hold_suppresses_weapons_only_in_hades_room(monkeypatch, room
         assert policy._sword_chain is None
 
 
-def test_hades_cast_hold_stops_real_attack_decision():
+def test_the_swing_hold_needs_flurry_slash_on_a_tray_that_shows():
     row = unit(at=(100.0, 0.0), pose="HadesBattleAttackRange_StartHold", ago=0.22)
     pressed = []
     # Only Flurry Slash's swings keep a dash back: without it he swings on.
@@ -1127,6 +1128,8 @@ def test_hades_cast_hold_stops_real_attack_decision():
         policy = HeuristicPolicy(infer_stalls=False)
         pressed.append(policy.act(with_traits(obs(row), traits))[1])
         assert policy._styx.hold_weapon
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(with_traits(obs(row)) | {"hud": False})  # hidden: no tray to read, and no error
     assert pressed == [IDLE, ATTACK, ATTACK]
 
 
@@ -1140,7 +1143,7 @@ def test_his_spin_holds_flurry_swings_from_the_step_that_blocks_the_dash():
     assert held == [False, False, True, True], held
 
 
-def test_hades_cast_hold_keeps_call_available(monkeypatch):
+def test_the_swing_hold_keeps_the_call(monkeypatch):
     policy, free = HeuristicPolicy(HeuristicConfig(use_call=True), infer_stalls=False), []
 
     def fake_choose(*args):

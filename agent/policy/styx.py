@@ -584,6 +584,7 @@ class StyxFights:
             if inside and (blow.follows or walk >= blow.left - step):
                 self.dash_for = min(self.dash_for, blow.left)
             if ((blow.hold or melee) and inside and not urgent and blow.left <= _SWING_HOLD
+                    and (blow.follows or walk >= blow.left - step)
                     and dash_ready_in(blow.left - latest)):
                 self.hold_weapon = True
             # Too deep to walk out: the dash is for the blow. Until then he fights on.
