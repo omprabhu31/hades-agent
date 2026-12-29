@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 import time
+from time import thread_time
 
 from agent.input.timing import wait
 from collections import Counter
@@ -530,6 +531,7 @@ class HadesCombatEnv(gym.Env):
         self.approach_pulse = False
         self.short_bank_pulse = False
         self.bank_guard_limit = None  # the policy's own, possibly narrower, pulse check
+        self._returned_cpu = 0.0
         self._returned = self._waited = None  # when the last step ended, and how long it waited for its frames
         self.navigation_paused = False  # set by the caller while a reflex steers
         self.guarded_spawn_wait = False
@@ -890,6 +892,8 @@ class HadesCombatEnv(gym.Env):
 
         began = time.monotonic()  # the caller's thinking ends here (handoff 238)
         thought = None if self._returned is None else began - self._returned
+        # Of it, what this thread computed: the rest it waited for others (handoff 323).
+        computed = None if self._returned is None else thread_time() - self._returned_cpu
         waited, self._waited = self._waited, None  # a step that sends nothing leaves no old wait behind
         self._last_seen = before
         watchdog_recovery = self.input_watchdog is not None and self.input_watchdog.recovering
@@ -943,7 +947,7 @@ class HadesCombatEnv(gym.Env):
             if self.input_watchdog is not None:
                 self.input_watchdog.send(decoded, after.message, pulse=pulse,
                                          reason=getattr(self, "escape_reason", None),
-                                         spent=lambda: (thought, settled - began, time.monotonic() - settled, waited))
+                                         spent=lambda: (thought, settled - began, time.monotonic() - settled, waited, computed))
                 self.escape_reason = None
             elif pulse is not None:
                 pulse(decoded)
@@ -1020,7 +1024,7 @@ class HadesCombatEnv(gym.Env):
         if self._navigator is not None and applied_action is not None:
             info["rerouted"] = self._navigator.rerouted
         encoded = self._encoder.encode(self._visible(after), after.frame)
-        self._returned = time.monotonic()
+        self._returned, self._returned_cpu = time.monotonic(), thread_time()
         return encoded, float(reward), terminated, truncated, info
 
     def _shot_rows(self, snapshot: _Snapshot) -> list[dict]:
