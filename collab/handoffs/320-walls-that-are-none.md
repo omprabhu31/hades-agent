@@ -1,5 +1,5 @@
 # 320: he stands in a beam because the map has a wall there
-Status: DONE (reviewed twice; the live check is open)
+Status: DONE, merged 2026-12-29 (reviewed twice; the live check is open)
 Owner: Claude (lead)
 
 ## Goal
