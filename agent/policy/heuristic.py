@@ -1202,12 +1202,18 @@ _CATCHER_PAUSE = 60  # decisions that he leaves one alone after no way to it was
 # is worth a pursuit (handoff 255).
 _ENDLESS_SPAWNER = "FlurrySpawnerElite"
 _CATCHERS = {_CATCHER, _ENDLESS_SPAWNER}
-# It stands between two bands of pits and hardly moves. In seven visits he was
-# out of its reach for 64% of the time, and in 88% of the looks at which the way
-# to it took more than 1.5 s on foot, dashes over the pits took less than one
-# (handoff 322). A dash must save so many seconds, since he is then without one.
-_OVER_SAVES, _OVER_REACH = 0.8, 220.0
-_OVER_SAME, _OVER_PAUSE = 60.0, 8.0  # units, seconds: a dash that came to nothing is not tried again at once
+# It stands between two bands of pits and hardly moves, and the way round them
+# is long (handoff 322). A dash must save so many seconds, since he is then without one.
+_OVER_ROOM, _OVER_SAVES, _OVER_REACH = "C_MiniBoss02", 0.8, 220.0
+_OVER_PLACES = 90  # of about 1,050 reckoned at each decision; he makes 13 or more before it appears
+_OVER_LANDS = 0.35  # by then a dash that was sent has carried him over, or it came to nothing
+_OVER_PAUSE = 8.0  # then he goes round for so long
+_OVER_NEARER, _OVER_NO_NEARER, _OVER_GOAL_MOVED = 0.1, 1.0, 100.0  # seconds of way, seconds of walking, units
+_OVER_BLOWS = {**_MELEE_CUE_REACH, _BOW_POSE: _BOW_RANGE}  # how far off a wind-up counts
+_OVER_TOUCHES = 0.5  # butterflies expected before the next dash
+# Boons that change how far a dash goes (TraitData.lua, WeaponRange of the rush weapons), by 0.5 to 1.5 times.
+_DASH_RANGE_TRAITS = {"ChaosCurseDashRangeTrait", "SpearDashMultiStrike", "FistDetonateTrait",
+                      "RapidRushTrait", "HermesPlannedRushTrait"}
 _ISLAND_SPAWNERS = {"LightSpawner", "FlurrySpawner"}
 # A live080 bank pose took 599 decisions to reach a swing in offline play.
 _SPAWNER_STALL_DECISIONS = 400
@@ -2998,7 +3004,10 @@ class HeuristicPolicy:
         self._petrify_hold = -math.inf, 0  # game time the hold ends, decisions left
         self._pit, self._pit_visit, self._pit_steps, self._crossing = pits.PitCrossing(), None, 0, False
         self._pit_since = 0.0  # game time from which every enemy has been on another bank
-        self._over_ways = self._over_from = None  # (map, its ways over pits), and where and when he last dashed over one
+        self._over_ways = None  # the room's ways over its pits
+        # The last dash over one, until it is seen what came of it: where from, when, which way, whether sent.
+        self._over_dash = None
+        self._over_walk = None  # (least seconds left, seconds walked since, last heading, the Catcher's place)
         self._over_pause = -math.inf  # until then he goes round them
         self._dash_wait = 0
         self._blade_near = False
@@ -4058,6 +4067,7 @@ class HeuristicPolicy:
         self.known_enemies = raw_obs.get("enemies")
         self._follow_search()
         self._observe_frame(raw_obs)
+        self._watch_over_pits(raw_obs, position)
         self._stones.observe(self._frame_room, self._game_now, hud.get("castAmmo"),
                              raw_obs.get("pickups"), self._cue_view.drawn)
         if self.config.use_call:
@@ -7845,41 +7855,96 @@ class HeuristicPolicy:
         self._pit_steps += 1
         return move, DASH if dash else IDLE
 
-    def _over_pits(self, obs, position, target):
+    def _watch_over_pits(self, obs, position):
+        """Reckon the room's ways a little further, and see what became of the last dash over a pit."""
+        if _room_visit(obs)[0] != _OVER_ROOM:
+            self._over_ways = self._over_dash = self._over_walk = None
+            return
+        if position is None:
+            return
+        _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
+        if aligned:
+            self._over_ways = planner.pit_ways(grid)
+            self._over_ways.build(planner.transform(position, mirror), _OVER_PLACES)
+        if self._over_dash is None:
+            return
+        place, when, move, sent = self._over_dash
+        if self._dash_at != when or self._dash_from is None or not sent and self._previous_move != move:
+            self._over_dash = None  # another rule or the navigator took it back: it was never sent so
+        elif self._game_now - when < _OVER_LANDS:
+            self._over_dash = place, when, move, True
+        else:
+            self._over_dash = None
+            if not aligned or next(grid._intersecting_polygons(
+                    planner.transform(place, mirror), planner.transform(position, mirror), kind="gap"), None) is None:
+                # The pit is not between the two places: something the map does not show stopped him.
+                self._over_pause = self._game_now + _OVER_PAUSE
+
+    def _over_stuck(self, move, seconds, goal):
+        """Whether the steps sent towards a takeoff have got him no nearer for too long."""
+        best, spent, last, place = self._over_walk or (math.inf, 0.0, 0, goal)
+        if last and last == self._previous_move and self._previous_button == IDLE:
+            spent += self._frame_delta_seconds
+        if seconds < best - _OVER_NEARER or math.dist(place, goal) > _OVER_GOAL_MOVED:
+            best, spent, place = seconds, 0.0, goal
+        self._over_walk = best, spent, move, place
+        if spent <= _OVER_NO_NEARER:
+            return False
+        self._over_walk, self._over_pause = None, self._game_now + _OVER_PAUSE
+        return True
+
+    def _over_pits(self, obs, position, target, threats):
         """(movement, button) to the mini-boss Soul Catcher by a dash over a pit, where that saves
         much of the way round (handoff 322); None for the ordinary approach."""
-        if position is None or self._game_now < self._over_pause:
+        ways, goal = self._over_ways, unit_position(target[3])
+        if position is None or ways is None or not ways.ready or self._game_now < self._over_pause:
             return None
-        _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
+        # Only towards one he sees, or has seen: before the first picture every row passes.
+        if not target[3].get("lastSeen") and not self._cue_view.drawn(goal):
+            return None
+        traits = (obs.get("hero") or {}).get("traits")
+        if traits is None or any(trait.get("name") in _DASH_RANGE_TRAITS for trait in traits):
+            return None
+        _, _, (aligned, mirror) = self._combat_approach.terrain_view(obs)
         if not aligned:
             return None
-        goal = unit_position(target[3])
         if target[0] <= self.config.attack_range and self._adjacent_attack_clear(obs, position, target):
+            self._over_walk = None
             return None
-        if self._over_ways is None or self._over_ways[0] is not grid:
-            self._over_ways = grid, planner.PitWays(grid)
+        # Where a blow is being drawn, or the second one of a sword follows, he
+        # would come down with no dash left. A row out of the picture has no wind-up.
+        blows = [(planner.transform(unit_position(row[3]), mirror),
+                  _BLADE_REACH if row[3].get("id") in self._blades else
+                  _OVER_BLOWS.get(row[3]["windup"].get("name"), 450.0))
+                 for row in threats if row[3].get("name") not in _CATCHERS and not row[3].get("lastSeen")
+                 and (row[3].get("windup") or row[3].get("id") in self._blades)]
         ready = self._protective_dash_ready and self._previous_button != DASH
-        step = self._over_ways[1].step(
+        step = ways.step(
             planner.transform(position, mirror), planner.transform(goal, mirror), _OVER_REACH,
             planner.transform_zones(planner.combat_zones(obs)[0], mirror),
-            wait=0.0 if ready else max(1, self._dash_wait) * _DECISION_GAME_SECONDS, least=_OVER_SAVES)
+            wait=0.0 if ready else max(1, self._dash_wait) * _DECISION_GAME_SECONDS, least=_OVER_SAVES,
+            stride=max(planner.PitWays.STEP, _HERO_SPEED * self._held_decision_seconds),
+            barred=lambda near, far: any(_point_segment_distance(place, near, far) <= reach for place, reach in blows))
         if step is None:
+            self._over_walk = None
             return None
-        sector, dash = step
+        sector, dash, seconds = step
         move = 0 if sector is None else ((_HALF_TURN - sector) % AIM_SECTORS if mirror is not None else sector) + 1
         if dash:
-            if self._enters_shot(position, move, DASH):
+            if self._enters_shot(position, move, DASH) or self._over_swarm(position, move):
                 return None
-            if (self._over_from is not None and self._game_now - self._over_from[1] < _OVER_PAUSE
-                    and math.dist(self._over_from[0], position) < _OVER_SAME):
-                # The last dash from here has not carried him over: something the map does not show.
-                self._over_from, self._over_pause = None, self._game_now + _OVER_PAUSE
-                return None
-            self._over_from = position, self._game_now
-        elif move and (move in self._stall_headings or self._enters_shot(position, move)):
+            self._over_dash = position, self._game_now, move, False
+        elif move and (move in self._stall_headings or self._enters_shot(position, move)
+                       or self._over_stuck(move, seconds, goal)):
             return None
         self.reflex_movement = self._crossing = True  # it knows its way: no sidestep
         return move, DASH if dash else IDLE
+
+    def _over_swarm(self, position, move):
+        """Whether butterflies he knows of would meet him where he comes down, before he can dash again."""
+        if not self._butterflies.near(position):
+            return False
+        return self._butterflies.dash_meets(position, combat_direction(move - 1), planner.PitWays.USUAL) > _OVER_TOUCHES
 
     def _cross_lava_bank(self, obs, position, target, targets):
         """Use a map crossing only after the ordinary approach has failed."""
@@ -13942,7 +14007,7 @@ class HeuristicPolicy:
         if crossing is not None:
             return *crossing, aim
         if source is not None and target is source and not can_cast and not lava and self._stall_origin is None:
-            over = self._over_pits(obs, position, target)
+            over = self._over_pits(obs, position, target, threats)
             if over is not None:
                 return *over, aim
         island = (mapped_lava and not (target[3].get("name") or "").startswith("CrusherUnit")
