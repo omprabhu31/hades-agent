@@ -268,7 +268,9 @@ class StyxFights:
                                                   _place(unit), _bearing(_place(unit), position))
                 continue
             known.place, known.placed = _place(unit), now
-            if fired is not None and now - fired > known.began + 0.05 and not known.fired:
+            # Back in the picture as the second swing of a combo leaves, that is not the first.
+            second = known.kind == "arc" and fired is not None and now - fired > known.launch + 0.2
+            if fired is not None and now - fired > known.began + 0.05 and not known.fired and not second:
                 known.launch, known.fired, known.held = now - fired, True, False
                 if known.kind in ("spin", "arc", "cast") and unit.get("angle") is not None:
                     known.axis = math.radians(unit["angle"])
@@ -276,6 +278,8 @@ class StyxFights:
                 continue  # a frame can lie between pose and launch; known a while longer, still without a dodge
             elif not known.fired and now >= known.launch - 0.02:
                 known.fired = True
+                if known.kind == "arc" and unit.get("angle") is not None:
+                    known.axis = math.radians(unit["angle"])  # both swings keep one line
             elif not known.fired and known.name != HADES and now < known.launch - step - 0.05:
                 # Hades strikes on time even where his pose was gone long before (twice in live119).
                 del self.attacks[ident]  # broken off before his eyes

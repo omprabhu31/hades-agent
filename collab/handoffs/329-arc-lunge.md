@@ -21,4 +21,10 @@ Model (`tests/offline_hades_fight.py`, same seeds, against 328, HP a minute):
 At the second bar the total does not show a gain: the beam is 478 of 830 there and went up by 58.7 (SE 33.6), about 1.7 standard errors. Live the beam cost 92 HP in five fights, so the model makes far too much of it; whether the rise is chance is open. The model has no arc combo at the first bar.
 Tests: two (seen and out of the picture); both fail without the change.
 ## Live check
-Second swings that hit, for each combo he saw begin: base 5 of 12 (live121 1 of 3, live125 1 of 5, live128 3 of 4; `arcmove.py` lists eleven of them and leaves out live128's combo of 2363.2). Pass: at most 1 in the next 10 combos. Revert: 4 in 10, or more beam hits than before (7 in five fights) in the next two fights.
+Second swings that hit, for each combo he saw begin: base 5 of 14 (live121 1 of 4, live125 1 of 5, live128 3 of 5, counted by the review's `analyze_arcs.py`; `arcmove.py` lists only eleven of them). Pass: at most 1 in the next 10 combos. Revert: 4 in 10, or more beam hits than before (7 in five fights) in the next two fights.
+
+## Review by Antigravity (2026-12-29): merge after fixes
+- Hard rule 5 clean: with Hades out of the picture, his row dropped, kept or changed gives the same output. All five recorded second-swing hits are now covered without a break.
+- Fixed: Hades coming back into view just as the second swing left had that launch taken for the first, and a third swing was expected. Test added.
+- Left: where a wall stops him the expected end lies too far on (small, behind him only).
+- The beam's rise was chance: 100 fresh seeds -9.0 (SE 42.7) with the arc at -46.9 (5.6); beams and arcs only, 150 seeds, +27.4 (39.1) and -87.7 (5.1).

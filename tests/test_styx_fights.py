@@ -1191,3 +1191,15 @@ def test_the_second_arc_swing_is_expected_where_its_lunge_ends(gone):
             # His second swing ends about 400 from where he began, and reaches 400 from there.
             assert any(zone.clearance((790.0, 0.0), (790.0, 0.0)) < 1 for zone in zones), since
             assert all(zone.clearance((900.0, 0.0), (900.0, 0.0)) >= 1 for zone in zones), since
+
+
+def test_back_in_view_with_the_second_swing_there_is_no_third():
+    watch, edge = Watch(), (-100.0, *BOX[1:])
+    for tick in range(1, 7):
+        watch(unit(at=(0.0, 0.0), pose="HadesBattleAttackArcOne_Start", ago=round(tick * STEP, 2), angle=0.0),
+              at=(700.0, 0.0))
+    launch = watch.fights.attacks[1].launch
+    while watch.now < launch + 0.3:
+        watch(unit(at=(0.0, 0.0)), at=(700.0, 0.0), hidden=(1,), box=edge)
+    watch(unit(at=(210.0, 0.0), firedAgo=0.02, angle=0.0), at=(700.0, 0.0), box=edge)
+    assert watch.fights.attacks[1].launch == launch and watch.fights.attacks[1].fired
