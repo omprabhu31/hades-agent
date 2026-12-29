@@ -336,6 +336,9 @@ _FAN_DASH = 2  # burns that a dash must save
 _FAN_SWING = 1  # burns that a swing may cost
 _FAN_DODGE = 4  # burns that must be at stake to turn another dodge (a burn is 2 HP)
 _FAN_DOSE, _GAS_DOSES = 10.0, 0.8  # burns that a dose of poison counts for, seconds between two (a dose takes up to 50 HP)
+_BOMB_EARLY = 0.2  # seconds to spare when he leaves a bomb's ring: his way out bends and stops (handoff 325)
+_BOMB_LANDED = 0.75  # seconds from the order of a dash until he can be out of a ring he landed in
+_FAN_BOMB = 12.0  # burns that a Pest's bomb counts for (25 HP)
 _FAN_LOSS = 12  # health lost to closed fans between two decisions: 1 to 10 in live120 and live121; a saw takes 20
 _FAN_OVER_POISON = 3  # health lost between two decisions that poison alone does not take (one a dose)
 _FAN_DRIFT = 50.0  # a crystal does not leap: this near the edge and not to be seen, it has gone
@@ -2954,6 +2957,7 @@ class HeuristicPolicy:
         self._shield_blocked = {}  # headings that did not move him, and where: his room has no map
         self._stadium_bull: tuple[int, str, float] | None = None
         self._bull_pair: _BullPair | None = None
+        self._mark_due = False  # this decision's dash goes through a mark or a bomb coming down
         self._bull_near = self._bull_due = False  # in reach of his next swing; and only a dash helps now
         self._rush: _Rush | None = None
         self._bull_at = None  # when and where he was last in the picture
@@ -4395,6 +4399,18 @@ class HeuristicPolicy:
                 raw_obs, position, (movement, button, aim), beam_fuses)
         if position is not None and self._in_styx():
             self._feel_fan(raw_obs, hero, position)
+            bombs = self._pest_bombs
+            # Without the bridge's picture nobody can say that a ring is gone.
+            shown = self._cue_view.box if picture(raw_obs.get("view")) else None
+            bombs.observe(_room_visit(raw_obs), self._game_now,
+                          lambda at: self._hero_position_at(at, position),
+                          [(enemy.get("id"), unit_position(enemy), enemy.get("firedAgo"))
+                           for enemy in raw_obs.get("enemies") or ()
+                           if enemy.get("name") in THROWERS and unit_position(enemy) is not None
+                           and not enemy.get("lastSeen")],
+                          [(unit_position(row), row["age"]) for row in raw_obs.get("groundWarnings") or ()
+                           if row.get("kind") == MARKER and unit_position(row) is not None],
+                          lambda place: in_box(shown, place))
         if position is not None and not self._call_protected and self._in_styx() and self._fans.fans:
             movement, button = self._out_of_fans(raw_obs, position, movement, button)
         if position is not None and room == _STADIUM:
@@ -4408,20 +4424,10 @@ class HeuristicPolicy:
                 dodging |= (movement, button) != meant  # no Call now
         if position is not None and self._in_styx():
             bombs = self._pest_bombs
-            # Without the bridge's picture nobody can say that a ring is gone.
-            shown = self._cue_view.box if picture(raw_obs.get("view")) else None
-            bombs.observe(_room_visit(raw_obs), self._game_now,
-                          lambda at: self._hero_position_at(at, position),
-                          [(enemy.get("id"), unit_position(enemy), enemy.get("firedAgo"))
-                           for enemy in raw_obs.get("enemies") or ()
-                           if enemy.get("name") in THROWERS and unit_position(enemy) is not None
-                           and not enemy.get("lastSeen")],
-                          [(unit_position(row), row["age"]) for row in raw_obs.get("groundWarnings") or ()
-                           if row.get("kind") == MARKER and unit_position(row) is not None],
-                          lambda place: in_box(shown, place))
             if not self._call_protected and bombs.live(self._game_now):
                 meant = movement, button
-                movement, button = self._out_of_marks(raw_obs, position, movement, button, bombs, 1, 2, check_walk)
+                movement, button = self._out_of_marks(raw_obs, position, movement, button, bombs, 1, 1, check_walk,
+                                                      _BOMB_EARLY, refused=2)
                 dodging |= (movement, button) != meant
         shielded = (self._dash_through and self._dash_at is not None
                     and 0 <= self._game_now - self._dash_at < _DASH_SHIELD - 1e-6)
@@ -4513,7 +4519,8 @@ class HeuristicPolicy:
         if button == DASH:
             self._dash_wait = self.config.dash_cooldown_steps
             self._dash_at, self._dash_from = self._game_now, self._game_place
-            self._dash_through = self._rush_due or self._styx_due or self._spin_due or self._bull_due
+            self._dash_through = (self._rush_due or self._styx_due or self._spin_due or self._bull_due
+                                  or self._mark_due or movement and self._dash_meets_bomb(raw_obs, position, movement))
             if self._throw_due and self._throw is not None:
                 self._throw.spent, self._throw.stands = True, None
             self._reset_skirt()  # a dash bypasses the trap filter and moves him far: start afresh (review 028)
@@ -7298,6 +7305,7 @@ class HeuristicPolicy:
 
     def _stadium_threats(self, obs, position, targets):
         self._bull_due = self._bull_near = self._spin_due = self._rush_near = self._rush_due = self._throw_due = False
+        self._mark_due = False
         self._rush_zones = []
         if position is None or self._frame_room[0] not in _BULL_ROOMS:
             return [], False, None
@@ -11153,11 +11161,31 @@ class HeuristicPolicy:
         ux, uy = combat_direction(move - 1)
         return any(abs(ux * line[1] - uy * line[0]) < _BOW_ACROSS / 2 for line in self._arrow_lines if line)
 
+    def _dash_meets_bomb(self, obs, position, move) -> bool:
+        """Whether only the dash's protection carries him through a Pest's bomb (handoff 325)."""
+        now, bombs = self._game_now, self._pest_bombs
+        if position is None or not self._in_styx() or not bombs.live(now, _room_visit(obs)):
+            return False
+        end = LavaView.end(position, move, self.config.dash_distance)
+
+        def way(at):
+            part = min(1.0, max(0.0, at - 0.05) / 0.21)
+            return tuple(a + (b - a) * part for a, b in zip(position, end))
+        return bombs.strikes(now, way, 0.29) > 0
+
     def _safe_dash(self, obs, position, rank) -> int:
         """The first heading by `rank` whose dash and landing are safe, or 0."""
         hazards = nearest_units(obs.get("hero") or {}, [*(obs.get("traps") or ()), *(obs.get("breakables") or ())])
         fuses = _fuse_rows(hazards)
         landing, reach = _landing_rows(hazards), self.config.dash_distance * _LANDING_FRACTIONS[-1]
+        now, bombs = self._game_now, self._pest_bombs
+        if self._in_styx() and bombs.live(now, _room_visit(obs)):
+            first = rank
+
+            def rank(move):
+                """Rather not to where a bomb comes down before he can walk on (handoff 325)."""
+                end = LavaView.end(position, move, self.config.dash_distance)
+                return bombs.strikes(now, lambda at: end, _BOMB_LANDED, (0.0, 0.29)), first(move)
         return next((move for move in sorted(range(1, AIM_SECTORS + 1), key=rank)
                      if (move not in self._failed_moves and self._dash_clear(move - 1, landing)
                          and not self._enters_shot(position, move, DASH)
@@ -11903,9 +11931,10 @@ class HeuristicPolicy:
 
         poison = [_PuddleZone(place, clear, y_scale=scale) for place, clear, scale in self._lying_poison(0.0)]
         inside = any(zone.clearance(position, position) < 1 for zone in poison)
+        bombs = self._pest_bombs if self._pest_bombs.live(now) else None
 
         def burns(way, shielded=(math.inf, math.inf)):
-            """What the beams cost him that way, and the poison lying there."""
+            """What the beams cost him that way, the poison lying there and the bombs coming down."""
             cost = fans.burns(now, way, until, wall, shielded)
             if poison:
                 times = [0.05 * k for k in range(1, math.ceil((until + 1e-9) / 0.05))]
@@ -11913,6 +11942,8 @@ class HeuristicPolicy:
                                    if not shielded[0] <= at <= shielded[1])
                 # The first dose comes at once, unless he has it already.
                 cost += _FAN_DOSE * (spent / _GAS_DOSES + (spent > 0 and not inside))
+            if bombs:  # and the Pests' bombs (handoff 325)
+                cost += _FAN_BOMB * bombs.strikes(now, way, _FAN_AHEAD, shielded)
             return cost
 
         def room(start, move):
@@ -12003,17 +12034,19 @@ class HeuristicPolicy:
         self._combat_approach.interrupt()
         return best, DASH if dash else IDLE
 
-    def _out_of_marks(self, obs, position, movement, button, marks, worth, over, check_walk=None):
+    def _out_of_marks(self, obs, position, movement, button, marks, worth, over, check_walk=None, early=0.0, refused=None):
         """Out from under strikes whose place and time he knows: Theseus' Wrath
         (handoff 274) and the armoured Pest's bombs (275).
 
         `marks.strikes` counts those that hit him on a given way; a dash must
         save `worth` of them, and a walk out of another attack goes on unless
         it costs `over`. As many strikes weighs a way that `check_walk` refuses:
-        it leads into another attack.
+        it leads into another attack (`refused`, if that is to weigh something else).
 
         What he meant to do stays if it costs no strike more than the best way:
-        a swing fits in when he can still leave its marks in time."""
+        a swing fits in when he can still leave its marks in time. With `early`
+        a way that is clear so many seconds sooner is better than one that is
+        just in time, by half a strike."""
         frame = obs.get("room") or {}
         if (button == DASH or frame.get("combat") is not True or obs.get("screen") not in (None, "InGameUI")
                 or self._emergency_move):
@@ -12046,7 +12079,10 @@ class HeuristicPolicy:
                 return lambda at: first(at) if at <= turn_at else after(at)
             least = math.inf
             for move in range(1, AIM_SECTORS + 1):
-                least = min(least, marks.strikes(now, then(move), _WRATH_AHEAD, shielded))
+                hits = marks.strikes(now, then(move), _WRATH_AHEAD, shielded)
+                if early and hits < least:
+                    hits += marks.strikes(now, then(move), _WRATH_AHEAD, shielded, early) and 0.5
+                least = min(least, hits)
                 if not least:
                     break
             return least
@@ -12065,7 +12101,7 @@ class HeuristicPolicy:
             return min((move - wish) % AIM_SECTORS, (wish - move) % AIM_SECTORS) if wish else 0
 
         def other(move):
-            return over if check_walk is not None and not check_walk(move) else 0
+            return (over if refused is None else refused) if check_walk is not None and not check_walk(move) else 0
 
         steps = {move: cost(leg(position, move, 0.05), _WRATH_LEG) + other(move) for move in range(1, AIM_SECTORS + 1)
                  if (move not in self._failed_moves and not self._enters_shot(position, move)
@@ -12098,6 +12134,7 @@ class HeuristicPolicy:
         self.approach_pulse = self._following_approach = False
         self._skirt_trail.clear()
         self._combat_approach.interrupt()
+        self._mark_due = bool(dash)
         return (dash, DASH) if dash else (best, IDLE)
 
     def _splitshot_step(self, obs, position, move, button, check_walk):

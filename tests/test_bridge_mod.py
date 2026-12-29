@@ -2735,7 +2735,7 @@ def test_ground_warning_tracks_one_confirmed_bother_lob(lua, delivery):
                LocationX = locs[7].X + %d, LocationY = ringY - 14 })
       end
     """
-    for owner, off in (("fireEnemy", 60), ("{ ObjectId = 8 }", 0)):  # another place, another thrower
+    for owner, off in (("fireEnemy", 120), ("{ ObjectId = 8 }", 0)):  # another place, another thrower
         lua.execute(end % (owner, off))
         assert len(lua.eval("select(2, AgentBridge.Snapshot()).groundWarnings")) == 1
     lua.execute(end % ("fireEnemy", 14))

@@ -3,11 +3,11 @@ import math
 
 import pytest
 
-from agent.env.actions import ATTACK, DASH, IDLE
+from agent.env.actions import ATTACK, CAST, DASH, IDLE, SPECIAL
 from agent.env.lightning import visible_lightning
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
-from agent.policy.pest_bombs import AIMED, BARREL, HALF_X, HALF_Y, LATEST, SOONEST, PestBombs, flight
+from agent.policy.pest_bombs import AIMED, BARREL, HALF_X, HALF_Y, LATEST, SOONEST, Bomb, PestBombs, flight
 
 VISIT = ("D_Nowhere", 46)
 
@@ -108,18 +108,18 @@ def test_a_ring_without_a_throw_may_come_down_at_any_time_of_the_window():
 
 
 def test_the_window_holds_every_recorded_bomb_of_a_throw_he_did_not_see():
-    """26 recorded ones came down 1.52 to 2.08 s after the throw; the nearest edge of the picture gives 1.2."""
-    assert (SOONEST, LATEST) == (1.2, 2.1)
+    """36 recorded ones came down 1.52 to 2.86 s after the throw; the nearest edge of the picture gives 1.2."""
+    assert (SOONEST, LATEST) == (1.2, 2.9)
 
 
 def test_a_bomb_whose_ring_he_can_no_longer_see_stays_until_its_latest_time():
     bombs = PestBombs()
     seen(bombs, 0.9)
     seen(bombs, 1.0, ((0.0, 0.0), 0.8))
-    for k in range(1, 19):
+    for k in range(1, 27):
         seen(bombs, 1.0 + 0.1 * k, shows=lambda place: False)
         assert bombs.live(1.0 + 0.1 * k)
-    assert bombs.strikes(2.8, still, 1) == 1 and not bombs.live(2.91)
+    assert bombs.strikes(3.6, still, 1) == 1 and not bombs.live(3.71)
 
 
 def test_a_ring_of_another_throw_is_another_bomb():
@@ -331,7 +331,7 @@ def test_the_marker_reaches_the_policy_once_drawn_and_on_the_screen():
         return visible_lightning(rows, hero, view)
 
     assert passed(0.21) == [{"kind": "GrenadierWeapon", "x": 0.0, "y": 0.0, "age": 0.21}]
-    assert passed(2.45) and not passed(0.19) and not passed(2.6)
+    assert passed(2.45) and not passed(0.19) and passed(2.85) and not passed(3.2)
     assert passed(0.5, 1020.0) and not passed(0.5, 1040.0)
     assert not visible_lightning([{"kind": "HarpyLightning", "x": 0.0, "y": 0.0, "age": 0.8}], hero, view)
 
@@ -391,3 +391,214 @@ def test_without_the_picture_a_ring_that_is_not_sent_is_not_gone():
                 del obs["view"]
             policy.act(obs)
         assert policy._pest_bombs.live(0.4) is not pictured
+
+
+@pytest.mark.parametrize("pace", [1.0, 0.92, 1.08])
+def test_a_known_time_outlasts_a_clock_that_drifts(pace):
+    """Live127, D_Combat02 at 2370.6 s: his clock counts whole frames, 0.10 s for 0.11 s of the game, and after
+    half a second a bomb of a throw he saw was one of unknown time (handoff 325)."""
+    bombs, lands = PestBombs(), flight(1000)
+    for look in range(1, 19):
+        game = 0.1 * look
+        now = game * pace
+        throw = [(5, (1000.0, 0.0), game)] if game < 0.45 else []
+        rings = [((-BARREL, 0.0), now - game)] if game >= 0.2 else []
+        seen(bombs, now, *rings, throwers=throw)
+        bomb, = bombs._bombs
+        assert bomb.soonest == bomb.latest
+        if game > 0.5:
+            assert bomb.soonest - now == pytest.approx(lands - game, abs=0.02)
+
+
+def test_a_pair_on_one_spot_stays_two_when_the_first_comes_down():
+    bombs, place = PestBombs(), (0.0, 0.0)
+    for look in range(1, 8):
+        now = 0.1 * look
+        seen(bombs, now, *[(place, at) for at in (0.0, 0.2) if now - at >= 0.2])
+    assert len(bombs._bombs) == 2
+    seen(bombs, 0.8, (place, 0.2))
+    bomb, = bombs._bombs
+    assert bomb.thrown == pytest.approx(0.2)
+
+
+def test_a_long_throw_is_still_awaited_after_the_usual_time():
+    """Live127: the bombs of a Pest 2,000 units off flew for 2.72 to 2.86 s."""
+    bombs = PestBombs()
+    for look in range(1, 26):
+        seen(bombs, 0.1 * look, *([((0.0, 0.0), 0.0)] if look >= 2 else []))
+    assert bombs.strikes(2.5, lambda at: (400.0, 0.0) if at < 0.3 else (0.0, 0.0), 1.0) == 1
+
+
+def test_he_does_not_dash_out_of_a_beam_under_a_bomb(monkeypatch):
+    from agent.policy.snakestones import Fan
+
+    def step(bomb):
+        policy = HeuristicPolicy()
+        for k in range(3):
+            obs = frame(0.1 * k, 0.0, 0.0, "SomeoneElse")
+            if k == 2:
+                policy._fans.fans = {9: Fan(-0.8, 0.2, (0.0, 500.0), [90.0])}
+                monkeypatch.setattr(policy._fans, "observe", lambda *a, **k: None)
+                if bomb is not None:
+                    policy._pest_bombs._bombs = [Bomb(bomb, 0.7, 0.7)]
+                    monkeypatch.setattr(policy._pest_bombs, "observe", lambda *a, **k: None)
+            before = policy._out_of_fans
+            chosen = []
+            monkeypatch.setattr(policy, "_out_of_fans", lambda *a: chosen.append(before(*a)) or chosen[-1])
+            policy.act(obs)
+            monkeypatch.setattr(policy, "_out_of_fans", before)
+        return chosen[-1]
+    move, button = step(None)
+    dx, dy = combat_direction(move - 1)
+    place = 300 * dx, 300 * dy
+    after, button = step(place)
+    dx, dy = combat_direction(after - 1)
+    assert after and after != move
+    assert ((300 * dx - place[0]) / HALF_X) ** 2 + ((300 * dy - place[1]) / HALF_Y) ** 2 > 1
+
+
+def under(policy, place, lands):
+    """`policy` two looks into a fight in the Temple, with one bomb coming down there in `lands` seconds."""
+    for k in range(2):
+        policy.act(frame(0.1 * k, 0.0, 0.0, "SomeoneElse"))
+    policy._pest_bombs._bombs = [Bomb(place, policy._game_now + lands, policy._game_now + lands)]
+    return frame(0.2, 0.0, 0.0, "SomeoneElse"), (0.0, 0.0)
+
+
+def marks(policy, obs, position, move, button, early=0.2):
+    return policy._out_of_marks(obs, position, move, button, policy._pest_bombs, 1, 1, None, early)
+
+
+def test_he_leaves_a_ring_with_time_to_spare():
+    """Live127, D_Combat03 at 2769 s: he left when it was just enough by the reckoning, and his way bent."""
+    policy = HeuristicPolicy()
+    obs, position = under(policy, (0.0, 0.0), 0.85)
+    assert marks(policy, obs, position, 0, IDLE, early=0.0) == (0, IDLE)
+    move, button = marks(policy, obs, position, 0, IDLE)
+    assert move and button == IDLE
+    policy._pest_bombs._bombs[0].soonest = policy._pest_bombs._bombs[0].latest = policy._game_now + 1.2
+    assert marks(policy, obs, position, 0, ATTACK) == (0, ATTACK)
+
+
+def test_a_walk_out_of_another_attack_does_not_go_under_a_bomb():
+    """Live127, D_Combat03 at 2771.7 s: six units outside the ring he turned back 0.16 s before it came down."""
+    policy = HeuristicPolicy()
+    obs, position = under(policy, (-371.0, 24.0), 0.16)
+    policy.reflex_movement = True
+    move, button = marks(policy, obs, position, 5, IDLE)
+    assert button == IDLE and combat_direction(move - 1)[0] > -0.1
+
+
+def test_no_weapon_while_a_dash_carries_him_through_a_bomb():
+    policy = HeuristicPolicy()
+    obs, position = under(policy, (0.0, 0.0), 0.2)
+    move, button = marks(policy, obs, position, 0, IDLE)
+    assert button == DASH and policy._mark_due
+    policy = HeuristicPolicy()
+    obs, _ = under(policy, (0.0, 0.0), 0.2)
+    policy._pest_bombs.observe = lambda *a, **k: None
+    assert int(policy.act(obs)[1]) == DASH and policy._dash_through
+    policy.note_applied_button(DASH)
+    assert int(policy.act(frame(0.3, 200.0, 0.0, "SomeoneElse"))[1]) not in (ATTACK, SPECIAL, CAST)
+
+
+def test_a_dash_out_of_another_blow_rather_lands_clear_of_a_bomb():
+    policy = HeuristicPolicy()
+    obs, position = under(policy, (300.0, 0.0), 0.6)
+
+    def rank(move):
+        return -combat_direction(move - 1)[0]  # to the right if it can
+
+    assert combat_direction(policy._safe_dash(obs, position, rank) - 1)[0] < 0.9
+    policy._pest_bombs._bombs = []
+    assert combat_direction(policy._safe_dash(obs, position, rank) - 1)[0] > 0.9
+
+
+def test_a_bomb_of_the_last_room_turns_no_dash():
+    policy = HeuristicPolicy()
+    obs, position = under(policy, (300.0, 0.0), 0.6)
+    obs["room"]["depth"] = 47
+
+    def rank(move):
+        return -combat_direction(move - 1)[0]
+
+    assert combat_direction(policy._safe_dash(obs, position, rank) - 1)[0] > 0.9
+
+
+def test_any_dash_that_a_bomb_meets_on_its_way_holds_the_weapons_back():
+    policy = HeuristicPolicy()
+    obs, position = under(policy, (300.0, 0.0), 0.2)
+    assert policy._dash_meets_bomb(obs, position, 1)
+    policy._pest_bombs._bombs[0].soonest = policy._pest_bombs._bombs[0].latest = policy._game_now + 0.6
+    assert not policy._dash_meets_bomb(obs, position, 1)
+
+
+def test_a_row_missing_for_one_look_does_not_end_a_bomb_he_knows():
+    bombs = PestBombs()
+    for look in range(1, 12):
+        now = 0.1 * look
+        rings = [((-BARREL, 0.0), now - 0.1 * look)] if look >= 2 and look != 5 else []
+        seen(bombs, now, *rings, throwers=[(5, (1000.0, 0.0), now)] if look < 5 else [])
+        bomb, = bombs._bombs
+        assert bomb.origin is not None and bomb.latest == pytest.approx(flight(1000))
+    seen(bombs, flight(1000) - 0.2)
+    assert not bombs._bombs
+
+
+def through_act(place, lands, monkeypatch=None, meant=None):
+    """What a whole decision makes of one bomb; `meant` stands for the action the rules before it chose."""
+    policy = HeuristicPolicy()
+    obs, position = under(policy, place, lands)
+    monkeypatch.setattr(policy._pest_bombs, "observe", lambda *a, **k: None)
+    seen, real = [], policy._out_of_marks
+
+    def marked(obs, at, move, button, *rest, **more):
+        if meant is not None:
+            move, button = meant
+            policy.reflex_movement = True
+        seen.append(real(obs, at, move, button, *rest, **more))
+        return seen[-1]
+    monkeypatch.setattr(policy, "_out_of_marks", marked)
+    policy.act(obs)
+    return seen[-1], policy, position
+
+
+def test_the_real_call_leaves_early_and_turns_a_walk_under_a_bomb(monkeypatch):
+    (move, button), policy, _ = through_act((0.0, 0.0), 0.85, monkeypatch)
+    assert move and button == IDLE
+    (move, button), policy, _ = through_act((-371.0, 24.0), 0.26, monkeypatch, meant=(5, IDLE))
+    assert button == IDLE and combat_direction(move - 1)[0] > -0.1
+
+
+def test_one_bomb_does_not_drive_him_into_another_attack():
+    """A heading that `check_walk` refuses weighs two bombs, as in 306, though one turns a walk (review of 325)."""
+    policy = HeuristicPolicy()
+    obs, position = under(policy, (0.0, 0.0), 0.6)
+    refuse = policy._out_of_marks(obs, position, 0, IDLE, policy._pest_bombs, 1, 1, lambda move: False, 0.2, refused=2)
+    assert refuse == (0, IDLE)
+    policy = HeuristicPolicy()
+    obs, position = under(policy, (0.0, 0.0), 0.6)
+    assert policy._out_of_marks(obs, position, 0, IDLE, policy._pest_bombs, 1, 1, lambda move: True, 0.2, refused=2)[0]
+
+
+def test_the_hold_after_a_dash_through_a_bomb_ends_with_the_decision():
+    policy = HeuristicPolicy()
+    obs, position = under(policy, (0.0, 0.0), 0.2)
+    assert marks(policy, obs, position, 0, IDLE)[1] == DASH and policy._mark_due
+    policy._stadium_threats(obs, position, [])
+    assert not policy._mark_due
+
+
+def test_out_of_a_beam_he_does_not_walk_under_a_bomb(monkeypatch):
+    from agent.policy import heuristic
+    from agent.policy.snakestones import Fan
+
+    def walk(weight):
+        monkeypatch.setattr(heuristic, "_FAN_BOMB", weight)
+        policy = HeuristicPolicy()
+        obs, position = under(policy, (0.0, -200.0), 0.2)
+        monkeypatch.setattr(HeuristicPolicy, "_protective_dash_ready", False)
+        policy._fans.fans = {9: Fan(policy._game_now - 0.8, policy._game_now, (-500.0, 60.0), [0.0])}
+        return policy._out_of_fans(obs, position, 3, IDLE)[0]
+    assert combat_direction(walk(12.0) - 1)[1] >= -0.1
+    assert walk(0.0) == 3
