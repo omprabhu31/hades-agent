@@ -1,0 +1,25 @@
+# 311: a weapon pressed during a dash ends its protection
+Status: DONE (reopened 2026-12-29 on 316's evidence; built on the hold of 310; the live check is open)
+Owner: Claude (lead)
+
+## Goal
+Dashes that are meant to carry him through a blow must do so.
+
+## Finding
+- live124's first attempt lost 100 of 231 HP to the rings of Hades' stones (five hits; one ring was dodged). Two of the five came 0.08 to 0.12 s after his dash had begun, right after he pressed the cast and the special (`runtime/analysis/311/{dec,fine}.py`).
+- The dash's protection (`RushWeaponInvulnerable`, 0.24 s, `PlayerWeapons.sjson`) is marked `Cancelable = true`.
+- Eight sessions (live115 to live121, live123; 6,695 dashes; `cancel.py`): hits 0.10 to 0.15 s after the order of a dash, without the `BloodMineBlast` hits, which came in long series in live117 whatever he did: nine or ten right after a weapon was pressed at the next decision and two without any press, though only about 22% of dashes are followed by a press so early. That the press is the cause is inferred from this and the game's data; it was not tried by itself.
+
+- Reopened: 316 went through every hit in the Hades fights of live121, live124 and live125. Six hits came 0.11 to 0.21 s after the order of a dash, when it still protects (four rings of his stones, the ring at the change of bars, hands from an urn; 127 HP). After all six dashes a weapon had been pressed at the next or second decision; no hit so soon after a dash came without such a press.
+
+## Change
+`agent/policy/heuristic.py`: after a dash ordered while a blow was due that only a dash gets him through (`_styx_due`, `_spin_due`, `_bull_due`; `_rush_due` has it since 310) no attack, special or cast for 0.25 s after the order. Any other dash is as before: held back after every dash, presses would wait for about 35 s a session (estimated from the count of early presses) to save about two hits.
+
+## Model
+The made-up Hades fight of 281, first bar, with a dash's protection ended by a press (`runtime/analysis/311/fight.py`), HP lost a minute, main and new: 298 (16) and 270 (14) in 16 fights, 266 (13) and 274 (14) in 32 fresh ones; second bar 917 (51) and 896 (48) in 16. Rings of stones 76 and 60, then 69 and 58. Swings landed are the same (55 a minute). **So no gain in the total is shown**; the rule only does no harm there. The model fights with the sword.
+
+## Not done
+Of the other three rings one came from a stone that appeared just outside the area in which he can see one (no date, a limit of the rules), one hit at the end of a dash made for a spin, and one while his dash was spent on the blow before.
+
+## Live check
+`runtime/analysis/311/cancel.py LIVE` counts hits by time since the dash and by press. Pass: over the next three visits to Hades no ring, spin or skull hits within 0.25 s after a dash that was followed by a press. Revert if swings landed or damage a second against Hades or the elite shield Shades falls by a tenth.

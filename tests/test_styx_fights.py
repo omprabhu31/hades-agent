@@ -3,7 +3,7 @@ import math
 
 import pytest
 
-from agent.env.actions import ATTACK, DASH, IDLE
+from agent.env.actions import ATTACK, CAST, DASH, IDLE, SPECIAL
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
 from agent.policy.heuristic import _RangedZone, _StoneRing
@@ -796,3 +796,34 @@ def test_he_begins_no_swing_when_his_dash_is_all_but_back_as_a_ring_arrives():
         return watch.now
     assert due(0.85) and all(left < 260 for left in due(0.85))
     assert not due(3.0)
+
+
+# A weapon pressed during a dash ends its protection (handoff 311) -------------
+
+def pressed_after(monkeypatch, wants, seconds, flag="_styx_due"):
+    """What he presses so long after a dash, when he would like to press `wants`."""
+    policy = HeuristicPolicy()
+
+    def dash(*args):
+        if flag:
+            setattr(policy, flag, True)  # as `_choose` finds it out
+        return 3, DASH, 1
+
+    monkeypatch.setattr(policy, "_choose", dash)
+    act(policy, unit(at=(900.0, 0.0)))
+    assert policy._previous_button == DASH
+    monkeypatch.setattr(policy, "_choose", lambda *args: (0, wants, 1))
+    act(policy, unit(at=(900.0, 0.0)), frames=round(seconds / policy.frame_seconds))
+    return policy._previous_button
+
+
+@pytest.mark.parametrize("flag", ["_styx_due", "_spin_due", "_bull_due", "_rush_due"])
+def test_no_weapon_until_a_dash_through_a_blow_has_done_its_work(monkeypatch, flag):
+    for wants in (ATTACK, SPECIAL, CAST):
+        assert pressed_after(monkeypatch, wants, 0.1, flag) == IDLE
+        assert pressed_after(monkeypatch, wants, 0.2, flag) == IDLE
+        assert pressed_after(monkeypatch, wants, 0.3, flag) == wants
+
+
+def test_after_any_other_dash_he_strikes_at_once(monkeypatch):
+    assert pressed_after(monkeypatch, ATTACK, 0.1, None) == ATTACK
