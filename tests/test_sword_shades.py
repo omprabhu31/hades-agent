@@ -401,3 +401,47 @@ def test_he_casts_from_beside_the_line_he_may_not_enter():
         seen.append((move, button))
     held = [button for move, button in seen[9:14] if not move]
     assert len(held) == 5 and held.count(CAST) >= 2
+
+
+def test_a_cast_beside_one_line_does_not_stand_on_another():
+    """Two Shades: one wave closes his way on, the other is on its way to him (review of 372)."""
+    policy = HeuristicPolicy(infer_stalls=False)
+    target = {"id": 3, "name": "ShadeBowUnit", "x": 0.0, "y": -350.0, "angle": 0.0, "hpFrac": 0.3, "los": True}
+    for tick in range(9):
+        _, button, _ = map(int, policy.act({
+            "room": {"name": "C_Combat09", "depth": 31, "combat": True}, "hud": {}, "elapsed_frames": 2,
+            "enemies": [overhead(tick / 10, x=600.0), target, overhead(tick / 10 + 0.2, x=600.0, y=-80.0) | {"id": 2}],
+            "hero": {"x": 0.0, "y": 0.0, "angle": 90, "hp": 100, "castAmmo": int(tick in (7, 8))}}))
+        assert button != CAST
+
+
+@pytest.mark.parametrize("ready, button", [(True, CAST), (False, IDLE)])
+def test_a_cast_on_a_waves_line_needs_a_dash_to_end_it(monkeypatch, ready, button):
+    policy = HeuristicPolicy(infer_stalls=False)
+    monkeypatch.setattr(HeuristicPolicy, "_protective_dash_ready", property(lambda self: ready))
+    monkeypatch.setattr(HeuristicPolicy, "_choose_combat", lambda *_, **__: (0, CAST, 3))
+
+    def lanes(self, *_):
+        self._cast_crossed = True
+        return [], False
+    monkeypatch.setattr(HeuristicPolicy, "_lout_lanes", lanes)
+    assert look(policy, overhead(0.3))[1] == button
+
+
+def test_the_elites_wave_backwards_leaves_a_moment_later():
+    policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(16):  # 1.05 s after the launch the second wave's middle is 510 out; he stands 530 out
+        look(policy, overhead(tick / 10 + 0.05, x=415.0, angle=0.0, name="ShadeSwordUnitElite"))
+    zones = [zone for zone in policy._lava_ranged if isinstance(zone, _SlamZone)]
+    assert zones and min(zone.clearance((0.0, 0.0), (0.0, 0.0)) for zone in zones) < 1
+
+
+def test_an_overhead_blow_called_off_leaves_no_wave():
+    policy = HeuristicPolicy(infer_stalls=False)
+    idle = {key: value for key, value in overhead(0.0, x=350.0).items() if key != "windup"}
+    for age in (0.25, 0.35, 0.45):
+        look(policy, overhead(age, x=350.0))
+    for _ in range(4):
+        look(policy, idle)
+        assert not any(lane.released for lane in policy._lout_lunges.values())
+    assert not policy._lout_lunges

@@ -1,5 +1,5 @@
 # 372: the sword Shades' overhead blow
-Status: REVIEW (built by a Claude session; not reviewed, not merged)
+Status: REVIEWED twice (Claude, Codex), fixes in; live check open
 Owner: Claude (subagent)
 ## Goal
 The overhead blow of Elysium's sword Shades (`ShadeSwordUnit`, `ShadeSwordUnitElite`) hits him far less. It cost 218 HP in 19 hits in live135 (`runtime/analysis/readout-135/report.md`).
@@ -33,8 +33,15 @@ The overhead blow of Elysium's sword Shades (`ShadeSwordUnit`, `ShadeSwordUnitEl
 - Tried and left out: letting a hold beside the line give way to the walk across an arrow's line. In the reviewer's 15 cases the arrow hit 6 times with it and 5 without.
 - Tests now pin the wave's speed, gain, launch point, start and end.
 - Open, low: two Shades whose lines are 30 degrees apart can still catch him between them.
+## Review (Codex) and the lead's fixes
+- A cast beside one Shade's closed line could stand on the line of a second whose wave the swing's budget had left out: `_cast_crossed` now counts a cast's whole root (0.62 s) and the walk; on the ordinary path such a cast is dropped if no dash is ready to end it.
+- The elite's second wave leaves 0.04 s after the first (`last`): the line is free only behind the later one.
+- A pose that ended without a launch counted as a launch. Now the launch must show (`shown`; it did in all 79 of live134 and live135) and starts the wave's clock.
+- The script that matches hits placed the backward wave 230 units off (`launches2.py` is right). Its counts for live134 and live135 stay 12 and 19; as 45 of all 46 hits were matched before, the base of 45 in 123 can move by one at most.
+- What-if on live134 and live135 (79 launches), before to after these fixes: hits 4 to 4, swings 123 to 118, casts 127 to 125, dashes 35 to 35. Each of the four new tests fails without its fix.
+- Open: one wave of live133 reached its end only 1.77 s after the launch; the rule lets go at 1.36 s.
 ## Live check
-`runtime/analysis/372/extract.py LIVE`, then `launches.py LIVE` (launches and hits). Base 45 hits of 123.
+`runtime/analysis/372/extract.py LIVE`, then `launches2.py LIVE` (launches and hits; give rooms and the share of elites too). Base 45 hits of 123.
 - After 50 launches: pass at 8 or fewer, revert at 17 or more; between them on to 100, then pass at 16 or fewer, else the lead decides.
 - Guard: revert if fights with sword Shades get longer by a quarter without fewer HP lost.
 ## Open

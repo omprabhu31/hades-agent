@@ -742,6 +742,8 @@ class _Lunge:
     y_scale: float = 1.0  # of the floor on which `ways` are laid out
     barrel: float = 0.0  # `along` and the wave count from this far ahead of the unit
     patient: bool = False  # its line does not matter while he could end a swing and still walk off it
+    last: float = 0.0  # of several waves the last leaves so much after the first
+    shown: bool = False  # its launch always shows: a pose that ends without one was called off
 
 
 # A shield Shade's slam (ShadeHunkerDown, handoff 242): 0.37 s after its pose
@@ -762,8 +764,8 @@ _ELITE_SLAM = replace(_SLAM, ways=(-17.0, -8.5, 0.0, 8.5, 17.0), y_scale=0.5)
 # start, so the line is known 0.5 s before. It leaves from 115 ahead of the Shade.
 # The elite sends a second one the other way from that same point, through itself.
 _OVERHEAD = _Lunge("ShadeSword_AttackSwordOverHeadPreAttack", 0.50, 0.42, 1.36, 1.5, 40.0, (-80.0, 980.0),
-                   wave=_Wave(0.0, 30.0, 250.0, 650.0), barrel=115.0, patient=True)
-_ELITE_OVERHEAD = replace(_OVERHEAD, ways=(0.0, 180.0))
+                   wave=_Wave(0.0, 30.0, 250.0, 650.0), barrel=115.0, patient=True, shown=True)
+_ELITE_OVERHEAD = replace(_OVERHEAD, ways=(0.0, 180.0), last=0.04)
 
 
 # Any of them may begin its wind-up anew while the pose stays drawn: it turns, and
@@ -771,6 +773,7 @@ _ELITE_OVERHEAD = replace(_OVERHEAD, ways=(0.0, 180.0))
 # Bloodless, 58 of 396 Louts, 21 of 805 Numbskulls, 152 of 566 Thugs; handoff 241). Every pose was
 # drawn until 0.06 s before the shot or less.
 _LUNGE_TURN = 3.0  # degrees
+_SHOWN_SLACK = 0.1  # after the reckoned launch, for one whose pose has ended but that he has not seen
 _LUNGE_SHIFT = 20.0  # a blow pushes an armoured Thug in its pose: 37 of 264 elites went farther than this
 _LOUT_LUNGE = _Lunge(_LOUT_CUE, _LOUT_CHARGE, _LOUT_SOONEST, _LOUT_RELEASE, _LOUT_AGAIN, _LOUT_HALF_WIDTH, _LOUT_ALONG)
 _LUNGES = {**dict.fromkeys(_LOUTS, _LOUT_LUNGE),
@@ -3230,6 +3233,7 @@ class HeuristicPolicy:
         self._lout_near = False  # one of them matters for this decision
         self._blades = {}  # sword Shades between their wind-up and their second swing
         self._skull_soon = False  # too little time left on a Numbskull's, Thug's or slam's line to swing first
+        self._cast_crossed = False  # a sword Shade's wave would reach him before he had cast and walked off
         self._meg_lunge: tuple[_RangedZone, float] | None = None  # lane and the game time it ends
         self._meg_source: tuple | None = None
         self._alecto_source: tuple | None = None
@@ -5680,6 +5684,14 @@ class HeuristicPolicy:
                 lane.place = None  # out of view: the lane stands until its time is over
             if louts.get(key) and now >= lane.fires and not lane.released:
                 lane.fires = now + self._decision_seconds
+            if lunge.shown and louts.get(key) is False and not lane.released:
+                if shots.get(key, -math.inf) >= lane.began:
+                    lane.fires = shots[key]  # the wave's clock starts where he saw it leave
+                elif now >= lane.fires + _SHOWN_SLACK:
+                    del self._lout_lunges[key]  # called off
+                    continue
+                else:
+                    continue  # the pose ends a moment before the launch
             if louts.get(key) is False and now < lane.fires:
                 if lane.late or now - lane.began >= lunge.soonest or shots.get(key, -math.inf) >= lane.began:
                     # Nobody saw how long the pose had lasted, or it was a
@@ -5691,26 +5703,29 @@ class HeuristicPolicy:
                     continue
             if louts.get(key) is False and lunge.wave and not lane.released:
                 lane.released, lane.late = True, False  # he saw the slam
-            if now >= lane.fires + lunge.release:
+            if now >= lane.fires + lunge.release + lunge.last:
                 del self._lout_lunges[key]
         if position is None:
             return [], False
         near, urgent = [], False
         reach = max(self.config.dash_distance * _LANDING_FRACTIONS[-1],
                     _HERO_SPEED * self._decision_seconds + COMBAT_GUARD_STEP)
-        self._skull_soon = False
+        self._skull_soon = self._cast_crossed = False
         for key, lane in self._lout_lunges.items():
             zone, comes = lane.zone, lane.fires - now
             if (wave := _ALL_LUNGES[key[1]].wave) is not None:
                 # Behind the wave the line is free again, for all of his own size.
                 size = max(_hero_half_width((across[1], across[0])) for across in zone.normals)
                 near_by = zone.margin - size
+                gone = lane.fires + _ALL_LUNGES[key[1]].last  # the line is free behind the last of them
                 began = max(0.0, comes) if not lane.late else 0.0  # the soonest that it can leave
                 comes = began + wave.reaches(math.dist(zone.origin, position) - size) + min(0.0, comes)
-                zone = replace(zone, near=max(zone.near, wave.tail(now - lane.fires) + near_by), left=comes,
-                               landed=max(zone.near, wave.tail(now + _SLAM_DASHED - lane.fires) + near_by))
+                zone = replace(zone, near=max(zone.near, wave.tail(now - gone) + near_by), left=comes,
+                               landed=max(zone.near, wave.tail(now + _SLAM_DASHED - gone) + near_by))
             gap = zone.clearance(position, position)
             walk = max(0.0, 1 - gap) * zone.margin / _HERO_SPEED + self._decision_seconds
+            if _ALL_LUNGES[key[1]].patient and gap < 1:
+                self._cast_crossed |= comes <= walk + _CAST_ROOT_SECONDS + self._decision_seconds
             if _ALL_LUNGES[key[1]].patient and comes > walk + _SWING_ROOTS + self._decision_seconds:
                 continue
             if gap < 1:
@@ -11578,7 +11593,7 @@ class HeuristicPolicy:
             # The ordinary lava guard still tries dry forward headings first.
             self._ranged_magma_check = magma_crossing_clear
             return None
-        if (preferred is not None and button == CAST and not exposed and not self._skull_soon
+        if (preferred is not None and button == CAST and not exposed and not self._skull_soon and not self._cast_crossed
                 and all(isinstance(zone, _SlamZone) for zone in threats)):
             return 0, CAST, preferred_aim  # only the way on is closed: he may cast from beside the line
         return 0, IDLE, preferred_aim
@@ -13949,6 +13964,8 @@ class HeuristicPolicy:
                 if not any(zone is mine and zone.clearance(position, position) >= 1 for mine in styx_zones))
             preferred = self._choose_combat(obs, hero, hud, position, facing, goals, hazards, fuses, lava,
                                             combined=crowded, adjacent=adjacent, threats=targets)
+        if self._cast_crossed and preferred[1] == CAST and not self._protective_dash_ready:
+            preferred = preferred[0], IDLE, preferred[2]  # nothing would end the cast before the wave is there
         if self._pool_step is not None:
             self._crossing = self.reflex_movement = True  # checked against all of these: no dodge, no sidestep
         elif ranged or self._shot_zones or shield_spins or urns:
