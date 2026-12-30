@@ -3446,7 +3446,7 @@ def test_a_fought_room_stops_approaching_at_the_cap(monkeypatch, tmp_path):
     assert any("locked room: exit still locked" in line and "room watchdog" in line for line in printed), printed
 
 
-def _thanatos_after_the_cap(monkeypatch, tmp_path, stands):
+def _thanatos_after_the_cap(monkeypatch, tmp_path, stands, view=None, others=()):
     """The places where he was approached, and what was logged; `stands`: how far he has moved, and for how many looks."""
     import json
 
@@ -3462,10 +3462,12 @@ def _thanatos_after_the_cap(monkeypatch, tmp_path, stands):
         for _ in range(looks):
             scene = _thanatos_room()
             scene["npcs"][0]["x"] -= moved
+            scene["npcs"] += others
+            scene["view"] = view or {"x": 7700.0, "y": 8780.0, "halfWidth": 1129, "halfHeight": 635}
             frames.append((len(frames) + 1, scene))
     _, printed = _run_loop_on(monkeypatch, tmp_path, frames, rec=_fight_rec(tmp_path, []), env=_FightEnv(),
                               episode_fn=_fight,
-                              macro={"talk_to": lambda *a, **k: talks.append(round(8227.9 - a[1])) or False,
+                              macro={"talk_to": lambda *a, **k: talks.append(round(8227.9 - a[1]) if a[0] == 1000001 else a[0]) or False,
                                      "hero_xy": lambda: (0.0, 0.0)})
     log = tmp_path / "stalls.jsonl"
     return talks, [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else [], printed
@@ -3483,6 +3485,22 @@ def test_a_character_who_moves_after_the_cap_is_approached_once_more(monkeypatch
     assert talks == [0] * cap + ([second] * cap if second else []), printed
     assert [row["event"] for row in logged] == (["talk_renewed"] if second else [])
     assert sum("exit still locked" in line for line in printed) == (2 if second else 1)
+
+
+def test_only_one_seen_where_he_now_stands_is_approached_again(monkeypatch, tmp_path):
+    # Nobody knows that he has moved while he is out of the picture (Codex' review).
+    import scripts.run_agent as ra
+    far = {"x": 9000.0, "y": 8780.0, "halfWidth": 1129, "halfHeight": 635}
+    talks, logged, printed = _thanatos_after_the_cap(monkeypatch, tmp_path, [(0, 20), (824, 60)], view=far)
+    assert talks == [0] * ra.MAX_STORY_APPROACHES and not logged, printed
+
+
+def test_the_second_round_is_for_the_one_who_moved(monkeypatch, tmp_path):
+    import scripts.run_agent as ra
+    other = {"id": 5, "x": 100.0, "y": 0.0, "usePrompt": False}  # nearer to the hero
+    talks, _, printed = _thanatos_after_the_cap(monkeypatch, tmp_path, [(0, 20), (824, 60)], others=[other])
+    cap = ra.MAX_STORY_APPROACHES
+    assert sorted(set(talks[:cap])) == [0, 5] and talks[cap:] == [824] * cap, printed
 
 
 def test_a_teleport_between_two_approaches_counts_too(monkeypatch, tmp_path):

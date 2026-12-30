@@ -29,6 +29,7 @@ from agent.env.observations import WEAPON_NAMES
 from agent.env.combat import (
     DEATH_DEFIANCE_GRACE_S, EnemyProgress, death_defiance_pending, hero_damage, step_limit,
 )
+from agent.env.lightning import cue_box, in_box
 from agent.input import Action, Controller
 from agent.input.controller import InputOverride, InputStopped
 from agent.input.quartz import FocusUnavailable, GameWindowNotFound, QuartzBackend, focus_game, hid_idle_seconds
@@ -743,6 +744,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
         tried_npcs: dict = {}
         npc_places: dict = {}  # character id -> where he stood at the first approach in this room
         npc_renewed = None  # the fought room whose approaches were given once more
+        npc_again = None  # the character who had moved
         npc_still: dict = {}  # character id -> where he stands now and since when, once the approaches are spent
         npc_cap_logged = None  # the fought room whose approach cap was reported
         rec.start_capture()  # one capture for the whole run, before the House exit (review)
@@ -1671,7 +1673,9 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                 at = n["x"], n["y"]
                                 if npc_still.get(n.get("id"), (None,))[0] != at:
                                     npc_still[n.get("id")] = at, clock
+                            # Only one drawn where he now stands: nobody sees more.
                             moved = next((n for n in npcs if n.get("id") in npc_places
+                                          and (n.get("usePrompt") or in_box(cue_box(None, o.get("view")), (n["x"], n["y"])))
                                           and math.dist(npc_places[n["id"]], (n["x"], n["y"])) > TALK_RING_MOVED
                                           and clock - npc_still[n["id"]][1] >= NPC_SETTLES_S), None)
                             if npc_renewed != key and moved:
@@ -1680,6 +1684,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                          depth=room.get("depth"), approaches=sum(tried.values()),
                                          before=npc_places[moved["id"]], after=(moved["x"], moved["y"]))
                                 npc_renewed, npc_cap_logged = key, None
+                                npc_again = moved["id"]
                                 tried.clear()
                                 continue
                             # A fought room: stop approaching and leave the stop
@@ -1691,7 +1696,9 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                 npc_cap_logged = key
                             time.sleep(0.2)
                             continue
-                        npc = min(npcs, key=rank)
+                        # The second round is for the one who moved.
+                        again = [n for n in npcs if npc_renewed == key and n.get("id") == npc_again]
+                        npc = min(again or npcs, key=rank)
                         npc_places.setdefault(npc.get("id"), (npc["x"], npc["y"]))
                         print(label + ": approaching character", npc.get("id"), flush=True)
                         if (room.get("name") == PATROCLUS_ROOM and not macro.nectar_given
