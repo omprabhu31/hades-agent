@@ -347,3 +347,20 @@ def test_leaning_on_an_edge_beside_a_scrap_of_floor_he_is_still_on_the_floor():
     crystals = FarCrystals()
     assert crystals.out_of_reach(1, grid, (1100, 580), [({"name": "HeavyRangedForked"}, FAR)])
     assert len(crystals._floor) > far_crystals.SCRAP
+
+
+def test_he_does_not_hide_in_the_middle_of_poison():
+    crystals = known((250.0, 620.0))
+    cell = crystals._cell((250.0, 620.0))
+    centre = planner.centre(cell)
+    assert crystals._shelter(cell, [(1550.0, -260.0)])
+    what, steps = way(crystals, 0.0, centre, zones=[(*centre, 250.0, 0.65)])
+    assert what == "hide" and steps
+    assert crystals._cell(steps[-1]) not in crystals._inside((*centre, 250.0, 0.65))
+
+
+def test_a_stone_gone_before_he_gets_there_is_given_up():
+    start, stone = (1550, 60), (650, 350)
+    crystals = known(start)
+    assert way(crystals, 0.0, start, stones=[(stone, 20.0)])[0] == "fetch"
+    assert way(crystals, 18.0, start, stones=[(stone, 2.0)])[0] == "hide"

@@ -1,5 +1,5 @@
 # 380: a Snakestone out over a pit
-Status: IN PROGRESS (implemented, to be reviewed)
+Status: DONE, reviewed by a fresh Claude session and a fresh Codex session (merge after fixes, taken); live check open
 Owner: Claude (implementer), Claude lead
 ## Goal
 A Snakestone that hangs over a pit, beyond the reach of his sword, no longer stays alive for most of a minute while its beams burn him.
@@ -130,3 +130,8 @@ A fresh Claude session, range 7e6d1673..460a435b, scripts in `runtime/analysis/3
 ### Uncertain
 - The recorded hero does not go where the rule sends him, so the replay cannot show the longer cover; only the simulated floor does.
 - A crystal that dies unseen, by a stone still in it, now costs him up to 45 s under cover instead of 18.
+
+## Second review (a fresh Codex session, 30 December)
+Taken by the lead, tested, not re-reviewed:
+- The search took the cell he stands on for a shelter though poison lay on it. Now no way ends in a danger he knows; it may still begin in one.
+- A way already chosen went on to a stone that the game would give back before he got there. Now the time left counts for it too.

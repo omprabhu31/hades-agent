@@ -122,7 +122,7 @@ class FarCrystals:
             way = [start] if what == "hide" and start not in shut and self._covered(start, crystals) else None
             if way is None and self._goal is not None and self._goal[0] == what and fits(self._goal[1]):
                 goal = self._goal[1]
-                way = self._search(start, goal.__eq__, shut, goal)
+                way = self._search(start, goal.__eq__, shut, goal, limit=near)
             if way is None:
                 way = self._search(start, fits, shut, limit=near)
             if way is None:
@@ -202,7 +202,7 @@ class FarCrystals:
             if cell in done:
                 continue
             done.add(cell)
-            if (cell not in shut or cell == start) and fits(cell) and (
+            if cell not in shut and fits(cell) and (
                     limit is None or cost[cell] * planner.CELL <= PACE * limit[cell]):
                 way = [cell]
                 while before[way[-1]] is not None:
