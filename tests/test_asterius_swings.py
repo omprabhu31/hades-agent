@@ -708,9 +708,12 @@ def test_a_wind_up_drawn_too_long_for_the_short_pair_is_the_long_one(traits, slo
 
 def test_a_late_pose_does_not_turn_a_pair_that_has_swung():
     policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(16):
+        act(policy, pair(tick / 10, x=700.0), view=0, traits=STRIKE)
     leapt(policy, 1.13, x=700.0)
     for tick in range(5):
         act(policy, bull(x=700.0, pose=SWING, ago=tick / 10), view=0, traits=STRIKE)
+    assert policy._bull_pair.strikes == _BULL_LATE_PAIR
     policy._bull_pair.axis = 0.0  # its first swing has come
     act(policy, bull(x=700.0, pose=SWING, ago=0.5), view=0, traits=STRIKE)
     assert policy._bull_pair.strikes == _BULL_LATE_PAIR
