@@ -241,6 +241,7 @@ def main(argv):
         for run in RUNS:
             path = logs / f"{run}.jsonl"
             if not path.exists():
+                print("skipped, no such log (packed as .zst?):", path.name)
                 continue
             actions = inputs(checkout, run)
             rooms = None if control else set(FURY_ROOMS)

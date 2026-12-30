@@ -25,7 +25,7 @@ The hero stands in the real gaps of the beam fan of her enraged lunge.
 
 ## Live check
 
-Lunges in the last quarter of her bar. After 40 lunges: 0.45 fan hits a lunge or fewer (base 0.68, 42 in 62); revert at 0.68 or more, or at 0.35 hits by her body a lunge (base 0.19). The geometry is judged over all lunges, misses included (`runtime/analysis/350/review-claude/`), never by the share of hits it explains: once he keeps out of the lanes, the hits left are those they do not explain.
+Lunges in the last quarter of her bar. After 40 lunges: 0.45 fan hits a lunge or fewer (base 0.68, 42 in 62); revert at 0.68 or more, or at 0.35 hits by her body a lunge (base 0.19); between 0.45 and 0.68 go on to 80 lunges. About six sessions for 40. The geometry is judged over all lunges, misses included (`runtime/analysis/350/review-claude/`), never by the share of hits it explains: once he keeps out of the lanes, the hits left are those they do not explain.
 
 ## Open
 
@@ -43,6 +43,13 @@ Log-likelihood over every 0.1 s after a fan, misses included (higher is better):
 
 - 125 is better by 39.7 over 14 sessions when the distance is chosen on the other sessions, and covers 92 of 97 first-hit places against 85. It is an effective value: it trades off against the bolts' delay and angle. Taken: 125.
 - 147 never fitted the starting point, and live089 does not contradict this.
-- Closed loop over 91 lunges with the lanes at 150: fan contacts a lunge 0.80 to 0.32 if the true point is at 125, but 0.13 to 0.68 if the old geometry were right; hits by her body 0.52 to 0.40; dashes 0.44 to 0.52 (change -0.04 to 0.20). Not rerun with the lanes at 125.
+- Closed loop over 91 lunges: fan contacts a lunge 0.80 to 0.32 with the lanes at 150 and to 0.20 at 125, if the true point is at 125, but 0.13 to 0.68 (lanes at 150) if the old geometry were right. Dashes 0.44 to 0.52 at 150 and to 0.59 at 125. Its gain in hits by her body does not hold, see the second review.
 - Corrected by the lead: 125, the revert rule above, and `tests/offline_alecto_fan_replay.py`, which still scored by the old geometry (not rerun). `tests/test_alecto.py` at 125: 82 passed.
 - Open: the live089 test checks only the moment of release, not the flight of the later volleys. Not measured: whether he walks into the saws more often.
+
+## Second review (Claude, 30 December, of the version with 125): merge
+
+- Its own closed loop, with walls and the recorded saws, 71 lunges of 11 sessions, 4 seeds, a lunge: fan contacts 0.78 to 0.27 if the point is at 125, 0.76 to 0.31 if at 150, but 0.31 to 0.61 if the old geometry were right. Homing-saw hits 1.23 to 1.14 (change -0.22 to 0.03), swings 0.45 to 0.51 (-0.14 to 0.27), dashes 0.62 to 0.78 (0.06 to 0.25).
+- Hits by her body: no measurable change (0.17 to 0.155, change -0.08 to 0.08) with the game's offset box; the first review's model had it symmetrical.
+- The live check catches harm but is weak on benefit: at an unchanged rate it passes in 6% and reverts in 51%; at the model's rate it passes in 98%.
+- Corrected by the lead: the claims above, the rule for a result between the limits, and the offline replay now names the logs it skips (two of its runs are packed). The replay was not run.
