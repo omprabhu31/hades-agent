@@ -74,7 +74,7 @@ def test_it_goes_at_a_wall_on_its_bent_path(grid):
 
     def meets(a, b, *, kind=None):
         walls.append((a, b))
-        return [1] if min(a[0], b[0]) <= -100 <= max(a[0], b[0]) else []
+        return [{"kind": "_Impassable_Tile64Iso"}] if min(a[0], b[0]) <= -100 <= max(a[0], b[0]) else []
     grid._intersecting_polygons = meets
     rows = game.until(12)
     assert any(rows.values()) and not any(seen and seen[0]["x"] > -75 for seen in rows.values())
