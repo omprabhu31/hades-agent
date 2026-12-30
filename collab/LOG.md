@@ -1092,3 +1092,6 @@
 - 2026-12-30 (lead): 381 built by a Claude session (cc42be2c): a bar at 0 taken as full, and turning room on both sides of each beam. First review (a fresh Claude session): merge after fixes, a dash across the beam he faces along; with the author.
 - 2026-12-30 (lead): second reviews by fresh Codex sessions of 358, 378, 379, 380 and 381: all merge after fixes; taken, merged. Hades' other blows are now timed right with his bar at 0. Suite 6,738 passed.
 - 2026-12-30 (lead): live140 started at 16:21 UTC (seed 145, commit dac5218d), approved by the user.
+- 2026-12-30 (lead): live140 done at 17:41 UTC, cut short by a macOS prompt over the game: 56 of 59 fights, 2 deaths, 2,490 HP. Profile1 unchanged.
+- 2026-12-30 (lead): the user gave a free hand until 10:00 on 31 December. live141 started at 23:09 UTC (seed 146, commit dac5218d).
+- 2026-12-30 (lead): 382 (macOS prompts) built and reviewed by fresh Codex and Claude sessions; 383 (a key the game still holds) built, in review; 384 and 385 begun by Codex sessions.
