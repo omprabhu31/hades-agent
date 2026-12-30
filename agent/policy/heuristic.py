@@ -14,7 +14,7 @@ from agent.env.actions import AIM_RADIUS_FRACTION, AIM_SECTORS, ATTACK, CALL, CA
 from agent.env.last_seen import LastSeen, SEARCH_ID, SEARCH_NAME, boss_bars
 from agent.env.camera_view import CueView, cue_in_view, EDGE_MARGIN as _VIEW_EDGE_MARGIN, on_screen as _in_view
 from agent.env.lightning import EDGE_HEIGHT, cue_box, in_box, landing_box, picture
-from agent.env.shot_view import BOX
+from agent.env.shot_view import BOX, chilled, unmeasured_slow
 from agent.macro import planner, styx as temple, walkgraph
 from agent.macro.planner import blast_shape as _blast_shape
 from agent.env.navigation import COMBAT_GUARD_STEP, COMBAT_WALK_STEP, CombatApproach, LavaView, combat_direction, lava_escape_zones
@@ -2030,6 +2030,9 @@ _BULL_COMBO = 6.0  # no combo lasts longer
 _BULL_HITS = 0.2
 _BULL_REACH = 390.0
 _BULL_LUNGE = 205.0
+# A dash out of the marks of Theseus' god: protected from and until when, with a
+# little to spare, and until when after the order a mark counts against its landing.
+_MARK_COVER, _MARK_LANDED = (0.07, 0.27), 0.6
 _BULL_CLEAR = 560.0  # from him at the first swing: its lunge and reach
 _BULL_BEHIND = 0.0  # the arc covers a little of his back, but he lunges away from it
 _BULL_CLOSE = 220.0  # within this a dash through him ends behind him
@@ -3167,6 +3170,8 @@ class HeuristicPolicy:
         self._lout_lunges: dict[tuple, _LoutLane] = {}
         self._shield_spins: dict[int, _ShieldSpin] = {}
         self._chills = False  # he holds a boon of Demeter's
+        self._god_marks, self._marks = GodMarks(), None  # of Theseus' god: all he remembers, and those in reach
+        self._marks_chilled = self._marks_unknown = False  # what his boons do to their time
         self._shield_rests: dict[int, float] = {}  # until when a pose is left over from the last attack
         self._raker_chains: dict[tuple, _RakerChain] = {}
         self._lout_near = False  # one of them matters for this decision
@@ -4136,6 +4141,8 @@ class HeuristicPolicy:
         if "traits" in hud:
             self._piercing_wave = any(trait.get("name") == "SwordThrustWaveTrait" for trait in hud["traits"])
             self._chills = any((trait.get("name") or "").startswith("Demeter") for trait in hud["traits"])
+            self._marks_chilled = chilled(hud["traits"])
+            self._marks_unknown = unmeasured_slow(hud["traits"])
             # Visible boon tray. Absent traits leave the base stone's range.
             if any(trait.get("name") == "AphroditeRangedTrait" for trait in hud["traits"]):
                 self._cast_reach = min(self.config.cast_max, self.config.crush_cast_max)
@@ -4287,6 +4294,7 @@ class HeuristicPolicy:
             self._on_bank(position)
         self._narrow_stuck_bank(raw_obs, position)
         self._sword_opening = None
+        self._see_god_marks(raw_obs, position)
         movement, button, aim = chosen_action = self._choose(raw_obs, hero, hud, position)
         planned_pulse = (movement, button) if self._following_approach and self.approach_pulse else None
         search_hold = self._following_approach and self._combat_approach.escalation_holding
@@ -4525,14 +4533,12 @@ class HeuristicPolicy:
                 dodging |= (movement, button) != meant  # no Call now
             elif (not self._call_protected and not dodging and not off_spears and not self._throw_due
                   and not (self._bull_near or self._rush_near or self._spin_due)
-                  and raw_obs.get("groundWarnings")):
-                marks = GodMarks(raw_obs["groundWarnings"], position, _HERO_SPEED, self.config.dash_distance)
-                if marks.near:
-                    meant = movement, button
-                    movement, button = self._out_of_marks(
-                        raw_obs, position, movement, button, marks, 1, 1, check_walk, refused=len(marks.marks) + 1,
-                        ahead=1.5, dash_clear=self._dash_off_the_pair(raw_obs, position))
-                    dodging |= (movement, button) != meant
+                  and self._marks is not None and self._marks.near):
+                marks, meant = self._marks, (movement, button)
+                movement, button = self._out_of_marks(
+                    raw_obs, position, movement, button, marks, 1, 1, self._walk_off_the_pair(raw_obs, position, check_walk),
+                    refused=len(marks.marks) + 1, ahead=1.5, dash_clear=self._dash_off_the_pair(raw_obs, position))
+                dodging |= (movement, button) != meant
         if position is not None and self._in_styx():
             bombs = self._pest_bombs
             if not self._call_protected and bombs.live(self._game_now):
@@ -7497,6 +7503,53 @@ class HeuristicPolicy:
             return zone
         return replace(zone, normals=(((zone.origin[1] - position[1]) / gap, (position[0] - zone.origin[0]) / gap),))
 
+    def _see_god_marks(self, obs, position):
+        """The marks of Theseus' god that can reach him (handoffs 342 and 354)."""
+        self._marks = None
+        if self._frame_room[0] != _STADIUM:
+            return
+        shown = self._cue_view.box if picture(obs.get("view")) else None
+        # What else slows Theseus or his shots was not measured: no marks then.
+        self._god_marks.observe(_room_visit(obs), self._game_now, () if self._marks_unknown else obs.get("groundWarnings"),
+                                chilled=self._marks_chilled, in_view=lambda place: in_box(shown, place))
+        if position is not None and not self._call_protected:
+            marks = self._god_marks.around(self._game_now, position, _HERO_SPEED, self.config.dash_distance)
+            self._marks = marks if marks.marks else None
+
+    def _marks_after_dash(self, position, move, until=_MARK_LANDED):
+        """How many marks of Theseus' god strike him within `until` seconds of a dash ordered now, if he then runs on."""
+        if self._marks is None:
+            return 0
+        dx, dy = combat_direction(move - 1)
+
+        def way(at):
+            gone = self.config.dash_distance * min(1.0, max(0.0, at - 0.05) / 0.21) + _HERO_SPEED * max(0.0, at - 0.26)
+            return position[0] + dx * gone, position[1] + dy * gone
+        return self._marks.strikes(self._game_now, way, until, _MARK_COVER)
+
+    def _pair_bodies(self, obs):
+        """Theseus and Asterius as far as he sees them, with the room their bodies need."""
+        return [_RangedZone(unit_position(enemy), _PAIR_BODIES[enemy["name"]]) for enemy in obs.get("enemies") or ()
+                if enemy.get("name") in _PAIR_BODIES and unit_position(enemy) is not None
+                and not enemy.get("lastSeen")  # a bar that looks empty may be a living one's: the dead have no row
+                and (not self._cue_view.lost_sight(enemy.get("id")) or self._cue_view.drawn(unit_position(enemy)))]
+
+    def _walk_off_the_pair(self, obs, position, check_walk):
+        """`check_walk`, and that a walk out of a mark leads into nothing of the
+        pair's that he is clear of, no deeper into what he stands in, and not up to either body."""
+        zones = self._stadium_zones + self._pair_bodies(obs)
+        if self._stadium_spear is not None and self._stadium_spear.flight is not None and self._game_now <= self._stadium_spear.flight_until:
+            zones.append(self._stadium_spear.flight)
+        stood = [min(1.0, zone.clearance(position, position)) for zone in zones]
+        stride = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds)
+
+        def clear(move):
+            end = LavaView.end(position, move, stride)
+            return ((check_walk is None or check_walk(move))
+                    and all(zone.clearance(position if gap >= 1 else end, end) >= gap - 1e-6
+                            for zone, gap in zip(zones, stood)))
+        return clear
+
     def _dash_off_the_pair(self, obs, position, *, spin=True):
         """Whether a dash keeps clear of all that Theseus and Asterius do, and
         of both bodies (handoff 345). For a dash that is not meant for them.
@@ -7527,10 +7580,7 @@ class HeuristicPolicy:
                 place = self._theseus_place
                 zones.append(_stadium_lane(place, math.atan2(line[1], -line[0]),
                                            max(_SPEAR_RANGE, math.dist(place, position) + _SPEAR_BEHIND), _SPEAR_WIDTH))
-        bodies = [_RangedZone(unit_position(enemy), _PAIR_BODIES[enemy["name"]]) for enemy in obs.get("enemies") or ()
-                  if enemy.get("name") in _PAIR_BODIES and unit_position(enemy) is not None
-                  and not enemy.get("lastSeen")  # a bar that looks empty may be a living one's: the dead have no row
-                  and (not self._cue_view.lost_sight(enemy.get("id")) or self._cue_view.drawn(unit_position(enemy)))]
+        bodies = self._pair_bodies(obs)
         stood = [zone.clearance(position, position) for zone in zones]
         beside = [min(1.0, body.clearance(position, position)) for body in bodies]
 
@@ -10811,7 +10861,8 @@ class HeuristicPolicy:
                         or any(zone.clearance(end, end) < 1 for zone, _ in others)):
                     continue
                 space = min(theseus_spin.room(end, boss) for boss in bosses)
-                options.append((space >= 1, round(space, 2), free, math.cos((move - 1 - away) * SECTOR_ANGLE), move))
+                options.append((space >= 1, -self._marks_after_dash(position, move), round(space, 2), free,
+                                math.cos((move - 1 - away) * SECTOR_ANGLE), move))
             return max(options)[-1] if options else None
 
         def bull_plan(way):
@@ -10838,8 +10889,13 @@ class HeuristicPolicy:
                 ends = [endpoint(move, self.config.dash_distance * part) for part in _LANDING_FRACTIONS]
                 return all(zone.clearance(end, end) >= 1 for zone, _ in others for end in ends)
 
+            def struck(shield):
+                """The marks of Theseus' god on a way, with a dash's protection from and until when."""
+                return None if self._marks is None else lambda along, until: self._marks.strikes(now, along, until, shield)
+
+            now = self._game_now
             if way is bull_sweep.dash:
-                free, move = way(position, swings, clear, allowed=dashes)
+                free, move, _ = way(position, swings, clear, allowed=dashes, struck=struck(_MARK_COVER))
                 return free > 0, move
             since = self._since_dash()
             place, wait, cover = (lambda at: position), 0.0, None
@@ -10847,7 +10903,7 @@ class HeuristicPolicy:
                 cover = tuple(at - since for at in bull_sweep.COVER)
                 if self._dash_move:
                     place, wait = bull_sweep.dashed(position, self._dash_move, since, clear)
-            free, move = way(place, swings, clear, wait=wait, cover=cover, allowed=walks)
+            free, move, _ = way(place, swings, clear, wait=wait, cover=cover, allowed=walks, struck=struck(cover))
             return free > 0, move
 
         def through_launch_open(spin):
@@ -10900,10 +10956,12 @@ class HeuristicPolicy:
                 return None
             length = self._spin_chill.length(self._game_now)
             off_the_pair = self._dash_off_the_pair(obs, position, spin=False)
+            stays = self._marks.strikes(self._game_now, lambda at: position, _MARK_LANDED) if self._marks is not None else 0
 
             def allowed(move):
                 end = theseus_spin.reach(position, move, length, floor_clear)
                 return (no_gap(move, length) and _beam_step_clear(position, end, zones, fuses) and off_the_pair(move)
+                        and self._marks_after_dash(position, move) <= stays  # into no mark of his god's
                         and all(zone.clearance(end, end) >= 1 for zone in threats if zone is not spin))
 
             free, move = theseus_spin.through(position, spin.origin, left, floor_clear, length, allowed=allowed)

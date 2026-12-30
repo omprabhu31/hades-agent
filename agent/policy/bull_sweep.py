@@ -113,37 +113,45 @@ def dashed(position, move, since, clear=None):
     return lambda at: line(DASH * (at - max(0.0, DASH_LAG - since)) / DASH_SECONDS), left
 
 
-def walk(way, swings, clear=None, *, wait=0.0, cover=None, second=None, allowed=None):
+def walk(way, swings, clear=None, *, wait=0.0, cover=None, second=None, allowed=None, struck=None):
     """The best walk out of what is left of the pair: how far the wedge misses him,
-    and the heading (0: he may as well stay). Until it begins, `wait` seconds from
-    now, he goes along `way`. Of equal walks the one that keeps him nearest to
-    Asterius, so that he can go on fighting."""
-    start = way(wait)
+    the heading (0: he may as well stay) and the marks that strike him. Until it
+    begins, `wait` seconds from now, he goes along `way`. Of equal walks the one that
+    keeps him nearest to Asterius, so that he can go on fighting.
+
+    `struck(way, until)`: how many marks of Theseus' god strike him on a way (handoff
+    354). Of the walks that the wedge misses, one that fewer of them strike goes
+    first: a mark costs 7 to 10 health, the axe 18."""
+    start, end = way(wait), swings.lefts[1] + SWEEP
     stays = swings.miss(way, cover, second=second)
-    if stays >= ENOUGH:
-        return stays, 0
-    end, best = swings.lefts[1] + SWEEP, (stays, math.inf, 0)
+    marked = struck(way, end) if struck is not None else 0
+    if stays >= ENOUGH and not marked:
+        return stays, 0, 0
+    best = stays > 0, -marked, stays, math.inf, 0
     him = swings.place(end)
     for move in range(1, AIM_SECTORS + 1):
         if allowed is not None and not allowed(move):
             continue
         line = _way(start, move, WALK * max(0.0, end - wait), clear)
-        free = ENOUGH
+        free, marked = ENOUGH, 0
         for late in (_WAIT, 2 * _WAIT):
             def walked(at, begins=wait + late):
                 return way(at) if at < wait else line(WALK * (at - begins))
             free = swings.miss(walked, cover, free, second)
-            if free < max(best[0], 1.0):
+            if free < 1.0 or not best[1] and free < best[2]:
                 break
+            if struck is not None:
+                marked = max(marked, struck(walked, end))
         else:
             if not swings.past_body(walked, wait, end):
-                best = max(best, (free, -math.dist(line(math.inf), him), move))
-    return best[0], best[2]
+                best = max(best, (True, -marked, free, -math.dist(line(math.inf), him), move))
+    return best[2], best[4], -best[1]
 
 
-def dash(position, swings, clear=None, *, allowed=None):
+def dash(position, swings, clear=None, *, allowed=None, struck=None):
     """The heading of a dash ordered now that takes him out of the pair, if he then
-    walks: how far it misses him, and the heading (0: none does)."""
+    walks: how far it misses him, the heading (0: none does) and the marks that strike
+    him on that way (`struck`, as for `walk`)."""
     options = []
     for move in range(1, AIM_SECTORS + 1):
         if allowed is not None and not allowed(move):
@@ -155,11 +163,11 @@ def dash(position, swings, clear=None, *, allowed=None):
         if first > 0:
             near = -math.dist(way(landed), swings.place(swings.lefts[1]))
             options.append((first, near, move, way, landed))
-    best = (0.0, -math.inf, 0)
+    best = -math.inf, 0.0, -math.inf, 0
     for first, near, move, way, landed in sorted(options, key=lambda row: row[:2], reverse=True):
-        if (first, near) <= best[:2]:
+        if not best[0] and (first, near) <= best[1:3]:
             break  # the walk can make it no better
-        free = min(first, walk(way, swings, clear, wait=landed, second=True)[0])
+        free, _, marked = walk(way, swings, clear, wait=landed, second=True, struck=struck)
         if free > 0:
-            best = max(best, (free, near, move))
-    return best[0], best[2]
+            best = max(best, (-marked, min(first, free), near, move))
+    return best[1], best[3], -best[0] if best[3] else 0
