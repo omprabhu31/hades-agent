@@ -85,7 +85,7 @@ WAVES = MAIN | {"name": "HydraHeadImmortalWavemaker"}
 def main_roar(policy, hero, ages, *, y=-200, health=0.6, others=(), angles=(270,) * 9):
     head = WAVES | {"y": y, "hpFrac": health}
     for age in (0.8, 0.9, 1.0, 1.05):
-        step(policy, hero, head | {"windup": {"name": ROAR, "ago": age}}, *others)
+        step(policy, hero, head | {"angle": angles[0], "windup": {"name": ROAR, "ago": age}}, *others)
     return [step(policy, hero, head | {"firedAgo": age, "angle": angle}, *others) for age, angle in zip(ages, angles)]
 
 
@@ -273,8 +273,8 @@ def test_the_roar_is_due_only_once_a_dash_would_meet_its_waves():
     assert due == {0.65: 0, 0.75: 0, 0.85: 0, 0.95: 1, 1.05: 1}
 
 
-@pytest.mark.parametrize("change", ["none", "released", "no pose now", "side head", "far"])
-def test_a_due_roar_ends_with_its_pose_and_only_counts_near_the_main_head(change):
+@pytest.mark.parametrize("change", ["none", "released", "no pose now", "other side head", "far"])
+def test_a_due_roar_ends_with_its_pose_and_only_counts_near_a_wavemaker(change):
     policy = HeuristicPolicy()
     poses(policy, (0, 0), CHARGE)
     head, row = policy._hydra_heads[1], WAVES | {"y": -104, "angle": 270}
@@ -282,8 +282,8 @@ def test_a_due_roar_ends_with_its_pose_and_only_counts_near_the_main_head(change
         head.release = head.posed
     elif change == "no pose now":
         head.posed -= 0.1
-    elif change == "side head":
-        row["name"] = "HydraHeadWavemaker"
+    elif change == "other side head":
+        row["name"] = "HydraHeadDartmaker"
     distance = 400 if change == "far" else 104
     assert len(policy._hydra_due_roars([(distance, 0, -distance, row)])) == (change == "none")
 
@@ -296,3 +296,43 @@ def test_a_pose_held_past_its_end_is_no_longer_due():
         poses(policy, (0, 0), (age,))
         due[age] = bool(policy._hydra_due_roars([row]))
     assert due[1.15] and due[1.25] and not due[1.35] and not due[1.75]
+
+
+def side_poses(policy, ages, *, x=90, name="HydraHeadWavemaker", **pose):
+    """A side head east of the hero, turned to him, winds up (handoff 363)."""
+    head = wave(None) | {"x": x, "name": name, "boss": False, "angle": 180}
+    actions = [step(policy, (0, 0), FAR, head | {"windup": {"name": ROAR, "ago": age, **pose}}) for age in ages]
+    return actions, policy._hydra_due_roars([(x, x, 0, head)])
+
+
+def test_beside_a_side_head_he_dashes_before_its_waves_leave():
+    actions, due = side_poses(HeuristicPolicy(), CHARGE)
+    assert not any(button == DASH for _, button, _ in actions[:3])
+    assert any(button == DASH for _, button, _ in actions[3:])
+    roar, = due
+    assert roar.side and math.degrees(roar.half) == pytest.approx(10) and math.degrees(roar.axis) == pytest.approx(180)
+
+
+@pytest.mark.parametrize("ages, change", [
+    (CHARGE, {"late": True}), ((*CHARGE, 1.15, 1.3), {}), (CHARGE, {"x": 400}),
+    (CHARGE, {"name": "HydraHeadSlammer"}), (CHARGE, {"name": "HydraHeadDartmaker"})])
+def test_no_side_roar_is_due_without_a_known_end_near_him(ages, change):
+    assert not side_poses(HeuristicPolicy(), ages, **change)[1]
+
+
+@pytest.mark.parametrize("ages, axis", [((0.05, 0.09), 200), ((0.05, 0.02), 230)])
+def test_a_volleys_wave_flies_along_the_facing_seen_closest_to_its_launch(ages, axis):
+    """The head turns on once a shot has left. The second shot left just before the
+    decision before, or 0.02 s before this one."""
+    policy = HeuristicPolicy()
+    main_roar(policy, (0, 200), ages, angles=(200, 230))
+    assert math.degrees(policy._hydra_roars[-1].axis) == pytest.approx(axis)
+
+
+def test_a_facing_seen_long_before_the_launch_is_not_used():
+    policy = HeuristicPolicy()
+    main_roar(policy, (0, 200), (0.05,), angles=(200,))
+    head = policy._hydra_heads[1]
+    head.facing = head.facing[0] - 0.2, head.facing[1]  # it was out of view since
+    step(policy, (0, 200), WAVES | {"y": -200, "hpFrac": 0.6, "firedAgo": 0.09, "angle": 230})
+    assert math.degrees(policy._hydra_roars[-1].axis) == pytest.approx(230)
