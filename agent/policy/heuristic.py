@@ -325,8 +325,9 @@ _SPEAR_CHAIN = 3.0  # how long he waits for the next thrust of an elite that was
 _SPEAR_TURN = 2.0  # degrees: a new facing, not a rounded one
 _SPEAR_REACH, _SPEAR_LANE = 600.0, 95.0  # the thrust's box with his body: length and half its width
 _LEAP_POSED, _LEAP_HITS = 0.55, 0.855
-_LEAP_FROM, _LEAP_TO = 365.0, 521.0  # how far along its facing the leap is at the blast
-_LEAP_BLAST = 390.0, 250.0  # half axes of the blast (350 and 210) with his body
+_LEAP_FLIGHT = 0.305  # from the end of a leap's pose to its hit
+_LEAP_FROM, _LEAP_TO = 300.0, 415.0  # how far along its facing the leap comes down (handoff 379)
+_LEAP_BLAST = 375.0, 225.0  # half axes of the blast (350 and 210) with his body
 # A dash protects him from 0.05 to 0.29 s after its decision.
 _SPEAR_DASH = (0.07, 0.24)
 _SPEAR_DASHED = 0.26  # from the decision to the landing
@@ -12026,16 +12027,15 @@ class HeuristicPolicy:
                 spear.hits = max(now + 0.1, (spear.seen + now) / 2 + _SPEAR_HITS[spear.nth - 1])
             spear.seen, age = now, now - spear.start
             if age > (_SPEAR_POSED[spear.nth - 1] if spear.nth else _LEAP_POSED) + 0.02:  # held
-                if not spear.nth:
-                    spear.hits = now + 0.36
+                if not spear.nth:  # until the pose ends he has the whole flight, and it often turns first
+                    spear.hits = now + _LEAP_HITS
                 elif spear.start > spear.pose:  # it has turned already: any moment now
                     spear.hits = now + 0.1
                 elif spear.nth == 1 and age <= _SPEAR_HELD:
                     spear.hits = max(now + 0.1, spear.start + _SPEAR_HELD)
                 else:  # it will turn first
                     spear.hits = now + _SPEAR_HITS[spear.nth - 1] + 0.05
-            if spear.nth:
-                spear.origin, spear.angle = origin, enemy["angle"]
+            spear.origin, spear.angle = origin, enemy["angle"]
         for ident, spear in list(self._spears.items()):
             left = spear.hits + (0.05 if spear.last else _SPEAR_NEXT + 0.3)
             if now > left or ident in before and ident not in self._spear_view and self._fell(spear.place):
@@ -12057,7 +12057,8 @@ class HeuristicPolicy:
             if spear.nth:  # a held thrust follows the end of its pose at once
                 spear.hits = min(spear.hits, max(end, spear.seen) + 0.05)
             else:
-                spear.hits = max(spear.hits, min(spear.seen, end) + _LEAP_HITS - _LEAP_POSED)
+                # It took off between his last look at the pose and the next.
+                spear.hits = min(max(spear.hits, min(spear.seen, end) + _LEAP_FLIGHT), end + _LEAP_FLIGHT)
         elif end < spear.start + posed - 0.02:
             if (spear.unsure and spear.seen - spear.start <= _SPEAR_POSED[1] + 0.02
                     and end - spear.start >= _SPEAR_POSED[1] - 0.02):
@@ -12101,6 +12102,11 @@ class HeuristicPolicy:
                 along, beside = self._spear_offset(spear, position)
                 crossing = (now + 0.05 < spear.hits < now + 0.5 + root and along > -100
                             and beside <= _SPEAR_LANE + 40)  # a step beside the lane must not lead back into it
+            elif not spear.nth:
+                # Without a dash he walks out of its blast from the pose on: it is wide.
+                crossing = now + 0.05 < spear.hits and self._under_spear(spear, position) and (
+                    not self._protective_dash_ready
+                    or spear.hits < now + 0.5 + root and not self._spear_dash(obs, position, 0, spear))
             else:
                 crossing = (now + 0.05 < spear.hits < now + 0.5 + root and self._under_spear(spear, position)
                             and (not self._protective_dash_ready or not self._spear_dash(obs, position, 0, spear)))
@@ -12123,9 +12129,9 @@ class HeuristicPolicy:
                and self._under_spear(spear, position)]
         across = self._arrow_lines and self._bow_steps[1] is not None  # an arrow's line: that walk goes on
         if not due and movement and not across and (not self.reflex_movement or self._plain_approach(movement)):
-            # Out of the lane he does not walk back into a thrust about to go off.
+            # Out of the way he does not walk back into a thrust or a blast about to come.
             step = self._decision_seconds + 0.05
-            if any(spear.nth and now < spear.hits <= now + _SPEAR_BACK_IN and any(self._under_spear(spear, LavaView.end(
+            if any(now < spear.hits <= now + _SPEAR_BACK_IN and any(self._under_spear(spear, LavaView.end(
                     position, movement, _HERO_SPEED * min(step, spear.hits + 0.05 - now) * part)) for part in (0.5, 1.0))
                    for spear in self._spears.values()):
                 self.approach_pulse = self._following_approach = False
