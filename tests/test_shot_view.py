@@ -174,6 +174,40 @@ def test_gate_4_a_mirrored_room_mirrors_its_walls(grid):
     assert rows[10.55] and not any(seen for t, seen in rows.items() if t > 10.6)
 
 
+@pytest.mark.parametrize("ending", ["wall", "death"])
+def test_gate_4_a_shot_crosses_the_checked_oval_then_ends(grid, monkeypatch, ending):
+    def polygons(a, b, *, kind):
+        assert kind == "wall"
+        if a[0] <= -300 <= b[0]:
+            yield {"kind": "_Impassable_OvalUnitsOnly"}
+        if ending == "wall" and a[0] <= -100 <= b[0]:
+            yield {"kind": "_Impassable_Oval"}
+
+    monkeypatch.setattr(grid, "_intersecting_polygons", polygons)
+    game = Game(launch())
+    if ending == "death":
+        game.deaths = [death(10.6)]
+    rows = game.until(11)
+    assert rows[10.55]
+    assert not any(seen for t, seen in rows.items() if t >= 10.65)
+
+
+@pytest.mark.parametrize("outline", [
+    "ChallengeSwitchBase", "ElysiumDestructiblePillarC", "PhalanxTrap",
+    "_Impassable_Tile64IsoUnitsOnly",
+])
+def test_gate_4_unchecked_outlines_end_the_shot(grid, monkeypatch, outline):
+    def polygons(a, b, *, kind):
+        assert kind == "wall"
+        if a[0] <= -300 <= b[0]:
+            yield {"kind": outline, "stops_projectiles": False}
+
+    monkeypatch.setattr(grid, "_intersecting_polygons", polygons)
+    rows = Game(launch()).until(11)
+    assert rows[10.2]
+    assert not any(seen for t, seen in rows.items() if t >= 10.3)
+
+
 @pytest.mark.parametrize("missing", ["map", "alignment"])
 def test_gate_4_no_rows_where_the_walls_are_unknown(grid, monkeypatch, missing):
     if missing == "map":
