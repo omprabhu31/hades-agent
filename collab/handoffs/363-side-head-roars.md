@@ -1,0 +1,48 @@
+# 363: the Hydra's side heads' Roars before they leave, and the way a volley's waves fly
+Status: IN REVIEW
+Owner: Claude (implementer); analysis 348 (`runtime/analysis/348/report.md`)
+## Goal
+Fewer hits by the Hydra's Roars, without fewer swings at the heads.
+## Finding
+1. **Side heads, close by.** The waves of a `HydraHeadWavemaker` reach a hero beside it 0.07 to 0.09 s after they leave, too soon to answer the fire cue. For the main head he dashes as the drawn pose ends (197); for the side heads he did not. Over live121 to live133, 14 of 44 of their Roars that left within 200 units of him hit (live130 to live133: 6 of 18). 348 had 12 of 37 up to live132.
+2. **The main head's volleys.** The policy took a wave's direction from the head's facing at the decision after the launch. By then the head has often turned on. In five fights (live124, live126 twice, live130, live131) that facing was over 10 degrees off for 93 of 225 waves of `HydraRoarVolleyLeft` and `Right`.
+## Change (`agent/policy/heuristic.py`)
+- `_hydra_due_roars` also takes side Wavemakers, with their fan of three waves (10 degrees each way) and their slower start. The conditions are those of the main head: pose in view and not seen late, at most 1.25 s old, and the waves on him before a dash would be over.
+- `_hydra_main_roar` uses the facing of the decision before if that one was closer in time to the launch.
+
+Only the drawn pose, the facing and the places on screen are used.
+## Check
+Open-loop replay on the present code: recorded sights and inputs, `ShotView` as in the live game, the policy asked at each decision. Without the change 90 to 99% of its decisions are those sent live. "Crossed" means that a dash was asked for 0.08 to 0.30 s before the recorded hit. Scripts in `runtime/analysis/363/`.
+
+| | Side heads: live130 to live133, 7 fights | Main head: live130 and live131, 2 fights | Main head: live124 and live126, 3 fights |
+| --- | ---: | ---: | ---: |
+| Hits by their Roars (HP) | 19 (190) | 22 (232) | 23 (241) |
+| crossed before (HP) | 5 (45) | 0 | 4 (41) |
+| crossed after (HP) | 10 (91) | 5 (55) | 8 (85) |
+| Dashes | 247 to 248 | 56 to 59 | 95 to 96 |
+| Dashes asked for at new decisions | 11 | 6 | 6 |
+| of these not clear of lava | 0 | 0 | 0 |
+| Swings | 1,110 to 1,108 | 314 to 313 | 962 to 956 |
+| Decisions that differ | 28 of 9,760 | 63 of 2,742 | 109 of 4,043 |
+
+- **Side heads:** 16 Roars were due and 14 left. The other two heads died in the wind-up, at 2 and 4% health; one of them drew a dash that was not needed. Of the 6 due Roars that hit, 5 now have the dash. In the sixth (live132, 1058.83) the dash was ready but none was asked for; 348 puts it down to there being no safe landing.
+- **Main head:** waves of the Left and Right volleys over 10 degrees off: 93 of 225 before, 17 after. Over all its Roars 103 of 271 before, 22 after.
+- live133, which 348 had not seen: 2 more of its 6 side Roar hits crossed.
+- `tests/test_hydra_roar.py`: 62 passed; two of the new tests fail on the old code, one for each change, and the others guard the limits. Six deliberate faults in the new lines are each caught. The helper `main_roar` there now lets the head face its first shot's way during the pose too, and the case that no side head's Roar is due now names a Dartmaker.
+- The ten test files on the Hydra, its darts and its rocks: 237 passed, 1 failed. The failure is there without this change too (see Open). pyflakes is clean.
+## Live check
+From the launches and the damage in the log (`bars.py`); the dashes on to lava from a replay (`replay.py`, `score.py`).
+
+| | Base | Pass | Revert |
+| --- | --- | --- | --- |
+| Side heads' Roars that leave within 200 units of him: share that hits, after at least 20 | 14 of 44 (32%); live130 to live133 6 of 18 | at most 15% | 30% or more |
+| Dashes for a side head's due Roar on to lava | 0 | 0 | any |
+| Hits for each `HydraRoarVolleyLeft` or `Right` launched, after at least 150 | 28 of 398 (7.0%); live130 and live131 16 of 154 (10.4%) | at most 5% | 10% or more |
+| Swings a minute in fights with a side Wavemaker, and with the main one | live130 to live133: 49.3 and 50.9 | not more than 5% lower | 10% lower or more |
+
+The main Wavemaker came in 5 of 28 fights, so its check will take many sessions. Swings a minute differ much between fights and weapons (live121 to live129: 64.1 and 100.4), so compare fights with the sword only and do not judge by one or two.
+## Open
+- The replay keeps his recorded path. It can't show whether a dash ends in another attack, so the figures are upper bounds.
+- A head slowed by Demeter's Chill may hold its pose for longer than 1.1 s; the dash would then come too early. Not measured.
+- A volley's direction from a straight line between the two facings leaves 6 of 225 waves over 10 degrees off, against 17, but is 1.3 degrees off in the median, against 0. Not built.
+- `tests/test_roar_rows.py`, `test_no_row_with_a_boon_it_was_not_checked_with[DemeterWeaponTrait]` fails on the branch's base as well: 357 let `HydraRoar` give rows with a boon of Demeter, and the test still expects none. Not changed here.
