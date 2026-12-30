@@ -1,5 +1,5 @@
 # 373: rows for the Gorgons' petrifying shots, and a dodge for them
-Status: DONE (not reviewed, not live)
+Status: REVIEW (not merged)
 Owner: Claude (implementation subagent)
 ## Goal
 Ordinary Gorgons (`FreezeShotUnit` and its elite) turn him to stone less often, without fewer swings or casts.
@@ -21,8 +21,16 @@ Ordinary Gorgons (`FreezeShotUnit` and its elite) turn him to stone less often, 
 - **With both rules**, shots that still had a row when they ended: 186 without a boon (median 5, 90th percentile 7, worst 64) and 57 with (5, 8, 47). No row after a recorded death. Most of these ended on him: 14 and 14 did not.
 - **Clips** (`clip.py`; the middle of each flight, up to 24 shots a visit, counted by eye by the author): the gem is within about 15 pixels of the point in 23 of 24 (live118, room 18), about 21 of 24 (live132, room 105) and about 16 of 24 (live136, room 19, with a boon; most others are behind flashes). At the same place 2 s later almost none. The clock match is clear in live118 (0.81 against 0.27), weaker in live136 (0.66, 0.44) and weak in live132 (0.59, 0.51). live128's was too weak (0.49, 0.40) and was not looked at.
 - One shot was logged with a slowing boon, 122 units off; those still hide all rows.
+- **Held-out check (the lead's, `heldout_run.py`, `heldout_verdict.py`)**: the table above is no clean pass, because the sessions first named failed, others were added after that, and `touch` was found on the same data. So the model, `touch` and the 2 s limit were frozen at `a33ddc5d`, and the same limits applied to live096 to live108, which had not been used for this weapon's rules:
+
+| live096 to live108, no boon of Demeter | Deaths | Not on him | Median | 90th pct | Largest |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| all | 165 | 62 | 5 | 18 | 677 |
+| with `touch` and the 2 s limit | 140 | 38 | 5 | 8 | 68 |
+
+  Both pass, with no row after a death. **None of these shots came with a boon of Demeter**, and within 2 s the later sessions have 16 of the 20 needed that were not on him. So with such a boon the shots stay hidden until more are logged.
 ## Change
-- `agent/env/shot_view.py`: `GORGONS`, kind `petrify`, in the allow-list and in `CHECKED_WITH_CHILL`; `touch`. No gate changed. The Megagorgon's volleys stay out.
+- `agent/env/shot_view.py`: `GORGONS`, kind `petrify`, in the allow-list, not in `CHECKED_WITH_CHILL`; `touch`. No gate changed. The Megagorgon's volleys stay out.
 - `agent/policy/heuristic.py`: `_see_hydra_darts` takes the kind with its own speed and turn. The darts' dash across and sidestep (196, 200) with all their guards apply, but only where he would otherwise step or stand: a swing or cast already chosen goes first. `check_dodge` moved up unchanged, so that both places can use it.
 - `tests/test_gorgon_rows.py`, `tests/test_shot_view.py`.
 ## Verification
@@ -45,5 +53,6 @@ Ordinary Gorgons (`FreezeShotUnit` and its elite) turn him to stone less often, 
 ## Live check
 Base rate: 271 hits of 396 launches (68%) in live109 to live136; 115 of 161 (71%) in live128 to live136. After 40 launches (`score2.py` on the session's cut, `after.py`): pass at 50% or less, revert at 68% or more. Revert also if he enters lava more often a minute in these rooms, or if fights there get longer by a quarter.
 ## Open
+- The replay and the what-if above were run with the rows also shown under a boon of Demeter, so in play the effect is smaller while he holds one.
 - 48 of the 270 recorded hits had a row for less than 0.3 s before, or none.
 - Not reviewed. Reviewers should look at the added sessions of the check, and at `touch`.

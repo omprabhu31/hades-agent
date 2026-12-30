@@ -332,7 +332,6 @@ CHILL = [{"name": "DemeterSecondaryTrait", "god": "Demeter"}]
 
 @pytest.mark.parametrize("weapon,fields", [(WITCH, {}), (SPREADER, {}), ("RangedBurrowerWeapon", {}),
                                            ("ArcherTrapWeapon", {"x": -700}), ("HydraDart", {"x": -700}),
-                                           ("FreezeShotWeapon", {"x": -700}),
                                            ("HydraRoar", {"x": -700, "t": 10.6})])  # aimed 0.5 s before
 @pytest.mark.parametrize("name", ["DemeterWeaponTrait", "DemeterRushTrait", "DemeterShoutTrait"])
 def test_gate_5_demeters_chill_hides_no_checked_shot(grid, name, weapon, fields):
@@ -343,11 +342,12 @@ def test_gate_5_demeters_chill_hides_no_checked_shot(grid, name, weapon, fields)
 def test_gate_5_every_other_weapon_is_left_out_with_chill():
     """A weapon joins only after its own live check with a boon of hers."""
     assert CHECKED_WITH_CHILL == {WITCH, SPREADER, "RangedBurrowerWeapon", "ArcherTrapWeapon",
-                                    "HydraDart", "HydraRoar", "FreezeShotWeapon"}
+                                    "HydraDart", "HydraRoar"}
 
 
 @pytest.mark.parametrize("weapon,projectile", [("RangedBurrowerWeaponElite", "RangedBurrowerWeapon"),
-                                               ("SawTrapWeapon", "SawTrapWeapon")])
+                                               ("SawTrapWeapon", "SawTrapWeapon"),
+                                               ("FreezeShotWeapon", "FreezeShotWeapon")])
 def test_gate_5_chill_hides_the_shots_not_checked_with_it(grid, weapon, projectile):
     fired = {**launch(weapon=weapon, x=-700), "projectile": projectile}
     assert any(Game(fired).until(11).values())
