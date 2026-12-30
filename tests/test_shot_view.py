@@ -29,7 +29,7 @@ class Grid:
     cells = {(0, 0)}
 
     def __init__(self, wall=None):
-        self.wall = wall
+        self.wall, self.outline = wall, {}
         self.aligned = True, None
 
     def alignment(self, doors, previous=None, *, breakables=()):
@@ -37,7 +37,7 @@ class Grid:
 
     def _intersecting_polygons(self, a, b, *, kind=None):
         if self.wall is not None and min(a[0], b[0]) <= self.wall <= max(a[0], b[0]):
-            yield {"id": 1}
+            yield {"id": 1, **self.outline}
 
 
 @pytest.fixture
@@ -166,6 +166,22 @@ def test_gate_4_the_first_wall_ends_it(grid):
     grid.wall = -100
     rows = Game(launch()).until(12)
     assert rows[10.55] and not any(seen for t, seen in rows.items() if t > 10.6)
+
+
+@pytest.mark.parametrize("stops", [True, False])
+def test_gate_4_an_outline_that_lets_shots_through_is_no_wall(grid, stops):
+    """In C_Combat14 every bolt of two statues crosses one and flies on (357)."""
+    grid.wall, grid.outline = -100, {"stops_projectiles": stops}
+    rows = Game(launch(weapon="ArcherTrapWeapon", x=-700)).until(12)
+    beyond = [t for t, seen in rows.items() for row in seen if row["x"] > -60]
+    assert bool(beyond) is not stops
+
+
+def test_gate_4_a_wall_behind_such_an_outline_still_ends_it(grid, monkeypatch):
+    both = [{"id": 1, "stops_projectiles": False}, {"id": 2, "stops_projectiles": True}]
+    monkeypatch.setattr(grid, "_intersecting_polygons", lambda a, b, *, kind=None: iter(both if b[0] > -100 else ()))
+    rows = Game(launch(weapon="ArcherTrapWeapon", x=-700)).until(12)
+    assert any(rows.values()) and not any(row["x"] > -60 for seen in rows.values() for row in seen)
 
 
 def test_gate_4_a_mirrored_room_mirrors_its_walls(grid):
@@ -330,20 +346,22 @@ def test_gate_5_no_rows_while_a_boon_may_slow_the_shot(grid, traits):
 CHILL = [{"name": "DemeterSecondaryTrait", "god": "Demeter"}]
 
 
-@pytest.mark.parametrize("weapon,fields", [(WITCH, {}), (SPREADER, {}), ("RangedBurrowerWeapon", {})])
+@pytest.mark.parametrize("weapon,fields", [(WITCH, {}), (SPREADER, {}), ("RangedBurrowerWeapon", {}),
+                                           ("ArcherTrapWeapon", {"x": -700}), ("HydraDart", {"x": -700}),
+                                           ("HydraRoar", {"x": -700, "t": 10.6})])  # aimed 0.5 s before
 @pytest.mark.parametrize("name", ["DemeterWeaponTrait", "DemeterRushTrait", "DemeterShoutTrait"])
 def test_gate_5_demeters_chill_hides_no_checked_shot(grid, name, weapon, fields):
     game = Game({**launch(weapon=weapon), **fields}, traits=[{"name": name, "god": "Demeter"}])
-    assert game.until(10.5)[10.5]
+    assert any(game.until(11.5).values())
 
 
 def test_gate_5_every_other_weapon_is_left_out_with_chill():
     """A weapon joins only after its own live check with a boon of hers."""
-    assert CHECKED_WITH_CHILL == {WITCH, SPREADER, "RangedBurrowerWeapon"}
+    assert CHECKED_WITH_CHILL == {WITCH, SPREADER, "RangedBurrowerWeapon", "ArcherTrapWeapon",
+                                    "HydraDart", "HydraRoar"}
 
 
-@pytest.mark.parametrize("weapon,projectile", [("ArcherTrapWeapon", "ArcherTrapWeapon"), ("HydraDart", "HydraDart"),
-                                               ("RangedBurrowerWeaponElite", "RangedBurrowerWeapon"),
+@pytest.mark.parametrize("weapon,projectile", [("RangedBurrowerWeaponElite", "RangedBurrowerWeapon"),
                                                ("SawTrapWeapon", "SawTrapWeapon")])
 def test_gate_5_chill_hides_the_shots_not_checked_with_it(grid, weapon, projectile):
     fired = {**launch(weapon=weapon, x=-700), "projectile": projectile}
@@ -363,7 +381,7 @@ def test_her_colder_chill_counts_as_slowing():
 
 
 def test_gate_5_a_boon_of_hers_taken_and_lost_in_flight(grid):
-    trap = {**launch(weapon="ArcherTrapWeapon", x=-700, seq=2, owner=101), "projectile": "ArcherTrapWeapon"}
+    trap = {**launch(weapon="SawTrapWeapon", x=-700, seq=2, owner=101), "projectile": "SawTrapWeapon"}
     game = Game(launch(x=-700), trap)
     both = game.until(10.4)[10.4]
     game.hero["traits"] = CHILL
