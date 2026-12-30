@@ -308,3 +308,115 @@ def test_the_dash_is_never_along_an_arrow_nor_into_a_burst_of_this_decision(monk
         monkeypatch.setattr(splitter, "observe", lambda *_, burst=burst: setattr(
             splitter, "bursts", [(burst, policy._game_now + 0.2)]) or [])
         assert policy._spear_dash(scene, (0.0, 0.0), 0, spear) == away
+
+
+# Handoff 378: the chain of a struck elite, the turn of a held pose, the first thrust's lane.
+
+def thrust(policy, seconds, **at):
+    """A thrust's pose drawn for so long, then its end."""
+    for index in range(round(seconds * 10)):
+        act(policy, shade(pose=THRUST, ago=0.1 * index, elite=True, **at))
+
+
+def rest(policy, seconds, **at):
+    for _ in range(round(seconds * 10)):
+        act(policy, shade(elite=True, **at))
+
+
+def first_of_three(policy):
+    rest(policy, 1.3)  # long enough in view
+    thrust(policy, 0.5)
+
+
+def test_a_struck_elite_goes_on_with_its_chain():
+    policy = HeuristicPolicy(infer_stalls=False)
+    first_of_three(policy)
+    rest(policy, 1.5)
+    assert 1 not in policy._spears
+    spear = spear_in(policy, shade(pose=THRUST, elite=True))
+    assert spear.nth == 2 and spear.hits - spear.start == pytest.approx(0.40, abs=1e-6)
+    thrust(policy, 0.3)
+    rest(policy, 1.5)
+    spear = spear_in(policy, shade(pose=THRUST, elite=True))
+    assert spear.nth == 3 and spear.last and spear.hits - spear.start == pytest.approx(0.24, abs=1e-6)
+    act(policy, shade(pose=THRUST, ago=0.1, elite=True))
+    rest(policy, 1.2)
+    assert spear_in(policy, shade(pose=THRUST, elite=True)).nth == 1
+
+
+@pytest.mark.parametrize("between", [
+    lambda policy: rest(policy, 4.5),
+    lambda policy: (rest(policy, 1.0), act(policy, shade(pose=LEAP, elite=True)), rest(policy, 1.0)),
+    lambda policy: (rest(policy, 1.0), act(policy, shade(1500, 0, elite=True)), rest(policy, 0.2)),
+    lambda policy: (rest(policy, 1.0), act(policy), rest(policy, 0.2)),
+], ids=["too long ago", "a leap", "out of view", "no row"])
+def test_a_chain_he_did_not_follow_is_not_awaited(between):
+    policy = HeuristicPolicy(infer_stalls=False)
+    first_of_three(policy)
+    between(policy)
+    assert spear_in(policy, shade(pose=THRUST, elite=True)).nth == 1
+
+
+def test_an_ordinary_shade_has_no_chain():
+    policy = HeuristicPolicy(infer_stalls=False)
+    drawn(policy, THRUST, 0.5)
+    for _ in range(10):
+        act(policy, shade())
+    assert not policy._spear_next and spear_in(policy, shade(pose=THRUST)).nth == 1
+
+
+def test_a_held_thrust_counts_from_its_turn():
+    policy = HeuristicPolicy(infer_stalls=False)
+    for index in range(7):
+        act(policy, shade(pose=THRUST, ago=0.1 * index, angle=100))
+    for index in range(7, 12):
+        spear = spear_in(policy, shade(pose=THRUST, ago=0.1 * index, angle=180))
+        # It turned between the looks at 0.6 and 0.7 s.
+        assert spear.nth == 1 and spear.hits - policy._game_now == pytest.approx(0.65 + 0.55 - 0.1 * index, abs=1e-6)
+    act(policy, shade(angle=180))
+    assert policy._spears[1].hits - policy._game_now == pytest.approx(0.0, abs=0.051)
+
+
+def test_a_thrust_held_for_long_is_not_always_about_to_come():
+    policy = HeuristicPolicy(infer_stalls=False)
+    actions = [act(policy, shade(pose=THRUST, ago=0.1 * index)) for index in range(40)]
+    assert policy._spears[1].hits - policy._game_now > 0.45
+    assert len([index for index in dashes(actions) if index > 13]) == 0
+
+
+def test_a_first_thrust_past_him_is_left_alone():
+    """It keeps the facing it is drawn with, also when he has left its lane."""
+    assert not dashes(drawn(HeuristicPolicy(infer_stalls=False), THRUST, 0.5, angle=210))
+    assert dashes(drawn(HeuristicPolicy(infer_stalls=False), THRUST, 0.5, angle=185))
+
+
+@pytest.mark.parametrize("y", [-60, 60])
+def test_without_a_dash_he_walks_out_by_the_near_side_and_stays_out(y):
+    policy, hero = HeuristicPolicy(infer_stalls=False), (0.0, float(y))
+    for index in range(6):
+        policy._dash_wait, policy._dash_at = 99, math.inf
+        move, button = act(policy, shade(pose=THRUST if index < 5 else None, ago=0.1 * index, angle=180), hero=hero)
+        assert button != DASH
+        if move and button == IDLE:
+            ux, uy = combat_direction(move - 1)
+            hero = hero[0] + 54 * ux, hero[1] + 54 * uy
+        if index:
+            assert hero[1] * y > 0 and abs(hero[1]) > 60
+    assert abs(hero[1]) > 95
+
+
+@pytest.mark.parametrize("left, held", [(0.4, False), (0.2, True)])
+def test_he_does_not_step_back_into_a_thrust_about_to_go(left, held):
+    policy = HeuristicPolicy(infer_stalls=False)
+    for index in range(5):
+        spear = spear_in(policy, shade(pose=THRUST, ago=0.1 * index, angle=180))
+    policy._dash_wait, policy._dash_at = 99, math.inf
+    policy.reflex_movement, spear.hits = False, policy._game_now + left
+    scene = {"hero": {"x": 0, "y": 120}, "traps": [], "breakables": [], "room": {"name": "C_Combat05", "depth": 30}}
+    towards = next(move for move in range(1, 33) if combat_direction(move - 1)[1] < -0.99)
+    assert policy._dash_through_spears(scene, (0.0, 120.0), towards, IDLE)[0] == (0 if held else towards)
+    policy.reflex_movement = True  # a dodge of something else
+    assert policy._dash_through_spears(scene, (0.0, 120.0), towards, IDLE)[0] == towards
+    policy.reflex_movement = False  # nor on the way across an arrow's line
+    policy._arrow_lines, policy._bow_steps = [(1.0, 0.0)], (0, (0.0, 120.0))
+    assert policy._dash_through_spears(scene, (0.0, 120.0), towards, IDLE)[0] == towards

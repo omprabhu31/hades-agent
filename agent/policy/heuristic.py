@@ -311,13 +311,18 @@ _BOW_ACROSS = 0.8  # share of his speed across the line that is enough
 _BOW_ROOT = 0.25  # a swing, special or cast holds him about this long
 # Longspear Shades (handoff 221): from the pose's start to the hit, in game
 # seconds. Sometimes the pose is held for longer: the hit then comes 0.05 s
-# (leap 0.31 s) after its end. The elite's three thrusts start 0.95 and 0.85 s
-# apart; the first follows him until it goes, the others keep their facing.
+# (leap 0.31 s) after its end. A thrust keeps the facing it is drawn with and
+# goes off along it. One whose pose is held turns to him again, once, and goes
+# off a whole pose after that turn (175 of 190 held ones, handoff 378). The
+# elite's first thrust is always followed by its second, and that by its third,
+# late when it was struck in between (306 of 306, up to 2.5 s).
 _SPEAR_LEAP, _SPEAR_THRUST = "ShadeSpear_LeapPreAttack", "ShadeSpear_PreAttack"
 _SPEAR_POSED = (0.5, 0.3, 0.15)  # how long each thrust's pose is drawn
 _SPEAR_HITS = (0.55, 0.40, 0.24)
 _SPEAR_HELD = 1.13  # the first thrust's hit when its pose is held (39 of 51 went off 0.97 to 1.18 s after its start)
-_SPEAR_NEXT = 0.45  # from one hit to the next pose, at the most
+_SPEAR_NEXT = 0.45  # from one hit to the next pose, unless it is struck
+_SPEAR_CHAIN = 3.0  # how long he waits for the next thrust of an elite that was struck
+_SPEAR_TURN = 2.0  # degrees: a new facing, not a rounded one
 _SPEAR_REACH, _SPEAR_LANE = 600.0, 95.0  # the thrust's box with his body: length and half its width
 _LEAP_POSED, _LEAP_HITS = 0.55, 0.855
 _LEAP_FROM, _LEAP_TO = 365.0, 521.0  # how far along its facing the leap is at the blast
@@ -352,6 +357,7 @@ _FAN_LAG = 0.1  # seconds from a decision to the first step
 _FAN_PATIENCE, _FAN_BOLD = 3.0, 6
 _SHARDS_DASH = (0.03, 0.24)  # the shards of a Splitter's orb (handoff 266): a try at the last moment costs nothing
 _EDGE_LEAP = 160.0  # the furthest a Shade gets between two decisions, in a leap
+_SPEAR_BACK_IN = 0.3  # this close before a thrust's hit he stays out of its lane
 _SPEAR_VIEWED = 1.2  # an elite in view for less may be at its second thrust, not its first
 _SPEAR_HOLD = 0.45  # no new swing this close before the hit: it would root him through the dash's moment
 _SPLITTER_WINDOW = 4.25
@@ -1645,6 +1651,8 @@ class _Spear:
     last: bool  # no further thrust follows
     place: tuple[float, float]  # where it was last seen
     unsure: bool = False  # it may be the second thrust: he did not see what came before
+    pose: float = 0.0  # when the pose came up; `start` is later if it turned since
+    slack: float = 0.0  # so much later than `start` it may have turned
 
 
 def _flame_wheel_contains(dx: float, dy: float) -> bool:
@@ -3194,6 +3202,7 @@ class HeuristicPolicy:
         self._leap_out = None  # the near way out of a leap he walks away from
         self._arrow_lines: list = []  # of the arrows let go or in flight at this decision
         self._splitter_orbs = None, []  # decision and what was observed then
+        self._spear_next: dict = {}  # elite Longspear's id -> its next thrust, and until when he waits for it
         self._spear_view: dict = {}  # Longspear Shades in view at the last decision: since when
         self._archer_flights: dict = {}  # id -> (angle, x, y, fire_at, end) after a seen launch
         self._archer_commit: dict = {}  # id -> +1 or -1, the side being left
@@ -3399,6 +3408,7 @@ class HeuristicPolicy:
             self._bows.clear()
             self._bow_seen.clear()
             self._spears.clear()
+            self._spear_next.clear()
             self._spear_view.clear()
             self._bow_view.clear()
             self._bow_shots.clear()
@@ -11996,27 +12006,43 @@ class HeuristicPolicy:
             if pose.get("late"):
                 continue  # it began out of view: when it hits he can't tell
             start = now - (pose.get("ago") or 0.0)
-            if spear is None or start - spear.start > 0.12 or (pose["name"] == _SPEAR_LEAP) != (spear.nth == 0):
+            if spear is None or start - spear.pose > 0.12 or (pose["name"] == _SPEAR_LEAP) != (spear.nth == 0):
                 nth = 0
                 if spear is not None:
                     self._spear_let_go(ident, spear, start)
                     spear = self._spears.get(ident)
                 if pose["name"] == _SPEAR_THRUST:
                     chained = spear is not None and not spear.last and start - spear.hits < _SPEAR_NEXT + 0.3
-                    nth = spear.nth + 1 if chained else 1
+                    nth, until = self._spear_next.get(ident, (1, 0.0))
+                    nth = spear.nth + 1 if chained else nth if now <= until else 1
+                else:
+                    self._spear_next.pop(ident, None)
                 hits = start + (_SPEAR_HITS[nth - 1] if nth else _LEAP_HITS)
                 spear = self._spears[ident] = _Spear(nth, start, hits, now, origin, enemy["angle"],
                                                      nth in (0, 3) or not elite, origin,
-                                                     elite and nth == 1 and start - since < _SPEAR_VIEWED)
+                                                     elite and nth == 1 and start - since < _SPEAR_VIEWED, start)
+            elif spear.nth and abs(math.remainder(enemy["angle"] - spear.angle, 360)) > _SPEAR_TURN:
+                # Turned at some moment since the last look: its time runs anew.
+                spear.slack = min(now - spear.seen, 0.15)
+                spear.start = now - spear.slack
+                spear.hits = now - spear.slack / 2 + _SPEAR_HITS[spear.nth - 1]
             spear.seen, age = now, now - spear.start
-            if age > (_SPEAR_POSED[spear.nth - 1] if spear.nth else _LEAP_POSED) + 0.02:  # held
-                spear.hits = max(now + (0.1 if spear.nth else 0.36), spear.start + _SPEAR_HELD if spear.nth == 1 else 0.0)
+            if age > (_SPEAR_POSED[spear.nth - 1] if spear.nth else _LEAP_POSED) + spear.slack + 0.02:  # held
+                if not spear.nth:
+                    spear.hits = now + 0.36
+                elif spear.nth == 1 and age <= _SPEAR_HELD:
+                    spear.hits = max(now + 0.1, spear.start + _SPEAR_HELD)
+                else:  # it will turn first
+                    spear.hits = now + _SPEAR_HITS[spear.nth - 1] + 0.05
             if spear.nth:
-                spear.origin, spear.angle = origin, enemy["angle"]  # it follows him, or is still turning to him
+                spear.origin, spear.angle = origin, enemy["angle"]
         for ident, spear in list(self._spears.items()):
             left = spear.hits + (0.05 if spear.last else _SPEAR_NEXT + 0.3)
             if now > left or ident in before and ident not in self._spear_view and self._fell(spear.place):
                 del self._spears[ident]
+        # What one does out of view he can't tell.
+        self._spear_next = {ident: after for ident, after in self._spear_next.items()
+                            if ident in self._spear_view and now <= after[1]}
 
     def _spear_let_go(self, ident, spear, start=None) -> None:
         """Its pose is no longer drawn, or a new one began at `start`: it
@@ -12024,6 +12050,10 @@ class HeuristicPolicy:
         posed = _SPEAR_POSED[spear.nth - 1] if spear.nth else _LEAP_POSED
         end = self._game_now if start is None else min(self._game_now, start)
         if spear.hits <= end or spear.seen >= spear.start + posed - 0.02:
+            if spear.last:
+                self._spear_next.pop(ident, None)
+            elif spear.nth:
+                self._spear_next[ident] = spear.nth + 1, spear.hits + _SPEAR_CHAIN
             if spear.nth:  # a held thrust follows the end of its pose at once
                 spear.hits = min(spear.hits, max(end, spear.seen) + 0.05)
             else:
@@ -12046,8 +12076,7 @@ class HeuristicPolicy:
         """Whether the thrust or the leap's blast would reach him there."""
         along, beside = self._spear_offset(spear, position)
         if spear.nth:
-            return (math.dist(position, spear.origin) <= _SPEAR_REACH if spear.nth == 1
-                    else -60 < along <= _SPEAR_REACH and beside <= _SPEAR_LANE)
+            return -60 < along <= _SPEAR_REACH and beside <= _SPEAR_LANE
         if beside <= 90 and -60 < along <= _LEAP_TO + 60:
             return True  # it ends against him
         angle = math.radians(spear.angle)
@@ -12068,19 +12097,20 @@ class HeuristicPolicy:
                 continue
             if spear.nth == 2 and now + 0.05 >= spear.hits:
                 crossing = True  # the third comes too fast to start only when it is drawn
-            elif spear.nth >= 2:
-                crossing = now + 0.05 < spear.hits and (
-                    now - spear.start < 0.15 or self._spear_offset(spear, position)[1] <= _SPEAR_LANE + 40)
+            elif spear.nth >= 2 or spear.nth and not self._protective_dash_ready:
+                along, beside = self._spear_offset(spear, position)
+                crossing = (now + 0.05 < spear.hits < now + 0.5 + root and along > -100
+                            and beside <= _SPEAR_LANE + 40)  # a step beside the lane must not lead back into it
             else:
                 crossing = (now + 0.05 < spear.hits < now + 0.5 + root and self._under_spear(spear, position)
                             and (not self._protective_dash_ready or not self._spear_dash(obs, position, 0, spear)))
-            if crossing and (not spear.nth or spear.nth > 1 and 0.15 <= now - spear.start and now + 0.05 < spear.hits):
+            if crossing and (not spear.nth or now + 0.05 < spear.hits):
                 line = math.cos(math.radians(spear.angle)), -math.sin(math.radians(spear.angle))
                 lines.append(line)
                 side = line[0] * (position[1] - spear.origin[1]) - line[1] * (position[0] - spear.origin[0])
-                if not spear.nth and abs(side) > 1:  # the near way out
+                if abs(side) > 1:  # the near way out
                     self._leap_out = -line[1] * math.copysign(1, side), line[0] * math.copysign(1, side)
-            elif crossing:  # it will turn to him first
+            elif crossing:  # the third will turn to him first
                 lines.append(((spear.origin[0] - position[0]) / distance, (spear.origin[1] - position[1]) / distance))
         return lines
 
@@ -12091,6 +12121,18 @@ class HeuristicPolicy:
             return movement, button
         due = [spear for spear in self._spears.values() if now < spear.hits <= now + _SPEAR_HOLD
                and self._under_spear(spear, position)]
+        across = self._arrow_lines and self._bow_steps[1] is not None  # an arrow's line: that walk goes on
+        if not due and movement and not across and (not self.reflex_movement or self._plain_approach(movement)):
+            # Out of the lane he does not walk back into a thrust about to go
+            # off, unless he can still dash at the next look.
+            step = self._decision_seconds + 0.05
+            soon = _SPEAR_DASH[0] + self._decision_seconds if self._protective_dash_ready else _SPEAR_BACK_IN
+            if any(spear.nth and now < spear.hits <= now + soon and any(self._under_spear(spear, LavaView.end(
+                    position, movement, _HERO_SPEED * min(step, spear.hits + 0.05 - now) * part)) for part in (0.5, 1.0))
+                   for spear in self._spears.values()):
+                self.approach_pulse = self._following_approach = False
+                self._combat_approach.interrupt()
+                return 0, button
         if not due:
             return movement, button
         if button in (ATTACK, SPECIAL, CAST) and self._protective_dash_ready:
@@ -12100,7 +12142,7 @@ class HeuristicPolicy:
         if not due or not self._protective_dash_ready or self._previous_button == DASH:
             return movement, button
         spear = min(due, key=lambda spear: spear.hits)
-        if spear.nth > 1 and movement:
+        if spear.nth and movement:
             stride = _HERO_SPEED * (spear.hits - now - 0.05)
             if not self._under_spear(spear, LavaView.end(position, movement, stride)):
                 return movement, button  # he walks out in time
