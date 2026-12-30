@@ -4,7 +4,7 @@ import math
 import pytest
 
 from agent.env.actions import CAST, DASH, IDLE
-from agent.env.navigation import combat_direction
+from agent.env.navigation import CombatApproach, combat_direction
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
 from agent.policy import far_crystals
@@ -41,7 +41,6 @@ class Game:
 
     def __init__(self, at, crystals, *, grid=ROOM, mirror=None, ammo=0, stones=(), rule=True):
         self.policy = HeuristicPolicy(infer_stalls=False)
-        self.policy._combat_approach.terrain_view = lambda obs: (("room", 1), grid, (True, mirror))
         if not rule:
             self.policy._to_far_crystals = lambda *args: None
             self.policy._crystal_in_reach = lambda obs, position, targets, enemies, target: target
@@ -52,7 +51,7 @@ class Game:
         def seen(place):
             return dict(zip("xy", planner.transform(place, self.mirror)))
         view = seen(self.at)
-        return {"room": {"name": "D_Combat02", "depth": 44, "combat": True}, "hud": {}, "elapsed_frames": 2,
+        return {"room": {"name": "D_Combat02", "depth": 44, "combat": True, "map": (self.grid, self.mirror)}, "hud": {}, "elapsed_frames": 2,
                 "hero": {**view, "angle": 0, "hp": 200, "castAmmo": self.ammo, "traits": []},
                 "enemies": [{"id": k, "name": self.names.get(k, "HeavyRangedForked"), "angle": 180, "hpFrac": 0.6,
                              "los": True, **seen(place), **self.more.get(k, {})}
@@ -79,8 +78,18 @@ class Game:
 
 
 @pytest.fixture(autouse=True)
+def the_games_map(monkeypatch):
+    """On the class: after a while without a hit the policy makes a new `CombatApproach`."""
+    def view(self, obs):
+        grid, mirror = obs["room"]["map"]
+        return ("room", 1), grid, (True, mirror)
+    monkeypatch.setattr(CombatApproach, "terrain_view", view)
+
+
+@pytest.fixture(autouse=True)
 def kept_stones(monkeypatch):
-    """How many stones he owns he knows from the rooms before."""
+    """He owns three stones. `StoneFetch.observe` counts them anew on every visit, from those he
+    holds and those on the floor; most of these games start after he has thrown them."""
     observe = StoneFetch.observe
 
     def known(self, *args):
@@ -122,10 +131,9 @@ def test_a_clear_line_is_used_at_once(mirror):
 
 @MIRRORS
 def test_out_of_range_he_walks_to_where_a_throw_gets_there(mirror):
-    game = Game((2500, 400), [FAR], mirror=mirror, ammo=2)
-    old = Game((2500, 400), [FAR], mirror=mirror, ammo=2, rule=False)
-    assert game.play(60, lambda game, move, button: button == CAST) is not None
-    assert old.act()[1] != CAST
+    old, game = (Game((2900, 100), [FAR], mirror=mirror, ammo=2, rule=rule) for rule in (False, True))
+    assert old.play(100, lambda game, move, button: button == CAST) is None
+    assert game.play(100, lambda game, move, button: button == CAST) is not None
     assert math.dist(game.at, FAR) <= 550
 
 
@@ -218,6 +226,43 @@ def test_the_one_he_can_reach_stays_his_goal_out_of_the_picture():
         assert acts[0] == acts[1] and target(games[0]) == target(games[1]) == 2
 
 
+def test_he_stays_under_cover_while_the_crystal_is_out_of_the_picture():
+    """And whether it still lives he learns only by going back."""
+    games = [Game((1550, 60), [FAR]) for _ in range(2)]
+    covered = []
+    for k in range(480):
+        if k == 40:  # 4 s: he is there, and one of the two dies unseen
+            assert all(math.dist(game.at, FAR) > REACH + HALF for game in games)
+            assert all(row["lastSeen"] for row in games[0].policy.known_enemies)
+            games[1].crystals.clear()
+        for game in games:
+            game.play(1)
+        if k < 440:
+            assert games[0].at == games[1].at
+            covered.append(math.dist(games[0].at, FAR) > REACH + HALF)
+    assert all(covered[40:])
+    assert all(math.dist(game.at, FAR) < REACH for game in games)  # after `WAIT` he goes to look
+
+
+@MIRRORS
+def test_the_way_to_a_stone_leads_round_the_poison_he_knows_of(mirror):
+    (x, y), size, scale, stone = (1050, 400), 330, 0.65, (650, 400)
+    game = Game((1550, 60), [FAR], mirror=mirror, stones=[stone])
+    game.policy._puddles.zones = lambda *args: [(planner.transform((x, y), mirror), size, scale)]
+    for _ in range(80):
+        game.play(1)
+        assert math.hypot(game.at[0] - x, (game.at[1] - y) / scale) >= size
+        if math.dist(game.at, stone) <= PICKUP_REACH:
+            return
+    assert False, game.at
+
+
+def test_he_does_not_hide_in_poison():
+    pool = 60.0, 700.0, 300.0, 0.65
+    what, places = way(known((60, 700)), 0.0, (60, 700), zones=[pool])
+    assert what == "hide" and places and planner.zone_gap(pool, places[-1], places[-1]) > pool[2]
+
+
 def test_a_beam_on_him_comes_before_the_throw():
     game = Game((1550, 150), [FAR], ammo=1)
     game.more[1] = {"firedAgo": 0.7}
@@ -270,12 +315,19 @@ def test_the_way_keeps_out_of_a_trap():
     assert what == "fetch" and all(math.dist(place, trap[:2]) > trap[2] for place in places)
 
 
-def test_no_nearer_for_too_long_leaves_it_to_the_ordinary_approach():
+def test_no_nearer_to_a_stone_for_too_long_he_goes_under_cover_and_then_leaves_it_to_the_ordinary_approach():
     crystals = known()
-    times = [k / 10 for k in range(30)]
-    found = [way(crystals, now, (1550, 60), stones=[((650, 350), 20.0)]) for now in times]
-    assert found[0] and found[10] and not found[-1]
-    assert way(crystals, times[-1] + far_crystals.REST, (1550, 60), stones=[((650, 350), 20.0)])
+    found = [way(crystals, k / 10, (1550, 60), stones=[((650, 350), 20.0)]) for k in range(40)]
+    assert [found[k] and found[k][0] for k in (0, 10, 20, 30, 39)] == ["fetch", "fetch", "hide", "hide", None]
+    assert way(crystals, 3.9 + far_crystals.REST, (1550, 60), stones=[((650, 350), 20.0)])[0] == "fetch"
+
+
+def test_under_cover_he_tries_again_for_a_stone_he_got_no_nearer_to():
+    crystals = known()
+    for k in range(20):
+        way(crystals, k / 10, (1550, 60), stones=[((650, 350), 20.0)])
+    assert way(crystals, 5.0, (60, 700), stones=[((650, 350), 20.0)]) == ("hide", [])
+    assert way(crystals, 1.9 + far_crystals.REST, (60, 700), stones=[((650, 350), 20.0)])[0] == "fetch"
 
 
 def test_a_dodge_costs_no_patience():

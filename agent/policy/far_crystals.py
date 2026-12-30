@@ -40,7 +40,7 @@ class FarCrystals:
         self._known: dict = {}  # what the walls do between a cell and a crystal
         self._goal = None  # (what for, cell)
         self._walk = None  # least way left, when that was, when he was last asked
-        self._rest = -math.inf
+        self._rest = self._no_fetching = -math.inf
         self._waits = None  # since when he has waited for a stone
         self.chosen = None  # the id of the crystal he goes for past one out of reach
 
@@ -117,9 +117,9 @@ class FarCrystals:
             return None
         shut = {cell for zone in zones for cell in self._inside(zone)}
         for what, fits, near in jobs:
-            if near == {}:
+            if near == {} or what == "fetch" and now < self._no_fetching:
                 continue
-            way = [start] if what == "hide" and self._covered(start, crystals) else None
+            way = [start] if what == "hide" and start not in shut and self._covered(start, crystals) else None
             if way is None and self._goal is not None and self._goal[0] == what and fits(self._goal[1]):
                 goal = self._goal[1]
                 way = self._search(start, goal.__eq__, shut, goal)
@@ -131,6 +131,11 @@ class FarCrystals:
                 self._goal, self._walk = (what, way[-1]), None
             left = planner.CELL * (len(way) - 1)
             if what == "hide" and self._overdue(now) or (left or what != "hide") and self._stuck(now, left):
+                self._goal = self._walk = None
+                if what == "fetch":  # out of the beams, then, rather than up and down under them
+                    self._no_fetching = now + REST
+                    continue
+                self._rest = now + REST
                 return None
             if what != "hide":
                 self._waits = None
@@ -226,14 +231,11 @@ class FarCrystals:
         if left <= best - NEARER:
             best, since = left, now
         self._walk = best, since, now
-        if now - since <= PATIENCE:
-            return False
-        self._goal, self._walk, self._rest = None, None, now + REST
-        return True
+        return now - since > PATIENCE
 
     def _overdue(self, now):
         self._waits = now if self._waits is None else self._waits
         if now - self._waits <= WAIT:
             return False
-        self._waits, self._rest = None, now + REST
+        self._waits = None
         return True

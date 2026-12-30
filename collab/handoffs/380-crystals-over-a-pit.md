@@ -22,7 +22,7 @@ Fights with anything his sword can reach stay as they are.
 ## Hard rules that matter
 Only what is on screen (hard rule 5): the policy reads `obs`, never `info`. A crystal out of the picture is where he last saw it. A stone's place only while it is drawn or remembered from when it was.
 ## Report
-Implemented on `fix/380-crystals-over-a-pit`; not reviewed, not tried in the game. Scripts and `notes.md`: `runtime/analysis/380/`.
+Implemented on `fix/380-crystals-over-a-pit`; reviewed once (see "Review" at the end), not tried in the game. Scripts and `notes.md`: `runtime/analysis/380/`.
 
 ### Causes (recorded inputs replayed through the policy, `why.py`)
 1. **He does not fetch.** `_fetch_stone` (285) gives up while any fan is out (390 of 456 decisions at 2592 to 2648, 216 of 373 at 5139 to 5178), takes only stones in the picture on a straight clear line, and none beyond 735 units. The way round to the three stones was about 2,000.
@@ -43,7 +43,7 @@ Implemented on `fix/380-crystals-over-a-pit`; not reviewed, not tried in the gam
 
 ### Checks
 - `tests/test_far_crystals.py`: 26 passed (the four points, mirrored too; the sword's reach; another enemy; beams first; a crystal out of the picture; patience). `test_snakestones` 76, `test_fetch_stones` 45, `test_pits` 27, `test_over_pits` 32 passed. pyflakes and `git diff --check` clean. Full suite not run.
-- Replay (`replay.py`), Temple rooms: live127, 131, 134, 136, 138: 17,573 decisions, none changed. live139: 366 of 7,305 changed, all in the two visits of D_Combat02 with such stands: 267 in a stand, 11 within a second of one, 88 later in the visit
+- Replay (`replay.py`), Temple rooms: live127, 131, 134, 136, 138: 17,573 decisions, none changed. live139, for the first commit (`420df57c`) alone: 366 of 7,305 changed, all in the two visits of D_Combat02 with such stands: 267 in a stand, 11 within a second of one, 88 later in the visit
   (while the rule rests, because the recorded hero does not go where it sends him, and from the approach's memory after it). With the rest switched off (`-p`, run before the last change to the waiting limit) 623 changed, 571 in a stand, 17 within a second, 35 later.
 - Time for a decision, p50 / p95 / p99 in ms, live139: 0.34 / 5.59 / 9.35 before, 0.35 / 5.71 / 8.99 now; those of the rule 2.34 / 6.14 / 8.84, at most 13.2.
 
@@ -66,11 +66,11 @@ Base, live118 to live139 (22 sessions, `base.txt`): such stands in one session o
 
 ### Uncertain
 - Whether the shelter the map gives is real; 320 found walls that are none, and `beam_stopped` leaves out those known.
-- Waiting under cover for up to 45 s is new. If a stone comes back later than that, he paces for 6 s and hides again.
+- Waiting under cover for up to 45 s is new (in the first two commits it ended after 18 s with the crystals out of the picture, see "Review"). If a stone comes back later than that, he paces for 6 s and hides again.
 - A throw's place is as good as the map: a pillar it does not have would still take his stones.
 
 ## Second part: the crystal he can reach first
-Asked for by the lead after the first part (`420df57c`); a separate commit, not reviewed, not tried in the game.
+Asked for by the lead after the first part (`420df57c`); a separate commit (`460a435b`), not tried in the game.
 
 **The case:** only Snakestones left as far as he knows, one at least that he can swing at from floor he can walk to, and another out of reach. Until now the target was the nearest, whether he could get to it or not.
 
@@ -111,3 +111,22 @@ About 40 s and 156 HP in 4 of 22 sessions: rare, but more than the first part's 
 ### Uncertain
 - He now leaves a near crystal he could have thrown at to walk to a farther one; he throws at the new target only once within 550 units. Whether that ever costs time is not known.
 - What he has not seen he does not count: in live127 a Satyr he had not met yet was in the room, and the rule was rightly on by what he knew.
+
+## Review
+A fresh Claude session, range 7e6d1673..460a435b, scripts in `runtime/analysis/380/review-claude/`: merge after fixes. All five findings hold and are taken. The changes made for them are not reviewed yet.
+
+1. **Cover ended after 18 s, not 45.** With every crystal out of the picture `LastSeen` took his standing still for a failure to get to their places and sent him to search. On the real map the cover chosen from live139's 2592.5 has both crystals out of the picture, so this was the usual case.
+   Now `LastSeen.wait(WAIT)`, called while the rule hides, restarts that clock, for 45 s in all until he sees an enemy again; after that the 18 s count as before. It does not look at whether anyone is still there: he learns that by going back after `WAIT`. `hide.py`: under cover from 2.1 to 45.1 s, back at the crystal at 51.1.
+2. **The way ignored poison.** The walks now lead round `_lying_poison()` too (`_floor_hazards`), and he does not hide in it. A walk to a stone that gets no nearer for 1.5 s now ends under cover; the stone is tried again after 6 s. `puddle.py`: the stone behind a puddle is fetched, and with a puddle on his cover he takes another.
+3. **A test that passed without the change** (out of range): now from (2900, 100), from where the old policy does not throw in 100 decisions.
+4. **The map patched onto one object** in the tests: now on the class, read from each game's `obs`. The docstring about `most_held` is corrected.
+5. **The replay's 366** belonged to the first commit, now said above. For `460a435b` `replay.py` gives 355 here (the review: 354), since both policies in it have the second part.
+
+### Checks
+- `test_far_crystals` 37, `test_last_seen` 64, `test_snakestones` 76, `test_fetch_stones` 45, `test_pits` 27, `test_over_pits` 32 passed; pyflakes and `git diff --check` clean. Full suite not run. New: 48 s with the crystal out of the picture, one living and one dead, the same decisions until he goes back; round a puddle, mirrored; no cover in poison; the limit of `LastSeen.wait`. The tests for 1 and 2 fail with their fix taken out.
+- Replay of live139, 7,305 decisions, 354 by the rule: 362 changed against the second part's choice alone (`replay.py`), 546 against neither part (`replay3.py`), all in the two visits of D_Combat02. live127, 131, 134, 136, 138: none by the rule, none changed (`replay.py`).
+- Time, p50 / p95 / p99 in ms, live139: 0.36 / 5.68 / 9.36 without the rule, 0.36 / 5.72 / 8.92 with it. Slowest decision of the rule 26.8 (13.2 before; 24.8 in the review's run): there the walk to a stone gives up and one search for cover takes 20.7 (`slow.py`). Other decisions of the policy took up to 64.7 in that run.
+
+### Uncertain
+- The recorded hero does not go where the rule sends him, so the replay cannot show the longer cover; only the simulated floor does.
+- A crystal that dies unseen, by a stone still in it, now costs him up to 45 s under cover instead of 18.

@@ -108,11 +108,24 @@ class LastSeen:
         self._failed: list = []  # (place, when, from where if a wall may be in the way)
         self._origin = None  # where he last found nobody
         self._nobody_since = None
+        self._waiting = None  # since when he has kept away on purpose
         self._start_clock(None, None)
 
     def _start_clock(self, key, hero) -> None:
         self._clock_key, self._clock = key, self._now
         self._anchor, self._anchored = hero, self._now
+
+    def wait(self, limit) -> None:
+        """To be called while he keeps away from the places he knows on purpose, as under cover.
+
+        For `limit` seconds in all, until he sees an enemy again, he has then not failed to get there.
+        It says nothing of whether anyone still is there: that he learns by going back."""
+        if self._clock_key is None:
+            return  # an enemy is in the picture
+        if self._waiting is None:
+            self._waiting = self._now
+        if self._now - self._waiting <= limit:
+            self._clock = self._anchored = self._now
 
     def _spent(self, key, hero, stand, limit) -> bool:
         """Whether going for the same thing has brought him nowhere for too long."""
@@ -216,7 +229,7 @@ class LastSeen:
         self._bosses.discard(ident)
 
     def _found(self) -> None:
-        self.goal = self._part = self._origin = self._nobody_since = None
+        self.goal = self._part = self._origin = self._nobody_since = self._waiting = None
         self._failures = 0
         self._start_clock(None, None)
 

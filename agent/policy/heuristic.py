@@ -28,6 +28,7 @@ from agent.policy import alecto_saws
 from agent.policy import bomb_bursts
 from agent.policy import brimstones
 from agent.policy import bull_sweep
+from agent.policy import far_crystals
 from agent.policy import lava_ways
 from agent.policy import petrify_shots
 from agent.policy import snakestones
@@ -14205,7 +14206,7 @@ class HeuristicPolicy:
                     and grid.attack_clear(here, place)
                     and _safe_to_fire(fuses, enemies, sector, line_range=self._cast_reach)):
                 return 0, CAST, sector
-        zones, _ = planner.combat_zones(obs)
+        zones = self._floor_hazards(obs)
         found = self._far_crystals.way(
             self._game_now, here, places, ammo,
             [(planner.transform(point, mirror), _FLOOR_LIFETIME - (self._game_now - born))
@@ -14213,6 +14214,8 @@ class HeuristicPolicy:
             (self.config.cast_min, self._cast_reach), planner.transform_zones(zones, mirror))
         if found is None:
             return None
+        if found[0] == "hide":
+            self._last_seen.wait(far_crystals.WAIT)
         return self._far_step(position, grid, mirror, found[1], zones, fuses, aim) if found[1] else (0, IDLE, aim)
 
     def _to_crystal_in_reach(self, obs, position, target, can_cast, fuses, aim):
@@ -14223,11 +14226,16 @@ class HeuristicPolicy:
         if not aligned or (target[0] <= self.config.attack_range or can_cast) and self._adjacent_attack_clear(
                 obs, position, target):
             return None
-        zones, _ = planner.combat_zones(obs)
+        zones = self._floor_hazards(obs)
         found = self._far_crystals.swing(
             self._game_now, planner.transform(position, mirror), target[3].get("id"),
             planner.transform(unit_position(target[3]), mirror), planner.transform_zones(zones, mirror))
         return self._far_step(position, grid, mirror, found[1], zones, fuses, aim) if found and found[1] else None
+
+    def _floor_hazards(self, obs):
+        """What the walks to and from far crystals lead round: traps, fuses and the poison he knows of."""
+        zones, _ = planner.combat_zones(obs)
+        return [*zones, *((*place, clear, scale) for place, clear, scale in self._lying_poison())]
 
     def _far_step(self, position, grid, mirror, way, zones, fuses, aim):
         """The next step along a way of `FarCrystals`, None if none is clear."""
