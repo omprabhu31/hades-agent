@@ -634,6 +634,15 @@ def test_it_does_not_land_in_another_attack_or_beside_asterius(monkeypatch):
     assert of_demeter(monkeypatch, EAST, (0.4,), prepare=bull_there)[0] != plain
 
 
+def test_it_does_not_lead_into_a_mark_of_his_god(monkeypatch):
+    plain = of_demeter(monkeypatch, EAST, (0.4,))[0]
+
+    def mark_there(policy):
+        monkeypatch.setattr(policy, "_marks_after_dash", lambda position, move: move == plain[0])
+        monkeypatch.setattr(policy, "_see_god_marks", lambda *args: None)
+    assert of_demeter(monkeypatch, EAST, (0.4,), prepare=mark_there)[0] != plain
+
+
 def test_he_walks_to_where_a_dash_through_the_launch_gets_out(monkeypatch):
     """Without the walk's plan he would go the ordinary way, and the plan's way is another one."""
     clear = Floor(-200.0, 200.0).terrain_step_clear
