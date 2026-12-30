@@ -2027,8 +2027,9 @@ _BULL_GAP = 0.3  # not seen for longer, his rush, throw or walk is not followed 
 # Not seen for longer, he may have leapt: 0.41 s of wind-up and 0.26 s in the air,
 # never under 0.66 s in 285 recorded leaps (handoff 341). A shorter gap can hide
 # the wind-up, but then he is still seen in the air. The bridge tells of that only
-# in the stadium: in the mini-boss' room a gap may not hide the wind-up (handoff 353).
-_BULL_UNSEEN = {_STADIUM: 0.6, "C_MiniBoss01": 0.4}
+# in the stadium: in the mini-boss' room a gap may not hide the wind-up, whose pose
+# gives way to the flight's 0.354 s after its start at the earliest (322 leaps, 353).
+_BULL_UNSEEN = {_STADIUM: 0.6, "C_MiniBoss01": 0.34}
 _BULL_LEAPT = 5.0  # the pair after a leap began 1.6 to 4.3 s after it: later the count is of an old combo
 _BULL_COMBO = 6.0  # no combo lasts longer
 _BULL_HITS = 0.2
