@@ -1,5 +1,5 @@
 # 373: rows for the Gorgons' petrifying shots, and a dodge for them
-Status: REVIEW (not merged)
+Status: REVIEWED twice (Claude, Codex), fixes in; live check open
 Owner: Claude (implementation subagent)
 ## Goal
 Ordinary Gorgons (`FreezeShotUnit` and its elite) turn him to stone less often, without fewer swings or casts.
@@ -60,11 +60,11 @@ Ordinary Gorgons (`FreezeShotUnit` and its elite) turn him to stone less often, 
 - **Drawn check** (part C of 163, missing until then): `runtime/analysis/373/entry.py` runs the production `ShotView` over the recorded looks and cuts the clip round the estimate 0.1 s and 0.3 s after each shot from outside the inset came into it. Four clips with a clear clock (0.80 to 0.81 against 0.27 to 0.46) hold 54 such shots with a row; the lead judged 23 by eye (the first ten of live118, room 18, and all 13 of live114, room 66): drawn within 100 units in **22 of 23 at 0.1 s** (the other is behind a spout of lava and in its place at 0.3 s) and in **22 of 22 at 0.3 s** (one had ended). Two seconds later the shot is gone from those places. 163 asks for 9 of 10: passed.
 - A Gorgon's row could take the place of a Hydra's dart that is followed from her pose: fixed, tested. Rows are matched to rows of the same kind only.
 - The base of the live check held launches under a boon of Demeter: corrected below.
-- The control of the what-if had no dodge from Dracons' darts either; its figures above are therefore no fair difference. `simg.py` repeats it with both arms alike but for the Gorgons' rows (figures below once run).
+- The control of the what-if had no dodge from Dracons' darts either; its figures above are therefore no fair difference. `simg.py` repeats it with both arms alike but for the Gorgons' rows: **265 to 187 hits** of 450 launches, stone 84.8 to 55.2 s, swings 172 to 177, casts 143 to 148, dashes 100 to 182, lava 10.4 to 11.0 s.
 
 ## Live check
 Count only visits without a boon of Demeter, base and trial alike (`score2.py`, `visits.py`), and give the count of each visit.
-Base rate: 212 hits of 307 launches (69%) in live109 to live136; 73 of 104 (70%) in live128 to live136. After 40 launches: pass at 20 hits or fewer, revert at 28 or more; 21 to 27 decides nothing, go on to 80. Revert also if he enters lava more often a minute in these rooms, or if fights there get longer by a quarter.
+Base rate: 212 hits of 307 launches (69%) in live109 to live136; 73 of 104 (70%) in live128 to live136. After 40 launches: pass at 20 hits or fewer, revert at 28 or more; 21 to 27 decides nothing, go on to 80. Revert also if he enters lava more often a minute in these rooms, or if fights there get longer by a quarter. Base of these two, by `visits.py` on the same sessions (visits with such a launch, no boon of Demeter): 15 visits, 1520 s of combat (median 81 s), 26 hits by lava, 1.03 a minute.
 ## Open
 - 48 of the 270 recorded hits had a row for less than 0.3 s before, or none.
 - A dodge from a Dracon's dart does not look at where a Gorgon's shot is.
