@@ -2023,8 +2023,8 @@ _BULL_GAP = 0.3  # not seen for longer, his rush, throw or walk is not followed 
 # Not seen for longer, he may have leapt: 0.41 s of wind-up and 0.26 s in the air,
 # never under 0.66 s in 285 recorded leaps (handoff 341). A shorter gap can hide
 # the wind-up, but then he is still seen in the air. The bridge tells of that only
-# in the stadium: in the mini-boss' room it stays at _BULL_GAP.
-_BULL_UNSEEN = 0.6
+# in the stadium: in the mini-boss' room a gap may not hide the wind-up (handoff 353).
+_BULL_UNSEEN = {_STADIUM: 0.6, "C_MiniBoss01": 0.4}
 _BULL_LEAPT = 5.0  # the pair after a leap began 1.6 to 4.3 s after it: later the count is of an old combo
 _BULL_COMBO = 6.0  # no combo lasts longer
 _BULL_HITS = 0.2
@@ -7793,7 +7793,7 @@ class HeuristicPolicy:
             pose, fired = bull.get("windup") or {}, bull.get("firedAgo")
             cue, began = pose.get("name"), now - (pose.get("ago") or 0.0)
             last, gap = self._bull_watched
-            unseen = _BULL_UNSEEN if self._frame_room[0] == _STADIUM else _BULL_GAP
+            unseen = _BULL_UNSEEN.get(self._frame_room[0], _BULL_GAP)
             self._bull_watched = now, now if -math.inf < last < now - unseen else gap
             if cue == _BULL_CRESCENT:
                 self._bull_leaps = None  # that combo ends here

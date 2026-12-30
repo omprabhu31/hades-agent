@@ -256,12 +256,13 @@ def test_a_short_pair_known_only_by_its_launch_ends_the_combo():
     assert policy._bull_pair.strikes == _BULL_PAIR
 
 
-@pytest.mark.parametrize("room, unsure", [("C_Boss01", False), ("C_MiniBoss01", True)])
-def test_where_no_flight_is_told_a_short_gap_still_counts(room, unsure):
+@pytest.mark.parametrize("room, frames, unsure", [
+    ("C_Boss01", 9, False), ("C_MiniBoss01", 9, True), ("C_MiniBoss01", 7, False)])
+def test_where_no_flight_is_told_only_a_gap_too_short_for_the_wind_up_hides_no_leap(room, frames, unsure):
     policy = HeuristicPolicy(infer_stalls=False)
     for tick in range(16):
         act(policy, pair(tick / 10, x=700.0), view=0, room=room)
-    act(policy, bull(x=700.0), view=0, room=room, frames=8)
+    act(policy, bull(x=700.0), view=0, room=room, frames=frames)
     act(policy, bull(x=150.0, pose=SWING, ago=0.05), view=0, room=room)
     assert policy._bull_pair.unsure is unsure
 
