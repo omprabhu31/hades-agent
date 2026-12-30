@@ -807,6 +807,7 @@ _SHIELD_GAP = 0.25  # from the last sight of the pose to the first of the launch
 _SHIELD_SWING = 0.20  # so long into the pose he may still begin a swing that is ready
 _SHIELD_CLEAR = 280.0  # from here the punch needs no dash
 _SHIELD_FOLLOW = 0.26
+_SHIELD_SPIN_POSE = 0.05
 _SHIELD_REST = 1.5  # after a spin's launch a pose is left over; the soonest new one came after 2.4 s
 _SHIELD_STRIKES = (0.10, 0.20)
 # Chill and the like slow all of it alike (live120: wind-up 0.81, spin 0.39 later, blows 0.14 and
@@ -5546,6 +5547,8 @@ class HeuristicPolicy:
             place = unit_position(enemy)
             pose = enemy.get("windup") or {}
             winding = pose.get("name") == _SHIELD_PUNCH
+            age = pose.get("ago")
+            began = now - (age or 0.0)
             heading = enemy.get("angle")
             fired = enemy.get("firedAgo")
             launch = now - fired if fired is not None else -math.inf
@@ -5594,9 +5597,15 @@ class HeuristicPolicy:
                 chain.place, chain.seen = place, now
                 if heading is not None and now <= chain.punch + lunge:
                     chain.axis = math.radians(heading)
-            elif winding and heading is not None and now - (pose.get("ago") or 0.0) >= self._shield_rests.get(key, -math.inf):
-                self._shield_spins[key] = _ShieldSpin(now - (pose.get("ago") or 0.0), bool(pose.get("late")),
-                                                      place, math.radians(heading), now)
+            elif winding and heading is not None and began >= self._shield_rests.get(key, -math.inf):
+                chain = _ShieldSpin(began, bool(pose.get("late")), place, math.radians(heading), now)
+                # The spin has the same pose as the punch. A fresh pose about
+                # 0.05 s before the follow-up, with its preceding launch seen,
+                # can warn us even if the long punch pose was missed.
+                if (not chain.late and age is not None and 0 <= age <= _SHIELD_SPIN_POSE
+                        and _SHIELD_FOLLOW - _SHIELD_SPIN_POSE - 0.02 <= began - launch <= _SHIELD_FOLLOW):
+                    chain.punch = launch
+                self._shield_spins[key] = chain
 
         zones, due, last_chance, first, swing_late = [], False, False, False, False
         cadence = max(self._decision_seconds, self._held_decision_seconds)

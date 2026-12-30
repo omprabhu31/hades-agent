@@ -118,6 +118,26 @@ def test_a_short_pose_first_seen_late_does_not_start_a_second_chain():
     assert not policy._shield_spins
 
 
+def test_the_spin_pose_uses_a_recent_visible_punch_when_its_windup_was_missed():
+    # There was no decision during the punch pose (live140, C_MiniBoss02).
+    policy = HeuristicPolicy(infer_stalls=False)
+    act(policy, shade(0.69), at=(200, 0))
+    _, button, _ = act(policy, shade(0.79), at=(200, 0))
+    chain = policy._shield_spins[1]
+    assert chain.punch == pytest.approx(policy._game_now - 0.24)
+    assert button == DASH
+    act(policy, shade(0.89), at=(200, 0))
+    assert policy._shield_spins[1].spin is not None
+
+
+def test_the_short_pose_without_a_visible_launch_remains_tentative():
+    policy = HeuristicPolicy(infer_stalls=False)
+    act(policy, shade(0.69), at=(200, 0), view=-1500)
+    _, button, _ = act(policy, shade(0.79), at=(200, 0))
+    assert policy._shield_spins[1].punch is None
+    assert button != DASH
+
+
 def test_an_earlier_ballista_bolt_keeps_its_escape():
     policy = HeuristicPolicy(infer_stalls=False)
     for clock in (0.01, 0.16, 0.31, 0.46, 0.61):
