@@ -379,8 +379,8 @@ def test_a_pool_left_behind_used_up_is_full_again_after_three_seconds():
         return bool(policy._pools_near(obs, obs["hero"], place))
     assert not near(at, 1.0, ready=False)
     assert not near(at, 1.0, ready=False)
-    assert not near(off, 0.8)  # full or not: he does not see it
-    assert near(off, 0.3, ready=False)
+    assert not near(off, 0.7)  # full or not: he does not see it
+    assert near(off, 0.1, ready=False)
     assert not near(at, 0.1, ready=False)  # he sees that it is not
     assert not near(off, 2.0)
 
