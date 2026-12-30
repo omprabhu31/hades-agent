@@ -1339,6 +1339,12 @@ _HYDRA_HUG_WALKS = 8  # decisions; 350 units take seven
 # side Wavemaker; from the main one 5 (Roar2), 12 (Roar3) or a volley of 11
 # single aimed waves 0.15 s apart (EnemyWeapons.sjson, WeaponData.lua).
 _HYDRA_ROAR_POSE = "EnemyHydraRoarPreAttack"
+_HYDRA_SUMMONER = "HydraHeadImmortalSummoner"
+# Earliest and latest measured Crusher hits, with room for a bridge frame.
+# Most land at 0.91 s, but live133 also had impacts around 0.66 s.
+_HYDRA_BOULDER_EARLY = 0.64
+_HYDRA_BOULDER_OVER = 1.02
+_HYDRA_BOULDER_REACH = 400  # 380 by 228, plus room for launch-position error
 _HYDRA_ROAR_CLEARANCE = 110.0
 _HYDRA_ROAR_RANGE = 1600.0
 _HYDRA_ROAR_ENOUGH = 0.4  # a dash out of the wide fan must land this clear; waiting for 1 costs more hits
@@ -3022,6 +3028,9 @@ class HeuristicPolicy:
         self._hydra_drawn: list = []  # _HydraDart rows, from the picture
         self._hydra_shielded = False  # side heads live, so the main head takes no damage
         self._hydra_roars: list = []  # _HydraRoar rows
+        self._hydra_boulder_pose = None
+        self._hydra_boulder_volley = None
+        self._hydra_boulder = None
         self._hydra_waves: list = []  # RoarWave rows, from the picture
         self._hydra_waves_gone: list = []  # and those without a row just now
         self._stadium_spear: _StadiumSpear | None = None
@@ -3409,6 +3418,7 @@ class HeuristicPolicy:
             self._hydra_heads.clear()
             self._hydra_darts.clear()
             self._hydra_roars.clear()
+            self._hydra_boulder_pose = self._hydra_boulder_volley = self._hydra_boulder = None
             self._hydra_waves.clear()
             self._hydra_waves_gone.clear()
             self._stadium_spear = self._stadium_bull = None
@@ -4449,6 +4459,7 @@ class HeuristicPolicy:
             movement, button = self._dodge_petrify(raw_obs, position, movement, button, check_walk)
             button = self._hold_for_petrify_dash(button)
             movement, button = self._guard_touchdowns(raw_obs, position, movement, button)
+            movement, button = self._guard_hydra_boulder(raw_obs, position, movement, button, check_walk)
         # Unstick and the navigator must not turn a step off the spears back.
         self.reflex_movement |= off_spears
         self._call_danger |= off_spears
@@ -6593,6 +6604,88 @@ class HeuristicPolicy:
                          or (raw_obs.get("hero") or {}).get("lava")):
             return movement, button
         return 0, IDLE if button == DASH else button
+
+    def _guard_hydra_boulder(self, obs, position, movement, button, check_walk):
+        """Walk out of the Summoner's aimed boulder and stay out until it lands."""
+        if position is None or self._hydra_boulder is None or button in (DASH, CALL):
+            return movement, button
+        origin, launch = self._hydra_boulder
+        age = self._game_now - launch
+        view = self._lava_view
+        if (age >= _HYDRA_BOULDER_OVER or self._leaving_lava or self._emergency_move
+                or self.reflex_movement and not self._following_approach and movement
+                or view is None or view.intervals(position, position)):
+            return movement, button
+
+        reach = _HYDRA_BOULDER_REACH
+        start = _touchdown_gap(position, origin)
+        stride = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds)
+        end = LavaView.end(position, movement, stride) if movement else position
+        zone = _RangedZone(origin, reach, y_scale=_TOUCHDOWN_Y_SCALE)
+        if start >= reach:
+            if (zone.clearance(position, end) >= 1
+                    or any(other.clearance(position, position) < 1
+                           for other in (*self._lava_ranged, *self._wave_lanes))):
+                return movement, button
+            # Stop on dry ground at the edge, still free to use the weapon.
+            choice, attack = 0, button
+        else:
+            fuses = _fuse_rows(nearest_units(obs["hero"], obs.get("breakables") or []))
+            # Keep the attack if there is still time for a dry walk after its
+            # root. Pick a direction whose entire exit is clear of lava.
+            def clear(move, distance):
+                guard = max(stride, distance)
+                return (self._brimstone_step_clear(obs, position, move, guard, fuses)
+                        and self._dash_clears_pits(obs, position, move, reach=guard)
+                        and (check_walk is None or check_walk(move))
+                        and (self._gap_veto is None or self._gap_veto(move))
+                        and not self._enters_shot(position, move))
+
+            left = max(0.0, _HYDRA_BOULDER_EARLY - age)
+            x = position[0] - origin[0]
+            y = (position[1] - origin[1]) / _TOUCHDOWN_Y_SCALE
+            walks = []
+            for move in range(1, AIM_SECTORS + 1):
+                if move in self._failed_moves:
+                    continue
+                dx, dy = combat_direction(move - 1)
+                dy /= _TOUCHDOWN_Y_SCALE
+                along, speed = x * dx + y * dy, dx * dx + dy * dy
+                if along < -1e-6:
+                    continue
+                distance = (math.sqrt(along * along + speed * (reach * reach - start * start)) - along) / speed
+                if clear(move, distance):
+                    walks.append((distance, move))
+            choice, attack = movement, button
+            if walks:
+                distance, walk = min(walks, key=lambda option: (round(option[0]), option[1] != movement))
+                moves_freely = button == IDLE or button == ATTACK and rail.held(obs["hero"])
+                if moves_freely and any(move == movement and travel <= left * _HERO_SPEED
+                                        for travel, move in walks):
+                    return movement, button
+                delay = self._decision_seconds + (0 if moves_freely else 0.20)
+                if distance <= (left - delay) * _HERO_SPEED:
+                    return movement, button
+                choice, attack = walk, IDLE
+            if (self._protective_dash_ready and self._previous_button != DASH
+                    and 0.36 <= age <= 0.86
+                    and (not walks or distance > left * _HERO_SPEED)):
+                for move in sorted(range(1, AIM_SECTORS + 1), key=lambda move:
+                                   -_touchdown_gap(view.end(position, move, self.config.dash_distance), origin)):
+                    near = self.config.dash_distance * _LANDING_FRACTIONS[0]
+                    far = self.config.dash_distance * _LANDING_FRACTIONS[-1]
+                    if (move not in self._failed_moves
+                            and zone.landing_clearance(view.end(position, move, near),
+                                                       view.end(position, move, far)) >= 1
+                            and clear(move, far) and self._lava_dash_ok(position, move)):
+                        choice, attack = move, DASH
+                        break
+        if (choice, attack) != (movement, button):
+            self.reflex_movement = True
+            self._following_approach = self.approach_pulse = False
+            self._opening_cast = None
+            self._call_danger = True
+        return choice, attack
 
     def _dodge_petrify(self, raw_obs, position, movement, button, check_walk):
         """Dash through, or walk off, petrifying shots about to land (152).
@@ -8882,6 +8975,40 @@ class HeuristicPolicy:
         late = not cue or enemy.get("leaping") or pose.get("ago", 0) >= 0.24
         return _stadium_lane(origin, axis, _LEAP_REACH, 150), late
 
+    def _note_hydra_boulder(self, position, enemy, pose, fired) -> bool:
+        """The green Summoner shares the purple Wavemaker's pose, but throws
+        boulders. Its ordinary Slam and summons have different animations."""
+        if enemy.get("lastSeen") or self._cue_view.lost_sight(enemy.get("id")):
+            return False
+        now, ident = self._game_now, enemy["id"]
+        if pose.get("name") == _HYDRA_ROAR_POSE and ((pose.get("ago") or 0) >= 0.55 or pose.get("late")):
+            self._hydra_boulder_pose = ident, now
+        elif pose.get("name") and pose.get("name") != _HYDRA_ROAR_POSE:
+            self._hydra_boulder_pose = self._hydra_boulder_volley = None
+        if fired > min(0.22, self._frame_delta_seconds + 0.06):
+            return False
+        launch = now - fired
+        volley = self._hydra_boulder_volley
+        if volley is not None and volley[0] == ident and abs(launch - volley[1]) < 0.08:
+            self._hydra_boulder_pose = None
+            return True
+        drawn = self._hydra_boulder_pose
+        first = drawn is not None and drawn[0] == ident and abs(launch - drawn[1]) <= 0.22
+        # The second and third rocks have no new wind-up. Their distinct
+        # releases follow the first by one or two intervals of about 1.25 s.
+        repeat = (volley is not None and volley[0] == ident and volley[2] < volley[3]
+                  and 1.18 <= launch - volley[1] <= 1.49)
+        if first or repeat:
+            self._hydra_boulder_pose = None
+            health = enemy.get("hpFrac")
+            throws = (3 if health <= 0.34 else 2 if health <= 0.67 else 1) if health is not None else 1
+            self._hydra_boulder_volley = ((ident, launch, 1, throws) if first
+                                          else (ident, launch, volley[2] + 1, volley[3]))
+            self._hydra_boulder = self._hero_position_at(launch, position), launch
+            return True
+        self._hydra_boulder_volley = None
+        return False
+
     def _hydra_threats(self, position, targets):
         """Slam blasts and Roar lanes; also dead reckons the darts in flight."""
         if position is None or not (self._frame_room[0] or "").startswith("B_Boss"):
@@ -8902,6 +9029,8 @@ class HeuristicPolicy:
             origin = unit_position(enemy)
             fired = enemy["firedAgo"] if enemy.get("firedAgo") is not None else math.inf
             pose = enemy.get("windup") or {}
+            boulder = (name == _HYDRA_SUMMONER and enemy.get("id") is not None
+                       and self._note_hydra_boulder(position, enemy, pose, fired))
             # The Summoner's falling Crusher has the Roar's pose too, and no waves.
             if pose.get("name") == _HYDRA_DART_POSE or pose.get("name") == _HYDRA_ROAR_POSE and "Wavemaker" in name:
                 if now - head.posed > 0.3 or head.release >= head.posed:  # a new attack
@@ -8922,7 +9051,9 @@ class HeuristicPolicy:
             fresh = fired < head.fired or rapid and launch - head.onset > 0.04
             if fresh and fired <= self._frame_delta_seconds + 0.1:
                 axis = math.radians(enemy["angle"]) if enemy.get("angle") is not None else _bearing(row, 0) + math.pi
-                if name.startswith("HydraHeadImmortal"):
+                if boulder:
+                    pass  # no immediate Slam at the head's feet
+                elif name.startswith("HydraHeadImmortal"):
                     self._hydra_main_fire(head, enemy, row[0], axis, launch, firing)
                 elif name == "HydraHeadSlammer":
                     self._hydra_side_fire(head, origin, position, launch)

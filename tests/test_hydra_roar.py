@@ -118,7 +118,7 @@ def test_quick_shots_are_a_volley_of_single_waves():
 
 
 def test_the_summoners_crusher_is_no_roar():
-    """It is drawn with the Roar's pose; the policy leaves as it does without one."""
+    """The shared pose identifies the Summoner's boulder, never a wave."""
     actions = []
     for posed in (True, False):
         policy, head = HeuristicPolicy(), WAVES | {"name": "HydraHeadImmortalSummoner", "y": -200, "hpFrac": 0.6}
@@ -126,7 +126,8 @@ def test_the_summoners_crusher_is_no_roar():
             step(policy, (0, 0), head | ({"windup": {"name": ROAR, "ago": age}} if posed else {}))
         actions.append([step(policy, (0, 0), head | {"firedAgo": age}) for age in (0.05, 0.16, 0.27)])
         assert not policy._hydra_roars
-    assert actions[0] == actions[1] and actions[0][0][1] == DASH
+    assert actions[0][0][1] != DASH  # a boulder has time to fall
+    assert actions[1][0][1] == DASH  # an unrecognised fire cue keeps the Slam response
 
 
 @pytest.mark.parametrize("axis, half", [(0, 42.9), (90, 65.5), (180, 42.9), (270, 65.5)])
