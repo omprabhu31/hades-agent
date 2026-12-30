@@ -22,12 +22,22 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Buy from Charon's shop | Done (verified in the game) |
 | Record every run (parameters, metrics, clips) | Done |
 | Clear Tartarus, beat Megaera | Done (live116: 1 of 1; live118: 2 of 2; live120: 1 of 1) |
-| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107 to live109: 1 of 1 each; live110: Alecto 1 of 1; live111: 2 of 2 and 1 of 1; live112: 1 of 1 each; live113 and live114: Alecto 1 of 1, Tisiphone 2 of 2 each; live115: 1 of 1 each; live116: Tisiphone 2 of 2; live117: Alecto 2 of 2, Tisiphone 1 of 1; live118: Alecto 2 of 2; live119: Alecto 1 of 1, Tisiphone 1 of 1; live120: Alecto 2 of 2, Tisiphone 1 of 1; live121: 1 of 1 each; live122: Alecto 1 of 1; live123: Alecto 2 of 2; live124: Megaera 1 of 1, Alecto 2 of 2; live125: Tisiphone 1 of 1; live126: Tisiphone 1 of 1, Alecto 2 of 2; live127: Megaera 1 of 1, Alecto 2 of 2; live128 to live134: all 19 Fury fights won) |
-| Clear Asphodel, Elysium and the Styx | Asphodel cleared 69 times, the last in live134; Elysium cleared 20 times in 30 tries at its bosses (live114, live116 to live121, live123 to live128, live130 to live134); the Temple of Styx crossed nine times, with the sack for Cerberus (live119, live121, live124 to live126, live128, live130, live131, live134) |
+| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107 to live109: 1 of 1 each; live110: Alecto 1 of 1; live111: 2 of 2 and 1 of 1; live112: 1 of 1 each; live113 and live114: Alecto 1 of 1, Tisiphone 2 of 2 each; live115: 1 of 1 each; live116: Tisiphone 2 of 2; live117: Alecto 2 of 2, Tisiphone 1 of 1; live118: Alecto 2 of 2; live119: Alecto 1 of 1, Tisiphone 1 of 1; live120: Alecto 2 of 2, Tisiphone 1 of 1; live121: 1 of 1 each; live122: Alecto 1 of 1; live123: Alecto 2 of 2; live124: Megaera 1 of 1, Alecto 2 of 2; live125: Tisiphone 1 of 1; live126: Tisiphone 1 of 1, Alecto 2 of 2; live127: Megaera 1 of 1, Alecto 2 of 2; live128 to live135: all 22 Fury fights won) |
+| Clear Asphodel, Elysium and the Styx | Asphodel cleared 72 times, the last in live135; Elysium cleared 21 times in 32 tries at its bosses (live114, live116 to live121, live123 to live128, live130 to live135); the Temple of Styx crossed nine times, with the sack for Cerberus (live119, live121, live124 to live126, live128, live130, live131, live134) |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet. The policies trained so far saw attack cues from off screen, so they are retired and need retraining |
 | Beat Hades at Heat 0 | **Done on 27 December 2026 (live121), again on 28 December (live125) twice on 29 December (live128 and live131) and on 30 December (live134)**: five wins in nine fights against him; not yet reliably. The first (live119) was lost with 16% of the first of his two health bars left, the third (live124) after the agent had come to him on low health, the fifth (live126) at the start of his second bar |
 
-### Latest session: 30 December 2026 (live134), the fifth win
+### Latest session: 30 December 2026 (live135)
+
+One batch with the sword (normal speed, Heat 0, no God Mode), the first with 353, 354, 355, 357 and 360 to 363 (see live134 below). Hades was not reached.
+
+| Fights | Won | Deaths | Fury fights won | Hydra fights won | Theseus and Asterius | Hades |
+|---:|---:|---:|---|---|---|---|
+| 81 | 79 | 2 | 3 of 3 | 3 of 3 | 1 of 2 | 0 of 0 |
+
+The first attempt beat Theseus and Asterius and died in the Temple of Styx at depth 49, where it had come into the room with 46 of 300 health. The second died to Theseus and Asterius, the third was alive in Elysium at depth 29 when time was up. 2,814 HP were lost in all, the least in a full session since live126; the three Hydra fights cost 59, 23 and 28. New for the next session: the agent walks out of the place where the Hydra's main head drops its boulders, and stays out until they land (367).
+
+### 30 December 2026 (live134), the fifth win
 
 One batch with the sword (normal speed, Heat 0, no God Mode), the first with 347 (a dash just before Theseus' spin while Demeter helps him) and 350 (the true lines of the bolts that Alecto's lunge fires).
 
