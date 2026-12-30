@@ -35,14 +35,17 @@ From the launches and the damage in the log (`bars.py`); the dashes on to lava f
 
 | | Base | Pass | Revert |
 | --- | --- | --- | --- |
-| Side heads' Roars that leave within 200 units of him: share that hits, after at least 20 | 14 of 44 (32%); live130 to live133 6 of 18 | at most 15% | 30% or more |
+| Side heads' Roars with him within 200 units at the last sight 0.25 to 0.40 s before they leave (a dash takes him away after that): share that hits, after at least 20 | 12 of 40 (30%); live130 to live133 4 of 14 | at most 15% | 30% or more |
 | Dashes for a side head's due Roar on to lava | 0 | 0 | any |
-| Hits for each `HydraRoarVolleyLeft` or `Right` launched, after at least 150 | 28 of 398 (7.0%); live130 and live131 16 of 154 (10.4%) | at most 5% | 10% or more |
+| Waves of `HydraRoarVolleyLeft` and `Right` over 10 degrees off what the policy took, after at least 100 (`facing.py`) | 93 of 225; in the replay 17 | at most 15% | 30% or more |
 | Swings a minute in fights with a side Wavemaker, and with the main one | live130 to live133: 49.3 and 50.9 | not more than 5% lower | 10% lower or more |
 
-The main Wavemaker came in 5 of 28 fights, so its check will take many sessions. Swings a minute differ much between fights and weapons (live121 to live129: 64.1 and 100.4), so compare fights with the sword only and do not judge by one or two.
+Hits by the volleys are for information only: 28 of 398 launched, but 12 of 244 in live124 and live126 and 16 of 154 in live130 and live131, too uneven to judge by. The main Wavemaker came in 5 of 28 fights, so its check will take many sessions. Swings a minute differ much between fights and weapons (live121 to live129: 64.1 and 100.4), so compare fights with the sword only and do not judge by one or two.
 ## Open
+- Two of the five side-head hits newly crossed have their dash only 0.10 s before the hit; the delay of an input may undo them.
+- The first shot of a volley is still often wrong: 9 of 20 over 10 degrees off (13 before); the later ones 9 of 211 (83 before).
 - The replay keeps his recorded path. It can't show whether a dash ends in another attack, so the figures are upper bounds.
 - A head slowed by Demeter's Chill may hold its pose for longer than 1.1 s; the dash would then come too early. Not measured.
 - A volley's direction from a straight line between the two facings leaves 6 of 225 waves over 10 degrees off, against 17, but is 1.3 degrees off in the median, against 0. Not built.
-- `tests/test_roar_rows.py`, `test_no_row_with_a_boon_it_was_not_checked_with[DemeterWeaponTrait]` fails on the branch's base as well: 357 let `HydraRoar` give rows with a boon of Demeter, and the test still expects none. Not changed here.
+## Reviews
+1. A Claude session (`runtime/analysis/363/review-claude/`): merge after fixes. No fault in the code. The live check left out the Roars he avoids, and its mark for the main head had been met without the change; both rewritten. A test for an old facing added.

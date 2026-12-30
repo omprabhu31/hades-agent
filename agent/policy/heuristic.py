@@ -9148,7 +9148,7 @@ class HeuristicPolicy:
     def _hydra_main_roar(self, head, enemy, axis, launch):
         """One fire cue of the main Wavemaker's Roar. Its fan widens with the
         stages the health bar shows; quick shots are a volley of single waves."""
-        if head.facing is not None and abs(launch - head.facing[0]) < self._game_now - launch:
+        if head.facing is not None and launch - head.facing[0] < self._game_now - launch:
             axis = head.facing[1]  # it turns on as soon as a shot has left: the facing seen closer to that (363)
         volley = launch > head.release and launch - head.onset <= _HYDRA_ROAR_VOLLEY
         if volley:

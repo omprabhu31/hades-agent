@@ -327,3 +327,12 @@ def test_a_volleys_wave_flies_along_the_facing_seen_closest_to_its_launch(ages, 
     policy = HeuristicPolicy()
     main_roar(policy, (0, 200), ages, angles=(200, 230))
     assert math.degrees(policy._hydra_roars[-1].axis) == pytest.approx(axis)
+
+
+def test_a_facing_seen_long_before_the_launch_is_not_used():
+    policy = HeuristicPolicy()
+    main_roar(policy, (0, 200), (0.05,), angles=(200,))
+    head = policy._hydra_heads[1]
+    head.facing = head.facing[0] - 0.2, head.facing[1]  # it was out of view since
+    step(policy, (0, 200), WAVES | {"y": -200, "hpFrac": 0.6, "firedAgo": 0.09, "angle": 230})
+    assert math.degrees(policy._hydra_roars[-1].axis) == pytest.approx(230)
