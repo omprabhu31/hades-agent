@@ -404,3 +404,14 @@ def test_the_dialog_is_found_in_vision_s_own_misreadings(title, button):
     dialog = [(title, .5, .317), (button, .38, .526), ("CANCEL", .626, .524), ("CIVEUP", .5, .598)]
     assert stall_recovery.menu_target(dialog, "confirm", 2) == (.38, .526)
     assert stall_recovery.menu_target([*dialog, ("PAUSED", .5, .3), ("CONTINUE", .5, .38)], "pause", 2) is None
+
+
+@pytest.mark.parametrize("menu, screen, other", [
+    (0, "pause", ("CIVE UP", .5, .645)), (0, "pause", ("GIVE UP", .5, .38)), (1, "confirm", ("0K", .38, .45))])
+def test_a_button_read_twice_or_elsewhere_is_not_clicked(menu, screen, other):
+    """Loose reading must not choose between two rows, nor take another button's place (review of 374)."""
+    rows = [("PAUSED", .5, .31), ("CONTINUE", .5, .38), ("GIVE UP", .5, .595)] if menu == 0 else MENUS[1]
+    assert stall_recovery.menu_target(rows, screen, 2)
+    assert stall_recovery.menu_target([other, *rows], screen, 2) is None
+    button = "GIVE UP" if menu == 0 else "OK"
+    assert stall_recovery.menu_target([other, *(row for row in rows if row[0] != button)], screen, 2) is None

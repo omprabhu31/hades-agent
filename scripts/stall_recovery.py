@@ -46,6 +46,11 @@ def menu_target(rows, screen, slot):
     def find(label, left, right):
         return next(((x, y) for text, x, y in labels if text == _shape(label) and left < x < right), None)
 
+    def button(label, left, right, height):
+        """A button to be clicked: read once only, and at its own height."""
+        found = [(x, y) for text, x, y in labels if text == _shape(label) and left < x < right]
+        return found[0] if len(found) == 1 and abs(found[0][1] - height) < 0.03 else None
+
     pause = find("PAUSED", 0.35, 0.65)
     if not pause and (rest := find("AUSED", 0.35, 0.65)):
         # Vision can split the title: live106 read "P" and "AUSED" on one line.
@@ -65,9 +70,9 @@ def menu_target(rows, screen, slot):
                  and 0.35 < x < 0.65 for text, x, _ in labels)
     slots = find("CHOOSEASAVESLOTTOBEGIN", 0.35, 0.65)
     if screen == "pause" and paused and not dialog:
-        return find("GIVEUP", 0.4, 0.6)
+        return button("GIVEUP", 0.4, 0.6, 0.595)
     if screen == "confirm" and dialog:
-        return find("OK", 0.28, 0.47)
+        return button("OK", 0.28, 0.47, 0.522)
     if screen == "title" and not slots:
         if find("HADES", 0.1, 0.4) and find("OPTIONS", 0.04, 0.18) and find("QUIT", 0.04, 0.18):
             return find("PLAY", 0.04, 0.18)
