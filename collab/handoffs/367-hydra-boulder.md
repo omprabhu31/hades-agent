@@ -1,6 +1,6 @@
 # 367: Leave the Hydra Summoner's boulder footprint
 
-Status: Ready for offline review. Live check open.
+Status: DONE, merged 30 December 2026; live check open
 
 ## Goal
 
@@ -40,3 +40,13 @@ At normal speed, count every measured Summoner boulder launch in the denominator
 - Interim pass at 6 or fewer boulder hits out of 18. Full pass at 14 or fewer out of 40. Both require zero confirmed rule-induced lava entries.
 - Revert at 24 or more boulder hits out of 40 or on a confirmed new lava entry caused by the rule. Continue collecting between the limits. Changes in attack rate, Roar, Slam or side-head damage, or Calls are prompts to review the relevant clips and check for an attributable change in defence.
 - The replay held enemy motion and attack times fixed. Net damage from Roars, Slams and side heads, and the effects of reframing, input hold variation, interrupted movement or a different dash cooldown remain open until the live check. No live session was started for this task.
+
+## Second reviews (30 December) and the lead's fixes
+
+A fresh Codex session: fix first (one finding). A Claude session: merge after one small fix. The lead's fixes were tested, not re-reviewed.
+
+- A dash meant for one of the Hydra's darts was replaced by standing still, because the landing lay nearer the footprint. Such a dash now keeps its way (`_hydra_dart_dodge`).
+- The 0.50 s lava check preferred an exit that is dry for long but too slow to one that gets him out in time (live133 at 4795.48, still inside at the hit). A short exit in time is now taken, as a timed walk.
+- Outside the footprint he stood 489 to 614 units off, because the same look-ahead stopped his walk. A single timed step that stays outside is now allowed.
+- In the reviewer's closed-loop model without a start delay 13 of 13 scored launches of live133 and 20 of 20 of live134 clear (before the fixes 32 of 33).
+- **Kept for the first live session, to be judged by it:** the Slam's defence stays up at the second and third boulder. In the model with a 0.08 s start delay the presses of swing and cast in those windows fall from 13 to 2, and the dashes rise from 3 to 13. No recorded follow-up was a Slam. Count the attacking time after follow-ups apart; if they stay clean, take that zone away there.

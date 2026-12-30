@@ -3032,6 +3032,7 @@ class HeuristicPolicy:
         self._hydra_boulder_pose = None
         self._hydra_boulder_volley = None
         self._hydra_boulder = None
+        self._hydra_dart_dodge = False  # this decision's dash is meant for a dart
         self._hydra_waves: list = []  # RoarWave rows, from the picture
         self._hydra_waves_gone: list = []  # and those without a row just now
         self._stadium_spear: _StadiumSpear | None = None
@@ -4203,6 +4204,7 @@ class HeuristicPolicy:
         self.known_enemies = raw_obs.get("enemies")
         self._follow_search()
         self._observe_frame(raw_obs)
+        self._hydra_dart_dodge = False
         if position is not None and room.startswith("B_Boss"):
             if not self._hero_trail or self._hero_trail[-1][0] < self._game_now:
                 self._hero_trail.append((self._game_now, position))
@@ -6633,7 +6635,8 @@ class HeuristicPolicy:
         pulse = False
         if button == DASH:
             landing = view.end(position, movement, self.config.dash_distance)
-            if not movement or other_danger or _touchdown_gap(landing, origin) >= min(start, reach):
+            if (not movement or other_danger or self._hydra_dart_dodge
+                    or _touchdown_gap(landing, origin) >= min(start, reach)):
                 return movement, button
             movement, button = 0, IDLE  # an inferred Slam must not spend a dash on the boulder
             self.reflex_movement = True
@@ -6641,8 +6644,12 @@ class HeuristicPolicy:
             if other_danger or not movement or (
                     zone.clearance(position, end) >= 1 and not view.intervals(position, end)):
                 return movement, button
-            # Stop on dry ground at the edge, still free to use the weapon.
-            choice, attack = 0, button
+            near = view.end(position, movement, COMBAT_GUARD_STEP)
+            if button == IDLE and zone.clearance(position, near) >= 1 and not view.intervals(position, near):
+                choice, attack, pulse = movement, button, True  # nearer, but no further than that
+            else:
+                # Stop on dry ground at the edge, still free to use the weapon.
+                choice, attack = 0, button
         else:
             fuses = _fuse_rows(nearest_units(obs["hero"], obs.get("breakables") or []))
             # Keep the attack if there is still time for a dry walk after its
@@ -6672,8 +6679,10 @@ class HeuristicPolicy:
                 elif clear(move, max(COMBAT_GUARD_STEP, distance)):
                     short_walks.append((distance, move))
             choice, attack = movement, button
-            if not walks and short_walks:
-                walks, pulse = short_walks, True
+            in_time = left * _HERO_SPEED
+            if short_walks and not any(travel <= in_time for travel, _ in walks) and (
+                    not walks or any(travel <= in_time for travel, _ in short_walks)):
+                walks, pulse = short_walks, True  # the long way round would come too late
             if walks:
                 distance, walk = min(walks, key=lambda option: (round(option[0]), option[1] != movement))
                 moves_freely = button == IDLE or button == ATTACK and rail.held(obs["hero"])
@@ -9552,7 +9561,7 @@ class HeuristicPolicy:
                     and (self._lava_view is None
                          or self._lava_view.dash_clear(position, sector + 1, self.config.dash_distance))
                     and self._hydra_step_clear(dodge, check_reflex)):
-                self.reflex_movement = True
+                self.reflex_movement = self._hydra_dart_dodge = True
                 return dodge
         return None
 

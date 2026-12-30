@@ -109,7 +109,7 @@ def test_chooses_the_direction_that_stays_dry_for_a_long_hold(monkeypatch):
     policy = HeuristicPolicy()
     obs = fight()
     policy.act(obs)
-    policy._hydra_boulder = (0, 0), policy._game_now - 0.3
+    policy._hydra_boulder = (0, 0), policy._game_now
     policy._lava_view = LavaView(obs)
     monkeypatch.setattr(policy._lava_view, "intervals",
                         lambda start, end, **_: [(0.8, 1.0)] if end[1] > 320 else [])
@@ -180,3 +180,44 @@ def test_a_short_dry_exit_requests_the_timed_island_walk(monkeypatch):
     assert policy._guard_hydra_boulder(obs, (0, 180), 7, IDLE, lambda move: move == 7) == (7, IDLE)
     assert policy.approach_pulse and policy.reflex_movement
     assert not policy.short_bank_pulse
+
+
+def test_a_dart_dodge_keeps_its_dash_over_the_footprint():
+    from test_dart_rows import act, row
+
+    policy = HeuristicPolicy()
+    head = SUMMONER | {"y": -440}
+    step(policy, (0, -260), head | WINDUP)
+    step(policy, (0, -260), head | {"firedAgo": 0.01})
+    assert policy._hydra_boulder[0] == (0, -260)
+    action = act(policy, row(-150, 0, 0), head=head | {"firedAgo": 0.52}, frames=10)
+    assert action[:2] == (3, DASH)
+    # The mark lasts one decision only.
+    step(policy, (0, 0), head | {"firedAgo": 0.62})
+    assert not policy._hydra_dart_dodge
+
+
+def test_a_short_exit_in_time_beats_a_long_one_too_late(monkeypatch):
+    policy = HeuristicPolicy()
+    obs = fight()
+    policy.act(obs)
+    policy._hydra_boulder = (0, 0), policy._game_now - 0.3
+    policy._lava_view = LavaView(obs)
+    # Down, straight or slanting, leads out soon; sideways only in 264 units: too far for 0.34 s.
+    monkeypatch.setattr(policy._lava_view, "intervals",
+                        lambda start, end, **_: [(0.8, 1.0)] if end[1] > 290 else [])
+    move, button = policy._guard_hydra_boulder(obs, (0, 180), 0, IDLE, None)
+    assert move in (6, 7, 8) and button == IDLE and policy.approach_pulse
+
+
+def test_outside_the_footprint_a_short_step_nearer_is_allowed():
+    policy = HeuristicPolicy()
+    obs = fight()
+    policy.act(obs)
+    policy._hydra_boulder = (0, 0), policy._game_now - 0.1
+    policy._lava_view = LavaView(obs)
+    # 270 units would end inside, 105 do not.
+    assert policy._guard_hydra_boulder(obs, (0, 400), 3, IDLE, None) == (3, IDLE)
+    assert policy.approach_pulse
+    policy.approach_pulse = policy.reflex_movement = False
+    assert policy._guard_hydra_boulder(obs, (0, 300), 3, IDLE, None) == (0, IDLE)
