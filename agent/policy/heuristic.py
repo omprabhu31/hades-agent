@@ -9148,6 +9148,8 @@ class HeuristicPolicy:
     def _hydra_main_roar(self, head, enemy, axis, launch):
         """One fire cue of the main Wavemaker's Roar. Its fan widens with the
         stages the health bar shows; quick shots are a volley of single waves."""
+        if head.facing is not None and abs(launch - head.facing[0]) < self._game_now - launch:
+            axis = head.facing[1]  # it turns on as soon as a shot has left: the facing seen closer to that (363)
         volley = launch > head.release and launch - head.onset <= _HYDRA_ROAR_VOLLEY
         if volley:
             for roar in self._hydra_roars:
@@ -9161,21 +9163,24 @@ class HeuristicPolicy:
         return _HYDRA_ROAR3_HALF if wide else _HYDRA_ROAR2_HALF
 
     def _hydra_due_roars(self, targets):
-        """The main head's Roar that its drawn pose is about to end in.
+        """A Wavemaker's Roar that its drawn pose is about to end in.
 
         Beside the head the waves hit 0.08 s after they leave, too soon to
-        answer the fire cue: all three fans of live105 that hit did so."""
+        answer the fire cue: all three fans of live105 that hit did so, and
+        a side head's within 200 units hit in 14 of 44 (363)."""
         due = []
         for row in targets:
             enemy = row[3]
             head = self._hydra_heads.get(enemy.get("id"))
-            if (head is not None and (enemy.get("name") or "").startswith("HydraHeadImmortal")
+            name = enemy.get("name") or ""
+            side = name.startswith("HydraHeadWavemaker")
+            if (head is not None and (side or name.startswith("HydraHeadImmortal"))
                     and head.kind is _HYDRA_ROARS and head.posed == self._game_now and not head.pose_late
                     and head.release < head.posed and enemy.get("angle") is not None
                     and head.pose_age <= _HYDRA_ROAR_CHARGE + _HYDRA_ROAR_LATE):
                 launch = max(self._game_now, self._game_now + _HYDRA_ROAR_CHARGE - head.pose_age)
                 roar = _HydraRoar(unit_position(enemy), math.radians(enemy["angle"]), launch,
-                                  self._hydra_fan_half(enemy), enemy.get("id"))
+                                  _HYDRA_ROAR_HALF if side else self._hydra_fan_half(enemy), enemy.get("id"), side=side)
                 front = roar.centre(self._game_now + _HYDRA_ROAR_DASH)
                 if front > 0 and front + _HYDRA_ROAR_FRONT >= row[0]:  # on him before a dash would be over
                     due.append(roar)
