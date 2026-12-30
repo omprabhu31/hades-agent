@@ -30,7 +30,7 @@ from pathlib import Path
 
 from agent.bridge import running_game_pids
 from agent.input import Action, Controller
-from agent.input.quartz import QuartzBackend, focus_game
+from agent.input.quartz import QuartzBackend, focus_game, SystemPromptOpen
 
 PAUSE_QUIT = (0.5, 0.643)
 CONFIRM_OK = (0.38, 0.522)
@@ -273,6 +273,9 @@ def main():
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
+    except SystemPromptOpen as e:  # nothing was pressed
+        print(f"{e} Then run this again.", file=sys.stderr)
+        raise SystemExit(1)
     except Exception:  # the window vanishing mid-click means the game exited
         time.sleep(2.0)
         if not running_game_pids():

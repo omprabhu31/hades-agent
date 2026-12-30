@@ -15,6 +15,32 @@ class FocusUnavailable(InputStopped):
     """Hades could not become frontmost because another app still has focus."""
 
 
+class SystemPromptOpen(InputOverride):
+    """A macOS prompt has the keyboard while Hades still counts as frontmost."""
+
+
+# Processes that draw macOS's own prompts ("Allow accessory to connect?",
+# passwords, permissions). Their windows take every key without their process
+# becoming the frontmost application, so the focus check below misses them: in
+# live140 such a prompt cost the run, and a key meant for the game could have
+# answered it (handoff 382). Notification banners belong to another process,
+# take no keys and are left out.
+PROMPT_OWNERS = frozenset({"UserNotificationCenter", "SecurityAgent", "CoreServicesUIAgent"})
+PROMPT_MESSAGE = "A macOS prompt is open over Hades ({}); it needs a person's answer."
+PROMPT_CHECK_S = 0.1  # a look at the window list takes about 0.4 ms
+
+
+def open_system_prompt() -> str | None:
+    """The process whose prompt is on the screen, or None."""
+    import Quartz as q
+
+    options = q.kCGWindowListOptionOnScreenOnly | q.kCGWindowListExcludeDesktopElements
+    for info in q.CGWindowListCopyWindowInfo(options, q.kCGNullWindowID) or ():
+        if info.get("kCGWindowOwnerName") in PROMPT_OWNERS and info.get("kCGWindowAlpha", 1.0) > 0:
+            return info["kCGWindowOwnerName"]
+    return None
+
+
 def hid_idle_seconds() -> float:
     import Quartz as q
 
@@ -77,9 +103,16 @@ def focus_game(force: bool = False, *, check_stop=None) -> tuple[int, Bounds]:
         front = workspace.frontmostApplication()
         return front is not None and front.processIdentifier() == pid
 
+    def check_prompt():
+        """Never pull the focus from under a prompt that waits for the user."""
+        owner = open_system_prompt()
+        if owner is not None:
+            raise SystemPromptOpen(PROMPT_MESSAGE.format(owner))
+
     if force or not is_front():
         if check_stop is not None:
             check_stop()
+        check_prompt()
         app.activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
         for _ in range(4):
             if check_stop is not None:
@@ -91,6 +124,7 @@ def focus_game(force: bool = False, *, check_stop=None) -> tuple[int, Bounds]:
         import subprocess
         if check_stop is not None:
             check_stop()
+        check_prompt()
         command = ["osascript", "-e", f'tell application "System Events" to set frontmost of '
                    f'(first process whose unix id is {int(pid)}) to true']
         with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as process:
@@ -137,6 +171,7 @@ class QuartzBackend:
         self._q = q
         self._workspace = NSWorkspace.sharedWorkspace()
         self._window_id = window_id
+        self._prompt_checked = -math.inf
         self._pid = self._window_info()["kCGWindowOwnerPID"]
         if not q.CGPreflightPostEventAccess():
             raise InputStopped("macOS Accessibility permission is required to post input events.")
@@ -163,7 +198,23 @@ class QuartzBackend:
         frontmost = self._workspace.frontmostApplication()
         if frontmost is None or frontmost.processIdentifier() != self._pid:
             raise InputOverride("Hades is no longer the foreground application.")
+        self._check_prompt()
         return _bounds(self._window_info())
+
+    def _check_prompt(self, *, fresh: bool = False) -> None:
+        """Raise while a macOS prompt is open; only a clear look is remembered.
+
+        A press takes a `fresh` look, because it could answer the prompt.
+        Releases need none: on their own they press no button, and a key left
+        down for the whole Mac would be worse.
+        """
+        now = time.monotonic()
+        if not fresh and now - self._prompt_checked < PROMPT_CHECK_S:
+            return
+        owner = open_system_prompt()
+        if owner is not None:
+            raise SystemPromptOpen(PROMPT_MESSAGE.format(owner))
+        self._prompt_checked = now
 
     def cursor_position(self) -> Point:
         q = self._q
@@ -174,6 +225,8 @@ class QuartzBackend:
         return point.x, point.y
 
     def key(self, code: int, pressed: bool) -> None:
+        if pressed:
+            self._check_prompt(fresh=True)
         self._post(self._q.CGEventCreateKeyboardEvent(None, code, pressed))
 
     def move_cursor(self, point: Point, dragging: MouseButton | None) -> None:
@@ -196,6 +249,8 @@ class QuartzBackend:
             wait(0.002, sleep=time.sleep)
 
     def mouse_button(self, button: MouseButton, pressed: bool, point: Point | None) -> None:
+        if pressed:
+            self._check_prompt(fresh=True)
         q = self._q
         if button == "left":
             event_type = q.kCGEventLeftMouseDown if pressed else q.kCGEventLeftMouseUp
