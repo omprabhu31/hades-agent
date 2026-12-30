@@ -1,5 +1,5 @@
 # 379: The spear Shades' leap
-Status: DONE, not reviewed; live check open. Stands on 378 (`5704a2ea`)
+Status: REVIEWED once (merge after fixes), fixes in (section 7), not reviewed again; live check open. Stands on 378 (`5704a2ea`)
 Owner: Claude (subagent)
 ## Goal
 Fewer hits by the leap of Elysium's spear Shades (`ShadeSpearTouchdown`): 35 of 222, 294 HP in live128 to live138. Thrusts, swings, casts and dashes no worse.
@@ -23,18 +23,20 @@ Scripts and results: `runtime/analysis/379/`; the cuts of live128 to live138 are
 ### 2. The cause (`look.py`: 14 of the hits in `C_` look by look; `facts.py`, `fly.py`)
 221 lets him fight on, dash 0.07 to 0.24 s before the blast, and walk across the line from 0.5 s before it if no dash is there. A dash in time works. What fails:
 - **A held pose freezes him.** Once a pose lasted over 0.57 s, 221 expected the blast 0.36 s ahead at every look, which forbids swings, and kept the facing of the pose's first look. In several hits he stood in the blast for a second with his dash ready. In 36 of 74 held poses (all 14 sessions) he pressed no button at all (`press.py`).
-- **Held leaps turn as held thrusts do** (378): 36 of 41 turned, and came down 0.73 to 0.93 s after the look that shows it, off the first facing by up to 272. The end of the pose always shows: the hit follows 0.305 s later.
+- **Held leaps turn as held thrusts do** (378): 36 of 41 turned, and came down 0.73 to 0.93 s after the look that shows it, off the first facing by up to 272. The end of the pose mostly shows, and the hit then follows 0.305 s later (exceptions in section 6).
 - **The leap comes down nearer than 221 had it.** From the launch records the blast's centre is 306 to 415 along the facing (quarter to 95th percentile, median 388), not 365 to 521. Hits end at 1.0 to 1.1 times the half axes of 350 and 210.
 - **Without a dash he set off too late**: up to 375 to walk, and 0.5 s are about 240.
 - **He walked back in** just before the blast, as with the thrusts.
-### 3. The change (`agent/policy/heuristic.py`; 22 lines added or removed, comments apart)
-- While a leap's pose is held the whole flight is still to come; when it ends, the hit is 0.305 s after its end. The drawn facing and place are kept up to date.
+### 3. The change (`agent/policy/heuristic.py`)
+- While a leap's pose is held the whole flight is still to come; when it ends, the hit is 0.305 s after its end, taken as half-way between his last look at the pose and the next look. If the Shade leaves the picture in a held pose, the hit is expected 0.355 s after that last look. The drawn facing and place are kept up to date.
 - The blast's place and size as measured.
 - Without a dash he walks across the line from the pose on.
 - 378's guard against walking back into a lane counts for the blast too.
 - Hard rule 5: the drawn pose, facing and place only.
 - Tried and left out, as the model showed no gain: the way soonest out of the ellipse instead of across the line, waiting for a dash that will be back in time, walking out when several leaps are due, timing a held leap from its turn.
 ### 4. Evidence
+The figures of this section are those of `1a405165`, before the review; the run with its fixes is in section 7.
+
 **What-if** (`sim.py`, `sum.py`, `pair.py`): as in 378, his place played on from the start of the pose; leaps and thrusts that set their facing later aim at his played place. "Old" is 378. No walls, no hits by other attacks. Model of old against game: 39 to 28, so old against new, not HP.
 
 | | Ordinary | Elite | Together | Of held ones | Thrusts that hit meanwhile | Swings | Casts | Dashes |
@@ -54,16 +56,30 @@ Scripts and results: `runtime/analysis/379/`; the cuts of live128 to live138 are
 ### 5. Live check
 Only rooms `C_`. Hits: `extract.py`, `base.py LIVE`. Held poses: `state.py LIVE old`, `press.py old LIVE` (it reads the buttons really sent). Bases over live119 to live138: 43 hits of 309 leaps; nothing pressed in 36 of 74 held poses seen in 3 looks or more.
 **One decision, after 100 leaps and 20 held poses** (about five sessions):
-- **Pass**: nothing pressed in 5 of 20 or fewer, and 19 hits of 100 or fewer.
-- **Revert**: nothing pressed in 8 or more, or 20 hits or more.
-- **Between** (6 or 7 with 19 hits or fewer): the lead decides.
+- **Pass**: nothing pressed in 5 of 20 or fewer, 19 hits of 100 or fewer, and 7 hits or fewer in the 20 held poses.
+- **Revert**: nothing pressed in 8 or more, or 20 hits or more, or 8 hits or more in the 20 held poses (base 13 of 65).
+- **Between** (6 or 7 with nothing pressed, hits as for a pass): the lead decides.
 
-| Chances of the whole plan (exact binomial, the two taken as independent) | Pass | Revert | Undecided |
+| Chances of the whole plan (`plan.py`, exact) | Pass | Revert | Undecided |
 |---|---|---|---|
-| Nothing changed | 0.026 | 0.850 | 0.124 |
-| Both as in the model (poses 0.10, hits times 0.79) | 0.983 | 0.006 | 0.011 |
-| Poses as in the model, hits as before | 0.931 | 0.059 | 0.010 |
-| Poses as in the model, hits up by 0.3 | 0.644 | 0.349 | 0.007 |
+| Nothing changed | 0.025 | 0.853 | 0.122 |
+| Both as in the model (poses 0.10, hits times 0.79) | 0.976 | 0.013 | 0.011 |
+| Poses as in the model, hits as before | 0.913 | 0.077 | 0.010 |
+| the same, all hits up by 0.2 | 0.744 | 0.248 | 0.008 |
+| all hits up by 0.3 | 0.619 | 0.374 | 0.007 |
+| all hits up by 0.5 | 0.353 | 0.643 | 0.004 |
+| only the held ones' hits up by 0.5 | 0.697 | 0.295 | 0.008 |
+| only the held ones' hits doubled | 0.362 | 0.634 | 0.004 |
+
+"Up by 0.2" is times 1.2. The 20 held poses are taken as 20 of the 100 leaps, with bases of 13 of 65 for them and 30 of 244 for the others; nothing pressed is taken as independent of the hits. The new mark helps mostly if only the held leaps get worse (doubled: revert 0.634, without it 0.318). It adds little when all rise (by 0.5: 0.643 against 0.614) and costs 0.02 when hits stay as before. **A rise of 0.2 to 0.3 still passes more often than not.**
+
+**Report beside it, without a mark** (`plan.py`; 72 visits to rooms `C_` with spear Shades, live119 to live138):
+
+| A visit | Mean | Standard deviation |
+|---|---|---|
+| HP lost, all causes | 73.6 | 72.6 |
+| HP lost to leaps | 5.2 | 9.7 |
+| Swings pressed | 44.4 | 23.3 |
 
 - **A pass shows that he fights during held leaps and that hits have not grown badly. It does not show fewer hits**: with 200 leaps a mark for that would pass a real gain of a fifth in 0.22 to 0.38 of cases, so I set none.
 - Read thrusts by 378's plan. 378 and 379 in one session cannot be told apart by the length of fights.
@@ -73,3 +89,26 @@ Only rooms `C_`. Hits: `extract.py`, `base.py LIVE`. Held poses: `state.py LIVE 
 - Several Shades leaping within half a second share one dash.
 - In four hits of live128 and live138 there was no look for over 0.2 s before the blast.
 - Demeter's Chill on the leap was not looked at. The super elites' leap in Hades' room is untouched.
+- The end of the pose does not always show in time, nor at the right time: in live120 (5422.96 and 5548.88) the pose was already gone 0.69 and 0.74 s before the blast, so he expects it 0.4 to 0.5 s too early. Neither hit, in the game or in the model. No rule for it.
+### 7. After the review of `1a405165`
+1. **Long gaps between looks**: the hit is counted from the middle of the gap in which the pose ended, not from its latest moment. The inner `max` is gone.
+2. **A Shade that leaves the picture in a held pose**: expected 0.355 s after his last look, not 0.855. A pose not yet held keeps its usual length, and a leap already seen to take off keeps its time.
+3. **Live check**: the third mark, the chances and the figures beside it are in section 5.
+4. **"The end of the pose always shows"**: that was wrong; see section 6.
+5. **Mutations**: tests for `_under_spear` in the walk without a dash, and for `spear.nth > 1` in `_dash_through_spears`. The latter line is 221's; 378's branch has it without a test. Both change what he does, so both stay.
+
+**What-if, a run after the first use** (`sim.py` label `fix`, once on each set; live119 to live123 are therefore no longer fresh):
+
+| | Leaps that hit | Of held ones | Thrusts that hit | Swings | Casts | Dashes |
+|---|---|---|---|---|---|---|
+| live128 to live138: 378 | 39 of 211 | 13 of 41 | 8 | 122 | 63 | 192 |
+| `1a405165` | 29 | 9 | 7 | 168 | 67 | 184 |
+| with the fixes | 28 | 8 | 7 | 170 | 67 | 185 |
+| live119 to live123: 378 | 23 of 96 | 4 of 24 | 8 | 59 | 37 | 84 |
+| `1a405165` | 20 | 3 | 4 | 81 | 37 | 74 |
+| with the fixes | 20 | 3 | 4 | 82 | 37 | 73 |
+
+- Paired with 378: 14 against 3 (p 0.013) and 8 against 5 (p 0.58). Paired with `1a405165` one leap differs, live131 1731.32: he now dashes 0.16 s before the blast instead of swinging. **The fixes are right by the clock, but the model shows no gain beyond that one leap.**
+- Held poses with nothing pressed: 8 of 59, as before.
+- Recorded looks (`clock2.py`): the hit is over 0.1 s off in 67 of 620 looks of the last half second (378: 16 of 620). 311 of 19,136 decisions differ from 378's.
+- Tests: `tests/test_longspears.py` 56 passed (7 cases new; two of 379's own had the latest moment built in and were changed). Eleven mutations, five of them the parts of section 3, each fail at least one test (`mut.sh`). 21 other files passed one by one, pyflakes clean on both files. **The full suite was not run.**

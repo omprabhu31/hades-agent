@@ -31,10 +31,10 @@ def shade(x=350, y=0, pose=None, ago=0.0, *, elite=False, angle=None):
     return row
 
 
-def act(policy, *enemies, hero=(0.0, 0.0)):
+def act(policy, *enemies, hero=(0.0, 0.0), frames=2):
     move, button, _ = policy.act({
         "hero": {"x": hero[0], "y": hero[1], "angle": 0, "hp": 60, "weapon": "SwordWeapon", "castAmmo": 0, "traits": []},
-        "enemies": [*enemies, BESIDE], "room": {"name": "C_Combat05", "depth": 30, "combat": True}, "elapsed_frames": 2})
+        "enemies": [*enemies, BESIDE], "room": {"name": "C_Combat05", "depth": 30, "combat": True}, "elapsed_frames": frames})
     return int(move), int(button)
 
 
@@ -88,7 +88,7 @@ def test_a_held_leap_hits_after_its_pose_ends():
     for index in range(10):
         act(policy, shade(pose=LEAP, ago=0.1 * index))
     assert policy._spears[1].hits - policy._game_now == pytest.approx(0.855, abs=1e-6)
-    for left in (0.305, 0.205, 0.105):
+    for left in (0.255, 0.155, 0.055):  # its pose ended half-way between two looks, for all he knows
         act(policy, shade())
         assert policy._spears[1].hits - policy._game_now == pytest.approx(left, abs=1e-6)
 
@@ -464,7 +464,7 @@ def test_he_fights_on_while_a_leap_is_held():
     actions = [act(policy, shade(pose=LEAP, ago=0.1 * index)) for index in range(20)]
     assert ATTACK in [button for _, button in actions[7:]] and not dashes(actions)
     after = [act(policy, shade()) for _ in range(4)]
-    assert dashes(after) and 0.05 <= 0.305 - 0.1 * dashes(after)[0] <= 0.29
+    assert dashes(after) and 0.05 <= 0.255 - 0.1 * dashes(after)[0] <= 0.29
 
 
 def test_a_held_leap_goes_where_it_has_turned_to():
@@ -508,3 +508,61 @@ def test_he_does_not_step_back_into_a_blast_about_to_come():
     for left, move in ((0.4, towards), (0.2, 0)):
         policy._spears[1].hits = policy._game_now + left
         assert policy._dash_through_spears(scene, (0.0, 240.0), towards, IDLE)[0] == move
+
+
+def test_a_leap_that_took_off_in_a_long_gap_between_looks():
+    """Anywhere in the gap, so its middle is taken: the first dash after it must protect (review of 379)."""
+    policy = HeuristicPolicy(infer_stalls=False)
+    for index in range(10):
+        act(policy, shade(pose=LEAP, ago=0.1 * index))
+    before = policy._game_now
+    button = act(policy, shade(), frames=6)[1]
+    gap = policy._game_now - before
+    assert gap == pytest.approx(0.3, abs=1e-6)
+    assert policy._spears[1].hits - policy._game_now == pytest.approx(0.305 - gap / 2, abs=1e-6) and button == DASH
+
+
+@pytest.mark.parametrize("looks, left", [(9, 0.255), (4, 0.455), (1, 0.755)])
+def test_a_shade_that_leaves_the_picture_in_its_pose(looks, left):
+    """Held, it may have leapt as he lost sight of it; before that, its pose runs its usual length."""
+    policy = HeuristicPolicy(infer_stalls=False)
+    for index in range(looks):
+        act(policy, shade(880, 0, LEAP, 0.1 * index))
+    act(policy, shade(1500, 0, LEAP, 0.1 * looks))
+    assert policy._spears[1].hits - policy._game_now == pytest.approx(left, abs=1e-6)
+    act(policy, shade(1500, 0, LEAP, 0.1 * looks + 0.1))
+    assert policy._spears[1].hits - policy._game_now == pytest.approx(left - 0.1, abs=1e-6)
+
+
+def test_a_leap_that_leaves_the_picture_in_its_flight_keeps_its_time():
+    policy = HeuristicPolicy(infer_stalls=False)
+    for index in range(9):
+        act(policy, shade(880, 0, LEAP, 0.1 * index))
+    act(policy, shade(880, 0), frames=4)
+    hits = policy._spears[1].hits
+    act(policy, shade(1500, 0))
+    assert policy._spears[1].hits == hits
+
+
+def test_without_a_dash_a_leap_past_him_is_left_alone():
+    for angle, crossed in ((180, True), (90, False)):
+        policy = HeuristicPolicy(infer_stalls=False)
+        for index in range(3):
+            act(policy, shade(390, 0, LEAP, 0.1 * index, angle=angle))
+        policy._dash_wait, policy._dash_at = 99, math.inf
+        assert not policy._protective_dash_ready
+        scene = {"hero": {"x": 0, "y": 0}, "traps": [], "breakables": [], "room": {"name": "C_Combat05", "depth": 30}}
+        assert bool(policy._spear_lines(scene, (0.0, 0.0), 0.0)) == crossed
+
+
+def test_he_dashes_from_a_first_thrust_though_his_walk_would_clear_it():
+    """The later ones he walks out of, as the dash is not back in time for all three (221)."""
+    scene = {"hero": {"x": 0, "y": 70}, "traps": [], "breakables": [], "room": {"name": "C_Combat05", "depth": 30}}
+    out = next(move for move in range(1, 33) if combat_direction(move - 1)[1] > 0.99)
+    for nth, button in ((1, DASH), (2, IDLE)):
+        policy = HeuristicPolicy(infer_stalls=False)
+        for index in range(3):
+            spear = spear_in(policy, shade(pose=THRUST, ago=0.1 * index, angle=180), hero=(0.0, 70.0))
+        spear.nth, spear.hits, policy._previous_button = nth, policy._game_now + 0.2, IDLE
+        assert policy._protective_dash_ready
+        assert policy._dash_through_spears(scene, (0.0, 70.0), out, IDLE)[1] == button

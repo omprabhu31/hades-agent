@@ -12037,6 +12037,9 @@ class HeuristicPolicy:
                     spear.hits = now + _SPEAR_HITS[spear.nth - 1] + 0.05
             spear.origin, spear.angle = origin, enemy["angle"]
         for ident, spear in list(self._spears.items()):
+            if not spear.nth and ident not in self._spear_view and spear.hits >= spear.seen + _LEAP_HITS - 0.001:
+                # Last seen in its pose: he can't see it end, so once held it may have taken off right then.
+                spear.hits = max(spear.start + _LEAP_HITS, spear.seen + _LEAP_FLIGHT + 0.05)
             left = spear.hits + (0.05 if spear.last else _SPEAR_NEXT + 0.3)
             if now > left or ident in before and ident not in self._spear_view and self._fell(spear.place):
                 del self._spears[ident]
@@ -12058,7 +12061,7 @@ class HeuristicPolicy:
                 spear.hits = min(spear.hits, max(end, spear.seen) + 0.05)
             else:
                 # It took off between his last look at the pose and the next.
-                spear.hits = min(max(spear.hits, min(spear.seen, end) + _LEAP_FLIGHT), end + _LEAP_FLIGHT)
+                spear.hits = min(spear.hits, (min(spear.seen, end) + end) / 2 + _LEAP_FLIGHT)
         elif end < spear.start + posed - 0.02:
             if (spear.unsure and spear.seen - spear.start <= _SPEAR_POSED[1] + 0.02
                     and end - spear.start >= _SPEAR_POSED[1] - 0.02):
