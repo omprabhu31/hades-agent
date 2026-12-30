@@ -862,7 +862,9 @@ _ALECTO_POSES = {
 _ALECTO_FAN_HP = 0.25
 _ALECTO_FAN_SPOKES = tuple(math.radians(30 * spoke) for spoke in (-2, -1, 0, 1, 2))
 _ALECTO_FAN_STEP = 303.0
-_ALECTO_FAN_BARREL = 150.0  # HarpyWhipRageBeam BarrelLength: all five bolts leave one point so far ahead of her (350)
+# All five bolts leave one point ahead of her. BarrelLength says 150, but the recorded hits and
+# misses of 14 sessions fit 125 better, each session judged by the others (handoff 350).
+_ALECTO_FAN_BARREL = 125.0
 _ALECTO_FAN_SAME = 0.3  # pose starts closer than this are one lunge (sampling jitter)
 _ALECTO_FAN_VOLLEYS = 3
 _ALECTO_FAN_FIRING = 0.3  # first to last volley, with a frame of slack

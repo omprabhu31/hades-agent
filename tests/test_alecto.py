@@ -884,7 +884,7 @@ def test_saw_walk_takes_clear_outward_step_when_both_orbit_sides_are_blocked(mon
 # engine centres such a fan on the aim, as fitted for Meg's HarpyBeam in
 # live032. Margin 45: the bolt plus the hero, as the rage spokes use.
 FAN_TURNS = tuple(30 * (k - (5 - 1) / 2) for k in range(5))
-FAN_BARREL = 150
+FAN_BARREL = 125  # as fitted to the recorded hits, handoff 350
 
 
 def fan_clearance(start, end, volleys, facing):
