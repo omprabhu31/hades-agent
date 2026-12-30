@@ -204,7 +204,7 @@ def test_asphodel_close_bomber_backstep_needs_a_drawn_windup(windup, monkeypatch
     policy = HeuristicPolicy(infer_stalls=False)
     # Isolate the ordinary spacing decision. The drawn blast reflex has its
     # own coverage and otherwise takes priority over this backstep.
-    monkeypatch.setattr(policy, "_windup_reflex", lambda *_: None)
+    monkeypatch.setattr(policy, "_windup_reflex", lambda *_, **__: None)
     monkeypatch.setattr(policy, "_asphodel_threats", lambda *_: ([], False))
     obs = scene((80, 0))
     obs["room"] = {"name": "B_MiniBoss01", "depth": 18, "combat": True}
