@@ -7842,8 +7842,9 @@ class HeuristicPolicy:
                     self._bull_leaps = None if short else 0
             if cue in (_BULL_SWING, _BULL_LEAP):
                 self._bull_crouch = began if cue == _BULL_LEAP and not pose.get("late") else None
-            elif self._bull_crouch is not None and fired is not None:
+            elif self._bull_crouch is not None and fired is not None and now - fired > self._bull_crouch:
                 self._bull_timed(self._bull_crouch, now - fired, _BULL_TAKEOFF)
+                self._bull_crouch = None
             if pair is not None:
                 pair.origin, pair.seen = unit_position(bull), now
                 if cue == _BULL_SWING:

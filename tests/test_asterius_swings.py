@@ -12,6 +12,7 @@ _BULL_PAIR, _BULL_LATE_PAIR, _BULL_CLEAR = (0.81, 1.32), (0.36, 0.76), 560.0
 SWING, LEAP = "MinotaurAttackSwings_PreAttack", "MinotaurAttackSwings_PreAttackLeap"
 CRESCENT = "Minotaur_PreCrescentStrike"
 ROOMS = ["C_Boss01", "C_MiniBoss01"]
+STRIKE, CALL = ("DemeterWeaponTrait",), ("DemeterShoutTrait",)
 
 
 def bull(x=150.0, y=0.0, angle=180.0, pose=None, ago=0.0, fired=None):
@@ -29,21 +30,32 @@ def pair(clock, strikes=_BULL_PAIR, **place):
     return bull(fired=fired[-1] if fired else None, **place)
 
 
-def act(policy, *enemies, at=(0.0, 0.0), room="C_Boss01", view=None, frames=2):
+def act(policy, *enemies, at=(0.0, 0.0), room="C_Boss01", view=None, frames=2, traits=()):
     obs = {"room": {"name": room, "depth": 36, "combat": True}, "hud": {}, "enemies": list(enemies),
            "hero": {"x": at[0], "y": at[1], "angle": 0, "hp": 100}, "elapsed_frames": frames}
+    if traits:
+        obs["hero"]["traits"] = [{"name": name} for name in traits]
     if view is not None:
         obs["view"] = {"x": view, "y": 0, "halfWidth": 1066, "halfHeight": 600}
     return tuple(map(int, policy.act(obs)))
 
 
-def fought(room, dx, dy, angle, before, second=0.51, late=False):
+def leapt(policy, slow, traits=STRIKE, room="C_Boss01", **place):
+    """One leap seen whole, `slow` times as long as usual, and 1.5 s after it."""
+    for ago in (0.1, 0.2, 0.3, 0.4):
+        act(policy, bull(pose=LEAP, ago=ago, **place), room=room, view=0, traits=traits)
+    for tick in range(17):
+        act(policy, bull(fired=0.5 - 0.405 * slow + tick / 10, **place), room=room, view=0, traits=traits)
+
+
+def fought(room, dx, dy, angle, before, second=0.51, late=False, slow=1.0, policy=None, traits=()):
     """A whole pair against the policy: the swings that hit, as (swing, seconds after its launch), and when he dashed.
 
     He stands (dx, dy) from the hero, turned by `angle`, and one decision falls `before` seconds before the
     first launch; until his dash the hero stays. The axe is a wedge 350 long, 150 to each side at its end, that
-    turns 210 degrees in 0.21 s (game data), reckoned here apart from the policy's own code."""
-    policy, strikes = HeuristicPolicy(infer_stalls=False), _BULL_LATE_PAIR if late else _BULL_PAIR
+    turns 210 degrees in 0.21 s (game data), reckoned here apart from the policy's own code. With Chill on him
+    the wind-up, the swings and their lunges take `slow` times as long (handoff 355)."""
+    policy, strikes = policy or HeuristicPolicy(infer_stalls=False), _BULL_LATE_PAIR if late else _BULL_PAIR
     if late:  # the pair after one leap has the short wind-up
         for tick in range(16):
             act(policy, pair(tick / 10, x=700.0), room=room, view=0)
@@ -51,13 +63,14 @@ def fought(room, dx, dy, angle, before, second=0.51, late=False):
             act(policy, bull(x=700.0, pose=LEAP, ago=ago), room=room, view=0)
         for _ in range(26):
             act(policy, bull(x=700.0), room=room, view=0)
-    strikes, step, line = (strikes[0], strikes[0] + second), 0.005, math.radians(angle)
+    strikes, step, line = (strikes[0] * slow, strikes[0] * slow + second), 0.005, math.radians(angle)
     x, y, bx, by, move, ordered, hits, dashes = 0.0, 0.0, float(dx), float(dy), 0, -9.0, {}, []
     first = round((strikes[0] - before) / step) % 20
-    for tick in range(round((strikes[1] + 0.22) / step)):
+    for tick in range(round((strikes[1] + 0.22 * slow) / step)):
         clock = tick * step
         if tick % 20 == first:
-            move, button, _ = act(policy, pair(clock, strikes, x=bx, y=by, angle=angle), at=(x, y), room=room, view=0)
+            move, button, _ = act(policy, pair(clock, strikes, x=bx, y=by, angle=angle), at=(x, y), room=room, view=0,
+                                  traits=traits)
             policy._game_place = (x, y)
             if button == DASH:
                 ordered, heading = clock, move
@@ -70,11 +83,11 @@ def fought(room, dx, dy, angle, before, second=0.51, late=False):
         x, y = x + way * ux, y + way * uy
         for number, launch in enumerate(strikes):
             after = clock - launch
-            if 0 < after < 0.21:  # he lunges
-                bx, by = bx + 860 * step * math.cos(line), by - 860 * step * math.sin(line)
-            if 0 <= after <= 0.21 and not 0.05 <= since <= 0.29 and number + 1 not in hits:
+            if 0 < after < 0.21 * slow:  # he lunges
+                bx, by = bx + 860 / slow * step * math.cos(line), by - 860 / slow * step * math.sin(line)
+            if 0 <= after <= 0.21 * slow and not 0.05 <= since <= 0.29 and number + 1 not in hits:
                 side = -1 if number else 1
-                turn = math.atan2(by - y, x - bx) - line - side * math.radians(80 - 1000 * after)
+                turn = math.atan2(by - y, x - bx) - line - side * math.radians(80 - 1000 * after / slow)
                 gap = math.hypot(x - bx, y - by)
                 along, across = gap * math.cos(turn), abs(gap * math.sin(turn))
                 if 0 <= along <= 360 and across <= 150 / 350 * along + 15:
@@ -536,3 +549,80 @@ def test_of_two_landings_as_good_he_takes_the_nearer_one():
         other = bull_sweep.dash((60.0, 0.0), him, allowed=lambda one: one == move)[0]
         ox, oy = combat_direction(move - 1)
         assert other < free or math.dist((60 + 297 * ox, 297 * oy), him.place(0.61)) >= near - 1
+
+
+# Recorded pairs of live133 with Demeter's Chill on him, as in SWEPT, with the wind-up 1.13 times as long.
+CHILLED = [
+    ("C_MiniBoss01", -1, -53, 271, 0.19, 0.57),
+    ("C_MiniBoss01", -70, -53, 326, 0.21, 0.57),
+    ("C_MiniBoss01", 40, 164, 104, 0.21, 0.58),
+    ("C_MiniBoss01", 38, 32, 140, 0.2, 0.57),
+    ("C_MiniBoss01", -13, 185, 86, 0.21, 0.57),
+    ("C_Boss01", 170, -58, 199, 0.19, 0.58),
+    ("C_Boss01", 110, 166, 124, 0.24, 0.58),
+    ("C_Boss01", -55, 171, 72, 0.24, 0.58),
+]
+
+
+@pytest.mark.parametrize("room, dx, dy, angle, before, second", CHILLED)
+def test_the_dash_waits_for_a_chilled_swing(room, dx, dy, angle, before, second):
+    policy = HeuristicPolicy(infer_stalls=False)
+    leapt(policy, 1.13, room=room, x=700.0)
+    hits, dashes = fought(room, dx, dy, angle, before, second, slow=1.13, policy=policy, traits=STRIKE)
+    assert hits == {} and dashes[0] <= 0.15
+
+
+@pytest.mark.parametrize("slow, traits, wait, timed", [
+    (1.13, STRIKE, 0, 1.13), (1.09, STRIKE, 0, 1.13), (1.04, STRIKE, 0, 1.0),  # one reading is good to 0.04
+    (1.13, CALL, 0, 1.0), (1.13, (), 0, 1.0),  # a Call's Chill wears off, and without her there is none
+    (1.13, STRIKE, 70, 1.0),  # so long ago
+])
+def test_what_the_last_wind_up_tells_of_the_next(slow, traits, wait, timed):
+    policy = HeuristicPolicy(infer_stalls=False)
+    leapt(policy, slow, traits, x=700.0)
+    for _ in range(wait):
+        act(policy, bull(x=700.0), view=0, traits=traits)
+    act(policy, pair(0.1), view=0, traits=traits)
+    assert policy._bull_pair.slow == timed
+
+
+@pytest.mark.parametrize("traits, slow", [(CALL, 1.13), ((), 1.0)])
+def test_a_first_swing_that_came_late_tells_when_the_second_comes(traits, slow):
+    policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(9):
+        act(policy, bull(pose=SWING, ago=tick / 10), view=0, traits=traits)
+    assert policy._bull_pair.slow == 1.0
+    act(policy, bull(pose=SWING, ago=0.88), view=0, traits=traits)
+    assert policy._bull_pair.slow == slow  # overdue
+    act(policy, bull(fired=0.05), view=0, traits=traits)
+    assert policy._bull_pair.slow == slow
+    assert policy._bull_pair.left == pytest.approx(0.51 * slow - 0.05, abs=0.011)
+    assert policy._bull_sweep.swings.slow == slow
+
+
+def test_a_wind_up_in_the_usual_time_ends_the_chill():
+    policy = HeuristicPolicy(infer_stalls=False)
+    leapt(policy, 1.13, x=700.0)
+    leapt(policy, 1.0, x=700.0)
+    act(policy, pair(0.1), view=0, traits=STRIKE)
+    assert policy._bull_pair.slow == 1.0
+
+
+def test_no_chill_is_taken_from_what_was_not_seen():
+    policy = HeuristicPolicy(infer_stalls=False)
+    row = bull(x=700.0, pose=LEAP, ago=0.3)
+    row["windup"]["late"] = True  # it ran already when he came into view
+    act(policy, row, view=0, traits=STRIKE)
+    act(policy, bull(x=700.0, fired=0.0), view=0, traits=STRIKE)
+    assert policy._bull_pace == (1.0, -math.inf)
+
+
+def test_a_chilled_swing_turns_and_lunges_slower():
+    usual, chilled = (bull_sweep.Swings((0.0, 0.0), 0.0, (0.0, 0.6), slow=slow) for slow in (1.0, 1.13))
+    assert chilled.place(0.113)[0] == pytest.approx(usual.place(0.1)[0])
+    behind = 82.0, 123.0  # where the first sweep ends, once he has lunged
+    assert usual.miss(lambda at: behind, (0.0, 0.215), second=False) > 0
+    assert chilled.miss(lambda at: behind, (0.0, 0.215), second=False) == 0
+    further = -90.0, 150.0  # there it comes last of all
+    assert usual.miss(lambda at: further, (0.212, 0.5), second=False) == 0
+    assert chilled.miss(lambda at: further, (0.212, 0.5), second=False) > 0
