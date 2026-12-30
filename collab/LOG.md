@@ -1047,3 +1047,4 @@
 - 2026-12-30 (lead): 361 merged to `integration` (analysis by Antigravity, change by the lead; reviews by two Claude sessions: merge after fixes; the last fixes tested, not re-reviewed).
 - 2026-12-30 (lead): 362 merged to `integration` (reviews by Antigravity and a Claude session: merge).
 - 2026-12-30 (lead): 363 (two leftovers of 348: a dash before the side heads' Roars leave, and the main head's facing nearest the launch; Claude session) in review; 364 (the area in which the Hydra's Wave-Makers' launches count as seen, Antigravity) being checked. A case in `tests/test_roar_rows.py` still expected no Roar rows with a boon of Demeter after 357; corrected.
+- 2026-12-30 (lead): 364 closed without a change (Antigravity): the 800 by 400 area does not apply to the Hydra's heads, their launches count as seen in all of the picture but its top; widening that would give at most 2 HP a visit, and there the heads are cut off. 348 had blamed the area by mistake.
