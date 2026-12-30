@@ -1129,6 +1129,7 @@ def test_blocking_macro_observation_stall(rig, monkeypatch, tmp_path, capsys, ta
                     obs = {"room": {"name": "NextRoom", "depth": 3}}
             elif target == "story":
                 obs["doors"] = [{**door, "lit": False}]
+                obs["view"] = {"x": x, "y": 100, "halfWidth": 1129, "halfHeight": 635}
                 obs["npcs"] = [{**npc, "usePrompt": x == 800}]
                 if used:
                     obs["screens"] = ["Dialog"]

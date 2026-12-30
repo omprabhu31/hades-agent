@@ -2910,6 +2910,7 @@ def test_failed_story_characters_take_turns(monkeypatch, tmp_path):
         return False
 
     scene = _scene("A_Story01", 11, [])
+    scene["view"] = {"x": 0, "y": 0, "halfWidth": 1129, "halfHeight": 635}
     scene["room"]["exitsUnlocked"] = False
     scene["doors"] = [{"lit": False, "x": 900.0, "y": 0.0}]
     scene["npcs"] = [{"id": 1, "x": 300.0, "y": 0.0, "usePrompt": False},
@@ -2929,6 +2930,7 @@ def test_a_chatty_character_does_not_keep_the_turn(monkeypatch, tmp_path):
         return npc_id == 2  # Bouldy always "succeeds"
 
     scene = _scene("A_Story01", 11, [])
+    scene["view"] = {"x": 0, "y": 0, "halfWidth": 1129, "halfHeight": 635}
     scene["room"]["exitsUnlocked"] = False
     scene["doors"] = [{"lit": False, "x": 900.0, "y": 0.0}]
     scene["npcs"] = [{"id": 1, "x": 300.0, "y": 0.0, "usePrompt": False},
@@ -2962,6 +2964,7 @@ def test_a_story_room_that_never_unlocks_stops_the_run(monkeypatch, tmp_path):
     import scripts.run_agent as ra
     calls = []
     scene = _scene("A_Story01", 11, [])
+    scene["view"] = {"x": 0, "y": 0, "halfWidth": 1129, "halfHeight": 635}
     scene["room"]["exitsUnlocked"] = False
     scene["doors"] = [{"lit": False, "x": 900.0, "y": 0.0}]
     scene["npcs"] = [{"id": 1, "x": 300.0, "y": 0.0, "usePrompt": False},
@@ -3415,6 +3418,7 @@ def _thanatos_room(combat=False):
     # stay locked and the doors unlit until the hero talks to him; the mod
     # lists him only as an npcs row (position and drawn prompt).
     scene = _door_scene("C_Combat05", 29, combat=combat, lit=False)
+    scene["view"] = {"x": 7700, "y": 8780, "halfWidth": 1129, "halfHeight": 635}
     scene["room"]["exitsUnlocked"] = False
     scene["doors"] = [{"lit": False, "x": 7570.5, "y": 8601.1}, {"lit": False, "x": 6945.7, "y": 8915.2}]
     scene["npcs"] = [{"id": 1000001, "x": 8227.9, "y": 8780.5, "usePrompt": False}]
@@ -3431,6 +3435,34 @@ def test_a_character_left_after_the_fight_is_talked_to(monkeypatch, tmp_path):
     assert fights == ["fight"], printed
     assert talks and talks[0] == (1000001, 8227.9, 8780.5), printed
     assert "locked room: approaching character 1000001" in printed
+
+
+@pytest.mark.parametrize("fought", [False, True])
+def test_runner_searches_before_approaching_an_unseen_character(monkeypatch, tmp_path, fought):
+    import scripts.run_agent as ra
+
+    monkeypatch.setattr(ra, "CHARACTER_LOCK_SETTLE_S", 0)
+    room = _thanatos_room()
+    if not fought:
+        room["room"]["name"] = "C_Story01"
+    hidden = {**room, "view": {**room["view"], "x": 6000}}
+    moved = {**hidden, "npcs": [{"id": 1000001, "x": 10000, "y": 8780.5}]}
+    combat = {**hidden, "room": {**hidden["room"], "combat": True}}
+    frames = [(1, combat)] if fought else []
+    frames.extend([(2, hidden), (3, moved), (4, room)])
+    calls = []
+
+    def search(visited, deadline, *, npc_id):
+        calls.append(("search", npc_id))
+        goal = (1, len(calls))
+        visited.add(goal)
+        return goal
+
+    _run_loop_on(monkeypatch, tmp_path, frames, rec=_fight_rec(tmp_path, []), env=_FightEnv(),
+                 episode_fn=_fight, macro={"search_character": search,
+                                           "talk_to": lambda *a, **k: calls.append(a[:3]),
+                                           "hero_xy": lambda: (0.0, 0.0)})
+    assert calls[:3] == [("search", None), ("search", None), (1000001, 8227.9, 8780.5)]
 
 
 def test_a_fought_room_stops_approaching_at_the_cap(monkeypatch, tmp_path):
@@ -3497,7 +3529,7 @@ def test_only_one_seen_where_he_now_stands_is_approached_again(monkeypatch, tmp_
 
 def test_the_second_round_is_for_the_one_who_moved(monkeypatch, tmp_path):
     import scripts.run_agent as ra
-    other = {"id": 5, "x": 100.0, "y": 0.0, "usePrompt": False}  # nearer to the hero
+    other = {"id": 5, "x": 7400.0, "y": 8780.0, "usePrompt": False}
     talks, _, printed = _thanatos_after_the_cap(monkeypatch, tmp_path, [(0, 20), (824, 60)], others=[other])
     cap = ra.MAX_STORY_APPROACHES
     assert sorted(set(talks[:cap])) == [0, 5] and talks[cap:] == [824] * cap, printed

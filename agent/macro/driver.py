@@ -11,7 +11,7 @@ from agent.input.timing import wait as _spin_wait
 from agent.input import Action
 from agent.input.controller import InputOverride, InputStopped
 
-from . import planner, styx, walkgraph
+from . import characters, planner, styx, walkgraph
 from .rules import _SECTORS, boon_decision, choose_door, forced_choice, door_score, last_styx_door, detour_points, door_route, ui_to_window, \
     preboss_shop, ware_approach_order, ware_is_food, ware_meal_candidate, ware_room, ware_wanted, world_dir_to_movement, \
     should_reroll_boon
@@ -126,6 +126,14 @@ TALK_POINTS = 6
 # A character that moved this far since his ring was built gets a new one
 # (Codex review of a8c75b5: Thanatos walks or teleports after his contest).
 TALK_RING_MOVED = 100.0
+CHARACTER_SEARCH_LEG_S = 5.0
+CHARACTER_SEARCH_LEDGE_S = 12.0  # same allowance as the usual kitchen approach
+CHARACTER_SEARCH_STEP = 350.0  # separate looks around the room
+CHARACTER_LOOK_SPAN = (900.0, 550.0)  # coarse spacing for a combat chamber's viewpoints
+CHARACTER_SEARCH_RADIUS = 120.0
+# The walkway beyond the entry fence in A_Story01. The route through it
+# was recorded in 056 and crosses the same bend in live133.
+CHARACTER_LOOKOUTS = {"A_Story01": ((5050.0, 5300.0),)}
 TALK_ESCAPE_DISTANCE = 120.0  # step far enough to replan beyond the contact point
 TALK_ESCAPE_RADIUS = 20.0
 TALK_STALL_DISTANCE = 10.0
@@ -1044,6 +1052,89 @@ class Macro:
                 break
         return bool(self.obs().get("screens"))
 
+    def search_character(self, visited, deadline, npc_id=None):
+        """Look from one mapped place. Return False if there are no more places."""
+        first = self.obs()
+        visit = self._geometry_visit(first)
+
+        def stop(obs):
+            room = obs.get("room") or {}
+            doors = obs.get("doors") or ()
+            return (self._geometry_visit(obs) != visit or room.get("combat")
+                    or room.get("exitsUnlocked") is not False
+                    or (obs.get("hero") or {}).get("dead") or None in self._obs_xy(obs)
+                    or not characters.clear_view(obs)
+                    or not doors or any(d.get("lit") for d in doors)
+                    or obs.get("pickupsComplete") is False or collectable_pickups(obs) or obs.get("interactables")
+                    or any(npc_id is None or row["id"] == npc_id for row in characters.visible(obs)))
+
+        here = self._obs_xy(first)
+        if stop(first) or None in here or time.monotonic() >= deadline:
+            return None
+        grid, mirror = self._geometry_view(first)
+        if grid is None:
+            return False
+        # Trail points are floor he has walked before. Entrances and exits
+        # provide viewpoints where there is little or no prior coverage.
+        points = {}
+        for trail in walkgraph.load_trails().get(visit[0]) or ():
+            for x, y in trail:
+                bucket = (math.floor(x / CHARACTER_SEARCH_STEP), math.floor(y / CHARACTER_SEARCH_STEP))
+                points.setdefault(bucket, (x, y))
+        exit_anchors = [grid.anchors[d.get("id")] for d in first.get("doors") or ()
+                        if d.get("id") in grid.anchors]
+        mapped = [*grid.geometry.get("starts", ()), *grid.geometry.get("entrances", ()),
+                  *exit_anchors, *CHARACTER_LOOKOUTS.get(visit[0], ())]
+        entrances = {planner.transform(tuple(p), mirror) for p in grid.geometry.get("entrances", ())}
+        if visit[0] in STORY_LEDGES:
+            mapped.append(STORY_LEDGES[visit[0]][1])
+        story = "Story" in visit[0]
+        if not story and grid.room_extent is not None:
+            # Some chambers have few trails. Sample the map's open floor at
+            # about one picture's spacing, leaving route checks to the walker.
+            x0, x1, y0, y1 = grid.room_extent
+            exterior = grid.room_exterior
+            dx, dy = (round(span / planner.CELL) for span in CHARACTER_LOOK_SPAN)
+            mapped.extend(planner.centre((cx, cy))
+                          for cx in range(x0 + dx // 2, x1, dx)
+                          for cy in range(y0 + dy // 2, y1, dy)
+                          if (cx, cy) not in grid.cells and (cx, cy) not in exterior)
+        candidates = (*points.values(), *(planner.transform(tuple(p), mirror) for p in mapped))
+
+        def separate(point, seen):
+            if story:
+                return math.dist(point, seen) >= CHARACTER_SEARCH_STEP
+            dx = (point[0] - seen[0]) / CHARACTER_LOOK_SPAN[0]
+            dy = (point[1] - seen[1]) / CHARACTER_LOOK_SPAN[1]
+            return math.hypot(dx, dy) >= 1
+
+        goal = min((point for point in candidates if all(separate(point, seen) for seen in (here, *visited))),
+            key=lambda point: math.dist(point, here), default=None)
+        if goal is None:
+            return False
+        visited.add(goal)
+        ledge = visit[0] in STORY_LEDGES and in_kitchen(*planner.transform(goal, mirror))
+        limit = CHARACTER_SEARCH_LEDGE_S if ledge else CHARACTER_SEARCH_LEG_S
+        deadline = min(deadline, time.monotonic() + limit)
+
+        with self._input_stop(deadline):
+            if ledge and not self.cross_story_ledge(*goal, timeout=deadline - time.monotonic(), until=stop):
+                return goal
+            reached = self._walk_geometry(*goal, CHARACTER_SEARCH_RADIUS, deadline, until=stop,
+                                          recover_off_floor=True)
+            current = self.obs()
+            if not reached and not stop(current):
+                if goal in entrances and math.dist(here, goal) <= 2 * CHARACTER_SEARCH_STEP:
+                    # Spawn marks can overlap collision shapes on the raster.
+                    # The normal guarded walker can step off the entry.
+                    self.walk_to(*goal, radius=CHARACTER_SEARCH_RADIUS, until=stop,
+                                 timeout=max(0.0, deadline - time.monotonic()))
+                elif visit[0] == "A_Story01" and self._escape_story_stall(
+                        self._obs_xy(current), goal, visit, deadline, stop):
+                    self._walk_geometry(*goal, CHARACTER_SEARCH_RADIUS, deadline, until=stop,
+                                        retry=True, recover_off_floor=True)
+        return goal
+
     def leave_lava(self, timeout: float = 4.0) -> bool:
         """Walk to the nearest dry ground if he was left standing in lava.
 
@@ -1138,7 +1229,7 @@ class Macro:
 
         def prompt(obs=None) -> bool:
             obs = obs if obs is not None else self.obs()
-            return any(n.get("id") == npc_id and n.get("usePrompt") for n in obs.get("npcs") or [])
+            return any(n.get("id") == npc_id and n.get("usePrompt") for n in characters.policy_rows(obs))
 
         def dialogue() -> bool:
             return "Dialog" in (self.obs().get("screens") or ())
@@ -1147,9 +1238,11 @@ class Macro:
             if dialogue():
                 return True
             obs = self.obs()
-            if obs.get("screens") or not prompt(obs):
+            if (obs.get("screens") or self._geometry_visit(obs) != visit
+                    or (obs.get("room") or {}).get("combat") or not prompt(obs)):
                 return False
-            offer = next((n.get("giftPrompt") for n in obs.get("npcs") or [] if n.get("id") == npc_id), None) or {}
+            offer = next((n.get("giftPrompt") for n in characters.policy_rows(obs)
+                          if n.get("id") == npc_id and n.get("usePrompt")), None) or {}
             if gift and offer.get("resource") == "GiftPoints" and offer.get("amount") == 1:
                 self._guard_observations()  # a tap skips the check that interact makes
                 self.c.tap("gift")
@@ -1170,17 +1263,33 @@ class Macro:
             return ((not had_pickups and bool(collectable_pickups(obs)))
                     or (not was_unlocked and (obs.get("room") or {}).get("exitsUnlocked") is True))
 
+        def place_changed(obs):
+            if not characters.tracked_room(obs) or not characters.clear_view(obs):
+                return False
+            from agent.env.lightning import in_box
+
+            sightings = getattr(self, "_character_sightings", None)
+            if sightings is not None and sightings.visit == self._geometry_visit(obs):
+                remembered = sightings.places.get(npc_id)
+                if remembered is None or math.dist((x, y), remembered) > TALK_RING_MOVED:
+                    return True
+            current = next((n for n in characters.visible(obs) if n["id"] == npc_id), None)
+            if current is None:
+                return in_box(characters.picture_box(obs), (x, y))
+            return math.dist((x, y), (current["x"], current["y"])) > TALK_RING_MOVED
+
         def stop(obs) -> bool:
             # End a leg on his prompt, or on any screen opening mid-walk
             # (review of c807fcb: a well screen appearing during a ring leg
             # kept the walk sending input).
-            return prompt(obs) or bool(obs.get("screens")) or changed(obs)
+            return (prompt(obs) or bool(obs.get("screens")) or changed(obs) or place_changed(obs)
+                    or self._geometry_visit(obs) != visit or bool((obs.get("room") or {}).get("combat")))
 
         def overlay() -> bool:
             screens = self.obs().get("screens") or ()
             return bool(screens) and "Dialog" not in screens
 
-        visit = self._geometry_visit(self.obs())
+        visit = self._geometry_visit(first)
 
         def move(px, py, radius, cap):
             # Each leg is capped: a blocked walk would otherwise spend the
@@ -1219,21 +1328,21 @@ class Macro:
 
         if press():
             return True
-        if overlay():
+        if overlay() or place_changed(self.obs()):
             return False
         rings = self.__dict__.setdefault("_talk_rings", {})
         key = visit, npc_id
         if key in rings and math.dist(rings[key][2], (x, y)) > TALK_RING_MOVED:
             del rings[key]  # he moved: approach him afresh and ring his new place
-        if not self.cross_story_ledge(x, y, timeout=deadline - time.monotonic()):
-            return dialogue()
+        if not self.cross_story_ledge(x, y, timeout=deadline - time.monotonic(), until=stop):
+            return press()
         if key not in rings:  # the straight approach once per place; retries go round him
             here = self.hero_xy()
             far = math.dist(here, (x, y)) if None not in here else 0.0
             approach(x, y, TALK_RADIUS, max(4.0, far / TALK_PACE))
             if press():
                 return True
-            if changed(self.obs()):
+            if changed(self.obs()) or place_changed(self.obs()):
                 return dialogue()
         hx, hy = self.hero_xy()
         if hx is None:
@@ -1249,7 +1358,7 @@ class Macro:
             if press():
                 rings[key][1] = index + 1
                 return True
-            if overlay() or changed(self.obs()):
+            if overlay() or changed(self.obs()) or place_changed(self.obs()):
                 # Another screen opened (a well, a pickup), a reward appeared
                 # or the exits unlocked: the run loop handles it; this point
                 # is not spent (review of eb1a2a5).
@@ -1299,7 +1408,7 @@ class Macro:
                 return True
         return False
 
-    def cross_story_ledge(self, x, y, timeout=12.0) -> bool:
+    def cross_story_ledge(self, x, y, timeout=12.0, *, until=None) -> bool:
         """Dash over the low wall when (x, y) is on its other side.
 
         True once the hero is on the target's side, or at once when he
@@ -1317,7 +1426,8 @@ class Macro:
             return None not in here and in_kitchen(*planner.transform(here, mirror)) == inside
 
         def blocked(current):
-            return (self._geometry_visit(current) != visit or bool(current.get("screens"))
+            return ((until is not None and until(current)) or self._geometry_visit(current) != visit
+                    or bool(current.get("screens"))
                     or current.get("screen") not in (None, "InGameUI") or None in self._obs_xy(current)
                     or (current.get("room") or {}).get("combat") or (current.get("hero") or {}).get("dead"))
 
@@ -1852,7 +1962,8 @@ class Macro:
                 return current, False
             # A character's or fountain's drawn prompt means the press goes to
             # it, and its dialogue would pass for the reward's (reviews of 223).
-            if any(other.get("usePrompt") for key in ("npcs", "interactables") for other in current.get(key) or ()):
+            if any(other.get("usePrompt") for other in (*characters.policy_rows(current),
+                                                       *(current.get("interactables") or ()))):
                 return current, False
         if ware and self._past_walk_stop():
             return current, False
@@ -3387,7 +3498,8 @@ class Macro:
                     or far_presses.get(press_key, 0) >= MAX_FAR_PRESSES):
                 return False
             for key in ("interactables", "pickups", "npcs", "doors"):
-                for row in current.get(key) or ():
+                rows = characters.policy_rows(current) if key == "npcs" else current.get(key) or ()
+                for row in rows:
                     if key == "pickups" and row.get("name") == "AmmoPack":
                         continue
                     if key == "doors" and (row.get("id") == door.get("id") or not row.get("lit")):

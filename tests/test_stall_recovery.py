@@ -346,6 +346,7 @@ def test_a_story_room_that_stays_locked_costs_the_escape_and_not_the_batch(batch
     # live129: twelve failed approaches to Patroclus ended the session after 28 minutes.
     story = {**ESCAPE, "room": {"name": "C_Story01", "depth": 31, "combat": False, "exitsUnlocked": False},
              "doors": [{"id": 1, "x": 900.0, "y": 0.0, "lit": False}], "pickups": [], "interactables": [],
+             "view": {"x": 0, "y": 0, "halfWidth": 1129, "halfHeight": 635},
              "npcs": [{"id": 2, "x": 300.0, "y": 0.0, "usePrompt": False}]}
     state, recovered, started, talks = story, [], [], []
     batch.args.runs = 10

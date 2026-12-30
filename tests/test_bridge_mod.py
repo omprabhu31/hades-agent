@@ -2039,6 +2039,7 @@ def test_hero_damage_heal_and_revive_ledger_samples_before_rounding_or_healing(l
 
 
 def test_run_characters_are_exported_in_a_run_and_not_in_the_house(lua):
+    follow_hero(lua, [(2000, 2000), (8000, 8000)], 0, hero=(5000, 4950))
     lua.execute("""
     locs[71] = { X = 5000, Y = 4950 }
     ActiveEnemies[71] = { Name = "NPC_Sisyphus_01", Groups = { "NPCs" } }
@@ -2065,15 +2066,34 @@ def test_run_characters_are_exported_in_a_run_and_not_in_the_house(lua):
     assert all(r.id != 73 for r in obs.npcs.values())
 
 
+def test_run_character_exports_use_the_wide_picture_or_a_drawn_prompt(lua):
+    follow_hero(lua, CLAMPS["rectangle"], 0, zoom=0.85)
+    lua.execute("""
+    locs[71] = { X = -917, Y = 0 }
+    ActiveEnemies[71] = { Name = "NPC_Sisyphus_01", Groups = { "NPCs" } }
+    function Contains(t, wanted) for _, v in ipairs(t) do if v == wanted then return true end end return false end
+    function GetGenusName(unit) return unit.Name end
+    function IsAlive(a) return true end
+    """)
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert obs.npcs[1].x == -917 and obs.npcs[1].usePrompt is False
+    lua.execute("PanCamera({ Id = 1, Duration = 2 })")
+    assert lua.eval("AgentBridge.Snapshot()")[0].npcs is None
+    lua.execute("ScreenAnchors = { UsePrompts = { [71] = 101 } }")
+    assert lua.eval("AgentBridge.Snapshot()")[0].npcs[1].usePrompt is True
+
+
 def test_a_run_characters_gift_line_is_exported_only_while_drawn(house_lua):
     # Patroclus takes Nectar during a run; the label is the prompt's own (264).
     house_lua.execute("""
       function GetMapName() return "C_Story01" end
+      function IdExists(a) return locs[a.Id] ~= nil end
       ActiveEnemies[91].DrawnUseData.GiftAvailable = GiftIconData.GiftPoints.GiftText
       ActiveEnemies[91].DrawnUseData.GiftResourceAmount = 1
       ActiveEnemies[91].GiftText = nil
       GetUseData(ActiveEnemies[91])
     """)
+    follow_hero(house_lua, CLAMPS["rectangle"], 0)
     obs, _ = house_lua.eval("AgentBridge.Snapshot()")
     assert obs.house is None and obs.npcs[1].giftPrompt is None and obs.npcs[1].name is None
     house_lua.execute("ScreenAnchors.UsePrompts[91] = 101")
