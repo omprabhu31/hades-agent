@@ -5,7 +5,7 @@ Owner: Claude (lead)
 He leaves a fan of beams that burns longer than usual, instead of standing in it.
 ## Finding
 In live133 (D_Mini05, 6134.24 to 6134.92) beams burnt him 2.64 to 3.31 s after their launch and took his last 13 HP and a Death Defiance, with the dash ready. The policy forgets a fan after 2.5 s, the beams' usual time (found by the read-out of live133's checks).
-- `runtime/analysis/fork_late.py`, forked beams' burns with every known launch more than 2.55 s old: 9 of 194 with a boon of Demeter (live130, live133), 0 of 547 without (live124, live126 to live128, live131, live132, live130 and live133 aside).
+- `runtime/analysis/fork_late.py`, forked beams' burns with every known launch more than 2.55 s old: 9 of 194 with a boon of Demeter (live130, live133), 0 of 547 without (live124, live126 to live128, live131, live132).
 - Those of D_Mini05 come 0.13 s apart instead of 0.10 and end at 3.32 s: both are 1.33 times the usual. The Chill slows the crystal and its beams alike. At most ten stacks of 4% (`DemeterSlow`): 2.5 / 0.6 = 4.17 s.
 ## Change
 - How much a crystal is slowed is not known, so nothing changes while no harm is done. If he loses health where a fan he saw fired lay after its usual time, and he holds a boon of Demeter, that fan counts as still burning, up to 4.17 s after its launch (`Fans.lingers`). The rules of `_feel_fan` for what may be a beam hold as they do for a pierced wall (poison, size of the loss).
