@@ -50,9 +50,15 @@ Ordinary Gorgons (`FreezeShotUnit` and its elite) turn him to stone less often, 
 **What it leaves out:** the other enemies stay on their recorded paths, never react and never hit him. Health, cast stones and enemy health are as recorded. A shot leaves with its recorded facing. The stone is always 0.56 s. No lava damage. Twice as many dashes leave the dash spent more often when something else attacks: the model cannot price that.
 
 **Tests**: 258 passed (rows and darts), 555 (Hydra, Megagorgon, waves, probe), 315 (other Asphodel and combat files); pyflakes clean. `tests/test_gorgon_rows.py` does not load on the old code (no `GORGONS`). The full suite was not run: a game was running.
+## Review (Claude session) and the lead's fixes
+- A Dracon's dart in the picture let a Gorgon's shot replace swings and casts: fixed, tested.
+- The dash is kept while a touchdown or a wave is on its way (he still steps aside); the step aside now heeds a recent lava contact. Tests added for these, for the way to a cure pool and for the check of both ways out; each of five mutations fails one.
+- **What-if on the final code** (label `f`, no rows under a boon of Demeter): **268 to 187 hits**, stone 86.2 to 55.2 s, swings 171 to 177, casts 141 to 148, dashes 94 to 182, lava 10.5 to 11.1 s. This replaces the table's 169. Read it as an upper estimate: the model lets him walk or dash at once after his own swing or cast, which in play holds him.
+- "A swing or cast goes first" has a rare exception: an opening cast or a spawner's defence that is decided only later can give way to the dodge (one cast of 328 in the replay).
+- The replay above was not repeated on the final code.
 ## Live check
+Count only launches without a boon of Demeter.
 Base rate: 271 hits of 396 launches (68%) in live109 to live136; 115 of 161 (71%) in live128 to live136. After 40 launches (`score2.py` on the session's cut, `after.py`): pass at 50% or less, revert at 68% or more. Revert also if he enters lava more often a minute in these rooms, or if fights there get longer by a quarter.
 ## Open
-- The replay and the what-if above were run with the rows also shown under a boon of Demeter, so in play the effect is smaller while he holds one.
 - 48 of the 270 recorded hits had a row for less than 0.3 s before, or none.
-- Not reviewed. Reviewers should look at the added sessions of the check, and at `touch`.
+- A dodge from a Dracon's dart does not look at where a Gorgon's shot is.

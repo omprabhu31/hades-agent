@@ -13899,14 +13899,17 @@ class HeuristicPolicy:
             return action if blocked else check_reflex(action)
 
         # A Gorgon's shot costs 2 HP and half a second of stone: it waits for the swing or cast below.
-        stoning = bool(self._hydra_drawn) and all(dart.kind is _GORGON_SHOT for dart in self._hydra_drawn)
-        if ((self._hydra_heads or self._hydra_drawn and not stoning)
-                and position is not None and not unmapped_lava):  # a puddle comes first
+        every_dart = self._hydra_drawn
+        stoning = any(dart.kind is _GORGON_SHOT for dart in every_dart)
+        self._hydra_drawn = [dart for dart in every_dart if dart.kind is not _GORGON_SHOT]
+        hold = None
+        if (self._hydra_heads or self._hydra_drawn) and position is not None and not unmapped_lava:  # a puddle comes first
             hold = (self._hydra_hug(position, facing, targets, goals, fuses, check_dodge)
                     or self._hydra_dart_dash(obs, position, facing, goals, hazards, check_dodge)
                     or self._hydra_dart_sidestep(obs, position, facing, goals, check_dodge))
-            if hold is not None:
-                return hold
+        self._hydra_drawn = every_dart
+        if hold is not None:
+            return hold
         if unmapped_lava:
             # A fuse, wind-up or released projectile can demand another
             # direction while the vignette from temporary magma lingers.
@@ -13957,9 +13960,12 @@ class HeuristicPolicy:
                 dodge = self._alecto_saw_walk(dodge, obs, position, targets, fuses, threats=ranged)
                 return self._witch_bolt_step(dodge, obs, position, targets, fuses, dodging=True)
         if stoning and preferred[1] == IDLE and self._pool_step is None and position is not None and not unmapped_lava:
-            dodge = (self._hydra_dart_dash(obs, position, facing, goals, hazards, check_dodge)
-                     or self._hydra_dart_sidestep(obs, position, facing, goals, check_dodge))
+            # The dash is kept for a touchdown or a wave that is on its way already.
+            dodge = (None if self._touchdowns or self._wave_lanes
+                     else self._hydra_dart_dash(obs, position, facing, goals, hazards, check_dodge))
+            dodge = dodge or self._hydra_dart_sidestep(obs, position, facing, goals, check_dodge)
             if dodge is not None:
+                self._guard_lava_reentry = not lava
                 self._spawn_walks = None
                 self._island_repositioning = False
                 self._following_approach = self.approach_pulse = self._strafed = False

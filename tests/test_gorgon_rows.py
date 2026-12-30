@@ -98,8 +98,63 @@ def test_one_that_flies_away_or_is_far_changes_nothing():
 
 @pytest.mark.parametrize("button", [ATTACK, CAST])
 def test_a_swing_or_cast_goes_first(monkeypatch, button):
-    policy = warm()
+    policy, other = warm(), warm()
     monkeypatch.setattr(HeuristicPolicy, "_choose_combat", lambda *_, **__: (0, button, 2))
     assert act(policy, row(-125, 0, 0))[1] == button
+    # Also with a Dracon's dart in the picture, which is dodged before a swing.
+    assert act(other, row(-125, 0, 0), {**row(300, 150, 0), "kind": "bone_dart"})[1] == button
     monkeypatch.setattr(HeuristicPolicy, "_choose_combat", lambda *_, **__: (0, IDLE, 2))
     assert act(policy, row(-125, 0, 0))[1] == DASH
+
+
+def test_the_shot_is_dodged_beside_a_dart_that_flies_away():
+    assert act(warm(), row(-125, 0, 0), {**row(300, 150, 0), "kind": "bone_dart"})[1] == DASH
+
+
+@pytest.mark.parametrize("name", ["_touchdowns", "_wave_lanes"])
+def test_the_dash_is_kept_for_a_touchdown_or_a_wave(monkeypatch, name):
+    """He may still step aside."""
+    policy, dodge = warm(), HeuristicPolicy._hydra_dart_sidestep
+    asked = []
+    monkeypatch.setattr(HeuristicPolicy, "_hydra_dart_dash", lambda *_: pytest.fail("no dash now"))
+    monkeypatch.setattr(HeuristicPolicy, "_hydra_dart_sidestep", lambda *a: asked.append(1) or dodge(*a))
+    choose = HeuristicPolicy._choose_combat
+
+    def with_threat(self, *args, **kwargs):
+        monkeypatch.setattr(self, name, _Far(), raising=False)
+        return choose(self, *args, **kwargs)
+    monkeypatch.setattr(HeuristicPolicy, "_choose_combat", with_threat)
+    act(policy, row(-125, 0, 0))
+    assert asked
+
+
+class _Far(dict):
+    """Something is there, but nothing of it is near him."""
+    def __bool__(self):
+        return True
+
+
+def test_nothing_while_he_goes_to_a_cure_pool(monkeypatch):
+    policy = warm()
+
+    def pool(self, *_):
+        self._pool_step = 3
+        return 3, IDLE, 2
+    monkeypatch.setattr(HeuristicPolicy, "_to_cure_pool", pool)
+    monkeypatch.setattr(HeuristicPolicy, "_hydra_dart_dash", lambda *_: pytest.fail("no dash now"))
+    assert act(policy, row(-125, 0, 0))[:2] == (3, IDLE)
+
+
+def test_both_ways_out_are_checked_against_the_other_dangers(monkeypatch):
+    """`check_dodge` itself is tested with the Dracons' darts."""
+    checks = []
+    for name in ("_hydra_dart_dash", "_hydra_dart_sidestep"):
+        monkeypatch.setattr(HeuristicPolicy, name, lambda self, *args: checks.append(args[-1].__name__))
+    act(warm(), row(-125, 0, 0))
+    assert checks == ["check_dodge"] * 2
+
+
+def test_the_step_aside_heeds_a_lava_contact():
+    policy = warm()
+    act(policy, row(-125, 0, 0))
+    assert policy._guard_lava_reentry
