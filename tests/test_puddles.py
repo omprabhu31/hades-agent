@@ -366,6 +366,25 @@ def test_a_spent_pool_near_the_upper_edge_is_known_as_spent_from_the_same_height
     assert bool(policy._pools_seen) is bool(policy._pools_spent) is seen
 
 
+def test_a_pool_left_behind_used_up_is_full_again_after_three_seconds():
+    """live133, D_Combat02: he stood poisoned for a second, as the pool out of view was taken for used up."""
+    policy, at, off = HeuristicPolicy(infer_stalls=False), (10400.0, 11732.0), (10400.0, 12700.0)
+    pool = (10433.0, 11500.0)
+
+    def near(place, seconds, **more):
+        obs = scene(place, room="D_Combat02", pools=(pool,), **more)
+        policy.act(obs)
+        policy._game_now += seconds
+        policy._puddles._dosed = policy._game_now
+        return bool(policy._pools_near(obs, obs["hero"], place))
+    assert not near(at, 1.0, ready=False)
+    assert not near(at, 1.0, ready=False)
+    assert not near(off, 0.7)  # full or not: he does not see it
+    assert near(off, 0.1, ready=False)
+    assert not near(at, 0.1, ready=False)  # he sees that it is not
+    assert not near(off, 2.0)
+
+
 def scene(at, *, frames=2, room="D_Mini08", pools=(CURE,), enemies=(), poisoned=True, view=True, ready=True):
     return {"room": {"name": room, "depth": 54, "combat": True}, "hud": {}, "doors": [], "traps": [], "breakables": [],
             "hero": {"x": at[0], "y": at[1], "angle": 0, "hp": 200, "maxHp": 200, "castAmmo": 0, "poisoned": poisoned},
