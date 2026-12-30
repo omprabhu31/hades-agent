@@ -12,13 +12,16 @@ All places are in map orientation. `grid.cells` are the cells he can NOT stand o
 import heapq
 import math
 
+from agent.env.navigation import COMBAT_WALK_STEP
 from agent.macro import planner, styx
 from agent.policy.snakestones import HALF, REACH, SIDES
 
 # From where the policy swings (`attack_range`). As the approach does, this asks for a cell so near:
 # cells keep up to 38 units off an edge, and leaning on it he may get a little nearer than they say.
 SWORD = 240.0
+APPROACH = SWORD - COMBAT_WALK_STEP  # the ordinary approach looks only for places so near an enemy
 SCRAP = 200  # cells
+STAY = 150.0  # another crystal must be so much nearer to turn him round
 STAND_OFF = 20.0  # a throw's place lies so far inside its range: he cannot stop on the spot
 PICKUP = 60.0  # of the 85 to 100 units from which he picks a stone up
 PACE = 250.0  # units a second on the way with its dodges: live139 had 225 to 290
@@ -39,17 +42,34 @@ class FarCrystals:
         self._walk = None  # least way left, when that was, when he was last asked
         self._rest = -math.inf
         self._waits = None  # since when he has waited for a stone
+        self.chosen = None  # the id of the crystal he goes for past one out of reach
 
     def out_of_reach(self, visit, grid, start, enemies) -> bool:
         """Whether nothing but Snakestones is left and he can walk to none of them."""
+        if not enemies or any(enemy.get("name") not in SIDES for enemy, _ in enemies):
+            return False
+        self._stand(visit, grid, start)
+        return bool(self._floor) and not any(self._around(place, SWORD) for _, place in enemies)
+
+    def goal(self, visit, grid, start, places, nearest):
+        """Which of several crystals to go for ({its id: place}): one he can swing at from his
+        floor, where another is out of reach. The nearest such one, but he does not waver between
+        two about as far away. `nearest` if there is no such choice."""
+        self._stand(visit, grid, start)
+        near = {ident: math.dist(start, place) for ident, place in places.items()
+                if any(self.line(cell, place) for cell in self._around(place, SWORD))}
+        if not near or len(near) == len(places):
+            self.chosen = None
+            return nearest
+        self.chosen = min(near, key=lambda ident: near[ident] - STAY * (ident == self.chosen))
+        return self.chosen
+
+    def _stand(self, visit, grid, start):
         if visit != self._visit or grid is not self._grid:
             self.__init__()
             self._visit, self._grid = visit, grid
-        if not enemies or any(enemy.get("name") not in SIDES for enemy, _ in enemies):
-            return False
         if self._cell(start) is None:
             self._floor = self._joined(start)
-        return bool(self._floor) and not any(self._around(place, SWORD) for _, place in enemies)
 
     def _joined(self, start):
         """The floor he can walk on. Leaning on an edge he can be nearest to a scrap of a
@@ -74,12 +94,6 @@ class FarCrystals:
         `crystals`: their places. `stones`: those on the floor as (place, seconds until the
         game gives it back). `cast`: the least and the greatest range of a throw. An empty
         way: he is there."""
-        if now < self._rest:
-            return None
-        shut = {cell for zone in zones for cell in self._inside(zone)}
-        start = self._cell(start)
-        if start is None:
-            return None
         if ammo:
             jobs = [("throw", lambda cell: any(
                 cast[0] + STAND_OFF < math.dist(planner.centre(cell), place) <= cast[1] - STAND_OFF
@@ -87,6 +101,21 @@ class FarCrystals:
         else:
             near = {cell: left for place, left in stones for cell in self._around(place, PICKUP)}
             jobs = [("fetch", near.__contains__, near), ("hide", lambda cell: self._shelter(cell, crystals), None)]
+        return self._first(now, start, crystals, jobs, zones)
+
+    def swing(self, now, start, ident, place, zones=()):
+        """The same to a place to swing at the chosen crystal from, where the ordinary approach finds none."""
+        if ident != self.chosen or any(self.line(cell, place) for cell in self._around(place, APPROACH)):
+            return None
+        return self._first(now, start, (), [("swing", lambda cell: math.dist(planner.centre(cell), place) <= SWORD
+                                             and self.line(cell, place), None)], zones)
+
+    def _first(self, now, start, crystals, jobs, zones):
+        """The way for the first of the jobs that has one."""
+        start = self._cell(start)
+        if now < self._rest or start is None:
+            return None
+        shut = {cell for zone in zones for cell in self._inside(zone)}
         for what, fits, near in jobs:
             if near == {}:
                 continue

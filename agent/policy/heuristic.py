@@ -14165,6 +14165,22 @@ class HeuristicPolicy:
         self._ranged_walk_check = step_clear
         return move, IDLE, action[2]
 
+    def _crystal_in_reach(self, obs, position, targets, enemies, target):
+        """Among nothing but Snakestones he goes for one the sword gets to from his floor,
+        not for a nearer one out over a pit (handoff 380)."""
+        if (len(enemies) < 2 or position is None or not self._in_styx()
+                or (obs.get("room") or {}).get("name") in temple.PITS
+                or any(row[3].get("name") not in snakestones.SIDES for row in enemies)):
+            self._far_crystals.chosen = None
+            return target
+        visit, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
+        if not aligned:
+            return target
+        chosen = self._far_crystals.goal(
+            visit, grid, planner.transform(position, mirror),
+            {row[3].get("id"): planner.transform(unit_position(row[3]), mirror) for row in enemies}, target[3].get("id"))
+        return next((row for row in targets if row[3].get("id") == chosen), target)
+
     def _to_far_crystals(self, obs, hud, position, enemies, facing, fuses, aim):
         """Against Snakestones out over a pit, beyond his sword (handoff 380): a throw where the
         line is clear, the walk to such a place, to a stone or out of the beams. None in any other fight."""
@@ -14197,9 +14213,25 @@ class HeuristicPolicy:
             (self.config.cast_min, self._cast_reach), planner.transform_zones(zones, mirror))
         if found is None:
             return None
-        way = found[1]
-        if not way:
-            return 0, IDLE, aim
+        return self._far_step(position, grid, mirror, found[1], zones, fuses, aim) if found[1] else (0, IDLE, aim)
+
+    def _to_crystal_in_reach(self, obs, position, target, can_cast, fuses, aim):
+        """The walk to the crystal `_crystal_in_reach` chose, where the approach knows no way (handoff 380)."""
+        if target[3].get("id") != self._far_crystals.chosen or position is None:
+            return None
+        visit, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
+        if not aligned or (target[0] <= self.config.attack_range or can_cast) and self._adjacent_attack_clear(
+                obs, position, target):
+            return None
+        zones, _ = planner.combat_zones(obs)
+        found = self._far_crystals.swing(
+            self._game_now, planner.transform(position, mirror), target[3].get("id"),
+            planner.transform(unit_position(target[3]), mirror), planner.transform_zones(zones, mirror))
+        return self._far_step(position, grid, mirror, found[1], zones, fuses, aim) if found and found[1] else None
+
+    def _far_step(self, position, grid, mirror, way, zones, fuses, aim):
+        """The next step along a way of `FarCrystals`, None if none is clear."""
+        here = planner.transform(position, mirror)
         stride = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._held_decision_seconds)
 
         def step_clear(move, length=stride):
@@ -15033,6 +15065,7 @@ class HeuristicPolicy:
             open_targets = [row for row in targets if self._decision_index >= self._spawner_deferred.get(
                 (visit, row[3].get("id"), row[3].get("name")), 0)] or targets
             target = self._same_catcher(open_targets, min(open_targets, key=_target_priority))
+            target = self._crystal_in_reach(obs, position, targets, threats or targets, target)
             if (self.infer_stalls and self._lava_view is not None
                     and self._lava_view.grid is not None and self._lava_view.grid.lava_ids
                     and (target[3].get("name") or "").startswith("CrusherUnit")):
@@ -15118,7 +15151,8 @@ class HeuristicPolicy:
         if crossing is not None:
             return *crossing, aim
         if self._in_styx() and self._stall_origin is None and not lava:
-            far = self._to_far_crystals(obs, hud, position, threats, facing, fuses, aim)
+            far = (self._to_far_crystals(obs, hud, position, threats, facing, fuses, aim)
+                   or self._to_crystal_in_reach(obs, position, target, can_cast, fuses, aim))
             if far is not None:
                 self._stone_target = None
                 return far

@@ -6,11 +6,11 @@ A Snakestone that hangs over a pit, beyond the reach of his sword, no longer sta
 ## Context
 - live139 lost 683 HP to forked beams (live138: 69, live136: 92), 454 of them in two visits of D_Combat02, one of them the session's only death. Launches cost about as much each as before (4.95 HP; 2.8 to 12.8 in the five sessions before), but there were 138 instead of 15 to 33: the crystals lived longer.
 - `runtime/analysis/380/pit.py LIVE`: crystals over a pit of the map (mirrored rooms counted) for 234 of 756 crystal-seconds in live139; six stood so for over 12 s in nine sessions (live127, live131 twice, live139 three times), all in D_Combat02 and D_Combat06. His own blows push them out; they hang up to 298 units past the edge. His sword has hit them from at most about 280 units (height counted as y / 0.65).
-- `runtime/analysis/380/stones.py live139 2574 2649` (first visit, two crystals at 0.66 and 0.54 of their health, 70 s without a swing):
-  1. 2592 to 2616: his three Bloodstones lay on floor at the other end of the room (two of them on cells the planner does not have, one on a cell it has). He walked up and down the pit's edge under the beams until the game gave them back. A cast takes 0.16 to 0.18 of a crystal.
+- `runtime/analysis/380/stones.py live139 2574 2649` (first visit, two crystals at 0.66 and 0.54 of their health, 70 s without a swing). Corrected: his sword could get to neither for only 37 s of it; from about 2630 crystal 3 was 215, later 175 units from floor he can walk to:
+  1. 2592 to 2616: his three Bloodstones lay on floor at the other end of the room (~~two of them on cells the planner does not have, one on a cell it has~~ corrected: two on free floor, one within his width of an edge; `grid.cells` are the cells he can NOT stand on, and all three could be had). He walked up and down the pit's edge under the beams until the game gave them back. A cast takes 0.16 to 0.18 of a crystal.
   2. 2617 to 2626 and 2633 to 2635: about ten casts from behind the pillar base near (9360, 12475) went into it; the stones lay at his feet at once, though the crystal's row said `los`.
   3. 2628 to 2632 and 2636 to 2647: two stones in hand, nothing thrown for 4 and 11 s.
-- `stones.py live139 5133 5179` (second visit, one crystal at 0.15): its three stones fell into the pit (230 to 260 units past the edge), and he paced the edge for 25 s until the game gave them back; 54 HP.
+- `stones.py live139 5133 5179` (second visit, one crystal at 0.15): its three stones fell into the pit (230 to 260 units past the edge), and he paced the edge ~~for 25 s~~ until the game gave them back; 54 HP. Corrected: they stuck in the crystal for about 15 s first and then lay for 25, so for some 38 s there was nothing to throw.
 - The room is mirrored on some visits: `grid.alignment` and `planner.transform`.
 ## Wanted
 While the only enemies in the fight are Snakestones his sword cannot reach from any floor he can walk to:
@@ -32,7 +32,7 @@ Implemented on `fix/380-crystals-over-a-pit`; not reviewed, not tried in the gam
 ### Claims of the handoff that do not hold
 - "Two of them on cells the planner does not have, one on a cell it has" is the wrong way round: `grid.cells` are the cells he can NOT stand on. All three stones could be had.
 - "Its three stones fell into the pit" is right, but they first stuck in the crystal for about 15 s and came back after 25 more. Nothing could have been thrown sooner: of that stand's 40 s the change can save health, not time.
-- **"His sword cannot reach any of them" was true for only 37 s of the first long stand.** From about 2630 crystal 3 hung 215, later 175 units from floor he can walk to. He did not go there, because the target is the nearest crystal, and that was the unreachable one. This is the larger rest of the problem. Left alone, since fights with anything the sword can reach were to stay as they are. Proposal: where only Snakestones are left, choose the target among those within reach first.
+- **"His sword cannot reach any of them" was true for only 37 s of the first long stand.** From about 2630 crystal 3 hung 215, later 175 units from floor he can walk to. He did not go there, because the target is the nearest crystal, and that was the unreachable one. This is the larger rest of the problem. Done in the second part below.
 
 ### Change
 - `agent/policy/far_crystals.py` (new), `FarCrystals`: `out_of_reach` (only `HeavyRangedForked` and its elite in the fight, and no cell of his floor within 240 of any) and `way`, the shortest way over the map's floor: with a stone in hand to a place 300 to 530 from a crystal with a clear line; else to a stone that will still lie there when he arrives; else to where no beam gets (`beam_stopped` or beyond reach).
@@ -68,3 +68,46 @@ Base, live118 to live139 (22 sessions, `base.txt`): such stands in one session o
 - Whether the shelter the map gives is real; 320 found walls that are none, and `beam_stopped` leaves out those known.
 - Waiting under cover for up to 45 s is new. If a stone comes back later than that, he paces for 6 s and hides again.
 - A throw's place is as good as the map: a pillar it does not have would still take his stones.
+
+## Second part: the crystal he can reach first
+Asked for by the lead after the first part (`420df57c`); a separate commit, not reviewed, not tried in the game.
+
+**The case:** only Snakestones left as far as he knows, one at least that he can swing at from floor he can walk to, and another out of reach. Until now the target was the nearest, whether he could get to it or not.
+
+### How often (`case.py`, live118 to live139, `case_a.txt`, `case_b.txt`)
+| Session, room | case | of it with a target out of reach | HP to forked beams in that part |
+|---|---|---|---|
+| live139, D_Combat02 (44) | 45 s | 31 s | 84 |
+| live127, D_Combat02 (43) | 7 s | 5 s | 24 |
+| live120, D_Combat03 (43) | 7 s | 2 s | 48 |
+| live130, D_Mini02 (40) | 8 s | 2 s | 0 |
+
+About 40 s and 156 HP in 4 of 22 sessions: rare, but more than the first part's 146 HP, so it is worth its few lines. The HP are the most it could save, not what it will.
+
+### Change
+- `FarCrystals.goal`: the nearest crystal he can swing at (a cell of his floor within 240, line clear); he turns to another only if it is 150 units nearer. Where the sword gets to all of them, or to none, the target stays as it was.
+- `HeuristicPolicy._crystal_in_reach` (14168), called where the target is chosen (15068). Not in the rooms of `styx.PITS`.
+- `FarCrystals.swing` and `_to_crystal_in_reach` (14218): **the choice alone was not enough.** The approach looks only for places within 190 units of an enemy, so for crystal 3, 215 from the nearest cell at 2630 to 2640, it still found no way. In that band he now walks to a place within 240 himself. The step is the first part's, moved to `_far_step` (14232), and as before no dodge: the beams come first.
+- The same band exists for every enemy at a pit's edge, also a lone crystal. Not touched, not measured.
+
+### Checks
+- `tests/test_far_crystals.py`: 32 passed (new: a farther one in reach before a nearer one out of reach, mirrored; the band, mirrored; no wavering; one out of the picture; every crystal in reach: nothing changes). The other four files 76, 45, 27, 32 passed; pyflakes clean. Full suite not run.
+- Replay against the first part (`replay2.py`), all changes inside the case, none outside:
+
+| | decisions | in the case | changed |
+|---|---|---|---|
+| live139 | 7,305 | 419 | 181 |
+| live127 | 3,999 | 72 | 38 |
+| live138 | 3,309 | 2 | 0 |
+| live131, 134, 136 | 10,265 | 0 | 0 |
+
+- In the case the approach had no way in 187 decisions of live139 before, 56 now (the walk of its own rests there, since the recorded hero does not follow it); live127 38 before, none now.
+- Changes of crystal (`turns.py`, live120, 130, 139): each because one died or went out of reach, or because another was 150 nearer.
+- Time for a decision, p50 / p95 / p99 in ms, live139: 0.35 / 5.76 / 9.54 before, 0.37 / 5.81 / 8.98 now; at most 12.8 in the case.
+
+### Live check
+`case.py LIVE` (it runs the new policy, so read "s other target" as the time in which the nearest was out of reach) and the case's HP: base 186 HP in 67 s of the four visits above, 2.8 a second. Pass over the next three visits with 5 s or more of it: at most 1.4 a second and no such visit over 45 s. Revert: more than 2.8 a second over the three, or he dies in one.
+
+### Uncertain
+- He now leaves a near crystal he could have thrown at to walk to a farther one; he throws at the new target only once within 550 units. Whether that ever costs time is not known.
+- What he has not seen he does not count: in live127 a Satyr he had not met yet was in the room, and the rule was rightly on by what he knew.

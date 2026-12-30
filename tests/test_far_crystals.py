@@ -44,6 +44,7 @@ class Game:
         self.policy._combat_approach.terrain_view = lambda obs: (("room", 1), grid, (True, mirror))
         if not rule:
             self.policy._to_far_crystals = lambda *args: None
+            self.policy._crystal_in_reach = lambda obs, position, targets, enemies, target: target
         self.at, self.crystals, self.grid, self.mirror, self.ammo = at, list(crystals), grid, mirror, ammo
         self.stones, self.names, self.more = dict(enumerate(stones, 100)), {}, {}
 
@@ -159,14 +160,62 @@ def same(at, crystals, change=lambda game: None, decisions=15, **more):
 
 
 @pytest.mark.parametrize("ammo", [0, 2])
-def test_nothing_changes_with_a_crystal_the_sword_can_reach(ammo):
+def test_nothing_changes_where_the_sword_reaches_every_crystal(ammo):
     more = dict(ammo=ammo, stones=[(1000, 300)])
     same((1900, 300), [NEAR], **more)
-    same((1900, 300), [FAR, (2500, 300)], **more)
+    same((1900, 300), [NEAR, (2500, 300)], **more)
+    same((1900, 300), [(2500, 300), (2450, 600), NEAR], **more)
 
 
 def test_nothing_changes_with_anything_else_in_the_fight():
     same((1900, 300), [FAR, (2400, 300)], lambda game: game.names.update({2: "SwarmerElite"}), ammo=2)
+
+
+def target(game):
+    return game.policy._far_crystals.chosen
+
+
+@MIRRORS
+def test_past_a_near_crystal_out_of_reach_to_a_farther_one_he_can_swing_at(mirror):
+    floor = 2500, 400
+    old = Game((1550, 100), [FAR, floor], mirror=mirror, rule=False)
+    assert old.play(60, lambda game, *_: math.dist(game.at, floor) <= 240) is None
+    game = Game((1550, 100), [FAR, floor], mirror=mirror)
+    assert game.play(60, lambda game, *_: math.dist(game.at, floor) <= 240) is not None
+    assert target(game) == 2
+
+
+@MIRRORS
+def test_he_finds_the_place_to_swing_from_that_the_approach_does_not_look_for(mirror):
+    """212 units from the nearest cell: the approach asks for 190."""
+    edge = 2500.0, -150.0
+    game = Game((1550, 100), [FAR, edge], mirror=mirror)
+    assert game.play(60, lambda game, *_: math.dist(game.at, edge) <= 240) is not None
+    assert target(game) == 2
+
+
+def test_he_does_not_waver_between_two_he_can_reach():
+    game = Game((1900, 100), [FAR, (1100, 400), (2700, 420)])
+    game.act()
+    first = target(game)
+    for step in range(12):  # pushed to and fro across the middle
+        game.at = 1900 + 40 * (-1) ** step, 100
+        game.act()
+        assert target(game) == first in (2, 3)
+    game.at = game.crystals[4 - first][0], 150  # beside the other one he turns to it
+    game.act()
+    assert target(game) == 5 - first
+
+
+def test_the_one_he_can_reach_stays_his_goal_out_of_the_picture():
+    games = [Game((1700, 300), [FAR, (2500, 300)]) for _ in range(2)]
+    for game in games:
+        game.act()
+        game.at = 1300.0, 300.0  # 1,200 away: the picture ends at 960
+    games[1].crystals[1] = 2900.0, 700.0
+    for _ in range(4):
+        acts = [game.act() for game in games]
+        assert acts[0] == acts[1] and target(games[0]) == target(games[1]) == 2
 
 
 def test_a_beam_on_him_comes_before_the_throw():
