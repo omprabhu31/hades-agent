@@ -207,7 +207,9 @@ _LUNGE_REACH = {
     "EnemyWretchGluttonAttackCharge": 600,
     "EnemyWringerAttack_Start": 255, "EnemyWretchSwarmerAttackCharge": 350,
     "EnemySkellyAttackCharge": 370, "Enemy_BloodlessNakedBerserkAttacks_Start": 500,
-    "ShadeSword_PreAttack": 420, "ShadeSpear_PreAttack": 450, "ShadeShield_AttackCharge": 420,
+    "ShadeSword_PreAttack": 420, "ShadeSpear_PreAttack": 450,
+    # Its lunge and shield reach up to 490; at 420 he turned back into it (handoff 361).
+    "ShadeShield_AttackCharge": 560,
     "ChariotAttackCharge": 600, "SuicideChariotAttackCharge": 800,
     "FuryLungeCharge": 700, "Fury2LungeCharge": 700, "Fury3LungeCharge": 1200,
     # Tisiphone's lasso reaches about 1100 (handoff 084) and was in obs for
@@ -787,7 +789,9 @@ _SHIELD_LUNGE = 270.0
 _SHIELD_LUNGE_TIME = 0.25
 # Leave room for a slightly different lunge and the spacing of observations.
 _SHIELD_MARGIN, _SHIELD_HEIGHT = 410.0, 270.0
-_SHIELD_DASH_START, _SHIELD_DASH_END = 0.06, 0.28
+# A blow this long after a dash is ordered finds him protected. It ends at 0.24: of 19
+# blows after 0.24 to 0.28 s 12 hit, of 71 before none (handoff 361).
+_SHIELD_DASH_START, _SHIELD_DASH_END = 0.06, 0.23
 
 # Sword Shades (handoff 232), from 45 recorded wind-ups and 61 pairs of swings.
 _BLADE_CUE = "ShadeSword_PreAttack"

@@ -7,7 +7,7 @@ from agent.env.actions import ATTACK, DASH, IDLE
 from agent.env.navigation import combat_direction
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
-from agent.policy.heuristic import _RangedZone
+from agent.policy.heuristic import _RangedZone, _ShieldSpinZone
 
 
 @pytest.fixture(autouse=True)
@@ -209,10 +209,26 @@ def test_with_a_wall_in_the_way_out_he_dashes_through_the_blow(monkeypatch):
         for x, y, w, h in ((-460, -400, 160, 800), (-300, -400, 220, 310), (-300, 90, 220, 310))]})
     monkeypatch.setattr(planner, "load", lambda _name: grid)
     policy = HeuristicPolicy(infer_stalls=False)
-    for tick in range(8):  # up to 0.76: 0.15 and 0.25 s before the blows
-        clock = tick / 10 + 0.06
+    for tick in range(8):  # up to 0.79: 0.12 and 0.22 s before the blows
+        clock = tick / 10 + 0.09
         _, button, _ = act(policy, shade(clock, x=400), at=(-240, 0) if clock > 0.55 else (0, 0))
     assert button == DASH
+
+
+@pytest.mark.parametrize("left, covered", [(0.05, False), (0.07, True), (0.22, True), (0.25, False)])
+def test_a_dash_covers_only_the_blows_that_fall_in_it(left, covered):
+    # Of 19 blows 0.24 to 0.28 s after a dash was ordered 12 hit (handoff 361).
+    zone = _ShieldSpinZone((0, 0), 410, left=left)
+    assert zone.protected is covered
+    assert (zone.landing_clearance((10, 0), (20, 0)) >= 1) is covered
+
+
+@pytest.mark.parametrize("name", ["ShadeShieldUnitElite", "ShadeShieldUnit"])
+def test_he_does_not_turn_back_into_a_punch_that_still_reaches_him(name):
+    policy = HeuristicPolicy(infer_stalls=False)  # 18 of 64 punches hit him 420 to 500 away (handoff 361)
+    for clock in (0.0, 0.1, 0.2):
+        move, button, _ = act(policy, shade(clock, x=460, name=name))
+        assert button in (IDLE, DASH) and move and combat_direction(move - 1)[0] < 1e-6
 
 
 def test_he_backs_off_from_a_shade_that_winds_up_out_of_reach():
