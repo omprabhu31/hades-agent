@@ -37,7 +37,7 @@ One batch with the sword (normal speed, Heat 0, no God Mode), the first with 374
 
 The first attempt died in the Temple of Styx at depth 44. The second beat Hades with 122 of 375 HP left: the first win without the places of characters the agent cannot see (see live138). The third was in Tartarus at depth 8 when time was up. 3,809 HP were lost in all. The search for characters worked in all four rooms that needed it: about 3 s in both visits to Sisyphus, 4.4 s to Patroclus, and 15 s of walking for Thanatos after his contest; the agent left each room. The ordinary Gorgons' shots, which it dodges since live138, hit 6 times in 23 (212 in 307 before).
 
-Merged for the next session, tested offline only: the thrusts and the leap of Elysium's spear Shades (378, 379), Snakestones that hang over a pit out of the sword's reach (380; they cost most of the 683 HP that the Snakestones' beams took in live139), walking round with Hades' turning beams (381), and estimated shots that go on past an outline which stops only walking (358).
+Merged for the next session, tested offline only: the thrusts and the leap of Elysium's spear Shades (378, 379), Snakestones that hang over a pit out of the sword's reach (380; in live139 the two visits with such crystals cost 454 of the 683 HP lost to Snakestones' beams, about 146 of it while he could reach none of them), walking round with Hades' turning beams (381), and estimated shots that go on past an outline which stops only walking (358).
 
 ### 30 December 2026 (live138), the seventh win
 
