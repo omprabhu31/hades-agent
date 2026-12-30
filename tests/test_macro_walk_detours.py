@@ -3446,6 +3446,25 @@ def test_a_fought_room_stops_approaching_at_the_cap(monkeypatch, tmp_path):
     assert any("locked room: exit still locked" in line and "room watchdog" in line for line in printed), printed
 
 
+@pytest.mark.parametrize("moves, rounds, looks", [
+    ((0,), 1, 22), ((0, 60), 1, 22), ((0, 824), 2, 22), ((0, 824, 1700), 2, 22), ((0, 824, 824, 824, 824), 2, 11)])
+def test_a_character_who_moves_after_the_cap_is_approached_once_more(monkeypatch, tmp_path, moves, rounds, looks):
+    # live137, A_Combat14: twelve approaches were spent before Thanatos teleported to where a way led.
+    import scripts.run_agent as ra
+    talks, frames = [], [(1, _thanatos_room(combat=True))]
+    for moved in moves:
+        for _ in range(looks):
+            scene = _thanatos_room()
+            scene["npcs"][0]["x"] -= moved
+            frames.append((len(frames) + 1, scene))
+    _, printed = _run_loop_on(monkeypatch, tmp_path, frames, rec=_fight_rec(tmp_path, []), env=_FightEnv(),
+                              episode_fn=_fight,
+                              macro={"talk_to": lambda *a, **k: talks.append(a[1]) or False,
+                                     "hero_xy": lambda: (0.0, 0.0)})
+    assert len(talks) == rounds * ra.MAX_STORY_APPROACHES, printed
+    assert len(set(talks)) == rounds
+
+
 @pytest.mark.parametrize("name", ["C_Combat05", "A_Shop01"])
 def test_a_character_in_an_unfought_room_is_not_approached(monkeypatch, tmp_path, name):
     # Before Thanatos's contest starts (his intro, exits locked, no fight
