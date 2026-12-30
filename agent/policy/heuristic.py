@@ -207,9 +207,7 @@ _LUNGE_REACH = {
     "EnemyWretchGluttonAttackCharge": 600,
     "EnemyWringerAttack_Start": 255, "EnemyWretchSwarmerAttackCharge": 350,
     "EnemySkellyAttackCharge": 370, "Enemy_BloodlessNakedBerserkAttacks_Start": 500,
-    "ShadeSword_PreAttack": 420, "ShadeSpear_PreAttack": 450,
-    # Its lunge and shield reach up to 490; at 420 he turned back into it (handoff 361).
-    "ShadeShield_AttackCharge": 560,
+    "ShadeSword_PreAttack": 420, "ShadeSpear_PreAttack": 450, "ShadeShield_AttackCharge": 420,
     "ChariotAttackCharge": 600, "SuicideChariotAttackCharge": 800,
     "FuryLungeCharge": 700, "Fury2LungeCharge": 700, "Fury3LungeCharge": 1200,
     # Tisiphone's lasso reaches about 1100 (handoff 084) and was in obs for
@@ -792,6 +790,8 @@ _SHIELD_MARGIN, _SHIELD_HEIGHT = 410.0, 270.0
 # A blow this long after a dash is ordered finds him protected. It ends at 0.24: of 19
 # blows after 0.24 to 0.28 s 12 hit, of 71 before none (handoff 361).
 _SHIELD_DASH_START, _SHIELD_DASH_END = 0.06, 0.23
+# An elite one's lunge and shield reach up to 490; from 420 on he turned back into it (handoff 361).
+_SHIELD_PUNCH_REACH = 560
 
 # Sword Shades (handoff 232), from 45 recorded wind-ups and 61 pairs of swings.
 _BLADE_CUE = "ShadeSword_PreAttack"
@@ -5535,7 +5535,7 @@ class HeuristicPolicy:
                 self._shield_spins[key] = _ShieldSpin(now - (pose.get("ago") or 0.0), bool(pose.get("late")),
                                                       place, math.radians(heading), now)
 
-        zones, due, last_chance, swing_late = [], False, False, False
+        zones, due, last_chance, first, swing_late = [], False, False, False, False
         cadence = max(self._decision_seconds, self._held_decision_seconds)
         for key, chain in list(self._shield_spins.items()):
             punch = chain.punch
@@ -5575,8 +5575,9 @@ class HeuristicPolicy:
                     now_or_never = zone.protected and left <= cadence + 1.5 * _SHIELD_DASH_START
                     last_chance |= now_or_never
                     due |= now_or_never and walk >= left
+                    first |= zone.protected and left <= cadence + _SHIELD_DASH_START
                     swing_late |= walk + _SWING_ROOTS >= left
-        return zones, due, last_chance, swing_late
+        return zones, due, last_chance, first, swing_late
 
     def _lout_lanes(self, targets, position):
         """The lines of the Louts' and Numbskulls' lunges, from the drawn pose until they are over.
@@ -6794,6 +6795,9 @@ class HeuristicPolicy:
                 return self._beam_dodge(row, windup, name, facing, position, dangers, landing), row
             radius = _WHIRL_RADIUS.get(name, 0)
             reach = _LUNGE_REACH.get(name, 0) or (_BOSS_ROOM_REACH.get(name, 0) if boss_room else 0)
+            if (name == _SHIELD_PUNCH and enemy.get("name") == _SHIELD_ELITE
+                    and not any(chain.punch is not None for chain in self._shield_spins.values())):
+                reach = _SHIELD_PUNCH_REACH  # but a spin close by comes first
             if name in _BOSS_ROOM_REACH and reach and position is not None:
                 # A bolt flies straight: once 150 units across its line, go
                 # back to the boss rather than walk out the whole charge (review).
@@ -10432,6 +10436,8 @@ class HeuristicPolicy:
         if radius:
             return _RangedZone(origin, radius)
         angle = _bearing(row, facing)
+        if name == _SHIELD_PUNCH and enemy.get("name") == _SHIELD_ELITE:
+            reach = reach or _SHIELD_PUNCH_REACH
         reach = reach or _LUNGE_REACH.get(name) or _BOSS_ROOM_REACH.get(name) or _BEAM_REACH
         if name in _BOSS_ROOM_REACH:
             hero_at_cast, _, _, origin = self._bolt_origins[enemy.get("id"), name]
@@ -13287,7 +13293,7 @@ class HeuristicPolicy:
             and any(zone.clearance(position, position) < 1 for zone in ranged))
         ranged.extend(raker_zones)
         release_dash |= raker_dash
-        shield_spins, shield_due, shield_last, shield_swing_late = self._shield_spin_zones(targets, position)
+        shield_spins, shield_due, shield_last, shield_first, shield_swing_late = self._shield_spin_zones(targets, position)
         self._collect_pellets(obs, position)
         self._observe_waves(obs, targets)
         self._observe_drawn_waves(obs, position)
@@ -13666,6 +13672,10 @@ class HeuristicPolicy:
             if shield_last and not shield_due and dodge is not None and dodge[:2] == (0, IDLE):
                 # He counted on walking out, but a wall is in the way.
                 dodge = evade([*ranged, *shield_spins], True, replan=True) or dodge
+            if shield_first and (dodge is None or dodge[1] != DASH and (shield_due or not dodge[0])):
+                # No later dash covers this blow, and none of now the next one too.
+                dash = evade([*ranged, *(zone for zone in shield_spins if zone.protected)], True, replan=True)
+                dodge = dash if dash is not None and dash[1] == DASH else dodge
             if dodge is not None:
                 return dodge
         dodge = self._out_of_mines(obs, position, hazards)
