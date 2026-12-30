@@ -5,7 +5,7 @@ import pytest
 
 from agent.env.actions import ATTACK, DASH, IDLE
 from agent.env.navigation import combat_direction
-from agent.policy import HeuristicPolicy
+from agent.policy import HeuristicPolicy, bull_sweep
 
 # As measured (handoff 227), apart from the policy's own numbers.
 _BULL_PAIR, _BULL_LATE_PAIR, _BULL_CLEAR = (0.81, 1.32), (0.36, 0.76), 560.0
@@ -37,6 +37,83 @@ def act(policy, *enemies, at=(0.0, 0.0), room="C_Boss01", view=None, frames=2):
     return tuple(map(int, policy.act(obs)))
 
 
+def fought(room, dx, dy, angle, before, second=0.51, late=False):
+    """A whole pair against the policy: the swings that hit, as (swing, seconds after its launch), and when he dashed.
+
+    He stands (dx, dy) from the hero, turned by `angle`, and one decision falls `before` seconds before the
+    first launch; until his dash the hero stays. The axe is a wedge 350 long, 150 to each side at its end, that
+    turns 210 degrees in 0.21 s (game data), reckoned here apart from the policy's own code."""
+    policy, strikes = HeuristicPolicy(infer_stalls=False), _BULL_LATE_PAIR if late else _BULL_PAIR
+    if late:  # the pair after one leap has the short wind-up
+        for tick in range(16):
+            act(policy, pair(tick / 10, x=700.0), room=room, view=0)
+        for ago in (0.1, 0.3):
+            act(policy, bull(x=700.0, pose=LEAP, ago=ago), room=room, view=0)
+        for _ in range(26):
+            act(policy, bull(x=700.0), room=room, view=0)
+    strikes, step, line = (strikes[0], strikes[0] + second), 0.005, math.radians(angle)
+    x, y, bx, by, move, ordered, hits, dashes = 0.0, 0.0, float(dx), float(dy), 0, -9.0, {}, []
+    first = round((strikes[0] - before) / step) % 20
+    for tick in range(round((strikes[1] + 0.22) / step)):
+        clock = tick * step
+        if tick % 20 == first:
+            move, button, _ = act(policy, pair(clock, strikes, x=bx, y=by, angle=angle), at=(x, y), room=room, view=0)
+            policy._game_place = (x, y)
+            if button == DASH:
+                ordered, heading = clock, move
+                dashes.append(round(strikes[0] - clock, 2))
+        since = clock - ordered
+        if 0.04 <= since < 0.205:
+            ux, uy, way = *combat_direction(heading - 1), 297 / 0.165 * step
+        else:
+            ux, uy, way = *(combat_direction(move - 1) if move and dashes and since > 0.1 else (0.0, 0.0)), 540 * step
+        x, y = x + way * ux, y + way * uy
+        for number, launch in enumerate(strikes):
+            after = clock - launch
+            if 0 < after < 0.21:  # he lunges
+                bx, by = bx + 860 * step * math.cos(line), by - 860 * step * math.sin(line)
+            if 0 <= after <= 0.21 and not 0.05 <= since <= 0.29 and number + 1 not in hits:
+                side = -1 if number else 1
+                turn = math.atan2(by - y, x - bx) - line - side * math.radians(80 - 1000 * after)
+                gap = math.hypot(x - bx, y - by)
+                along, across = gap * math.cos(turn), abs(gap * math.sin(turn))
+                if 0 <= along <= 360 and across <= 150 / 350 * along + 15:
+                    hits[number + 1] = round(after, 2)
+    return hits, dashes
+
+
+# Where Asterius stood, his facing, how long before the first launch the hero's dash was ordered and the time to
+# the second launch, at recorded pairs whose sweep hit the hero behind him, 0.16 to 0.21 s after a launch.
+SWEPT = [
+    ("C_Boss01", 43, 30, 163, 0.04, 0.51, False),  # live121
+    ("C_Boss01", -116, -112, 316, 0.1, 0.51, False),  # live121
+    ("C_Boss01", -56, -24, 342, 0.09, 0.5, False),  # live123
+    ("C_Boss01", 52, 25, 155, 0.08, 0.53, False),  # live130
+    ("C_Boss01", 103, 51, 154, 0.09, 0.51, False),  # live130
+    ("C_Boss01", -48, -27, 331, 0.09, 0.51, False),  # live132
+    ("C_MiniBoss01", -7, -47, 279, 0.13, 0.51, False),  # live121
+    ("C_MiniBoss01", -54, -24, 336, 0.11, 0.51, False),  # live121
+    ("C_MiniBoss01", 73, -82, 228, 0.15, 0.51, False),  # live121
+    ("C_MiniBoss01", -27, -42, 302, 0.14, 0.5, False),  # live123
+    ("C_MiniBoss01", -121, 90, 92, 0.07, 0.4, True),  # live125
+    ("C_MiniBoss01", 51, 26, 22, 0.06, 0.5, False),  # live125
+    ("C_MiniBoss01", 50, 26, 152, 0.05, 0.51, False),  # live125
+    ("C_MiniBoss01", -26, -56, 295, 0.08, 0.51, False),  # live127
+    ("C_MiniBoss01", 29, 36, 129, 0.09, 0.52, False),  # live127
+    ("C_MiniBoss01", 10, -50, 258, 0.13, 0.51, False),  # live132
+    ("C_MiniBoss01", -128, -108, 320, 0.14, 0.51, False),  # live132
+    ("C_MiniBoss01", -59, 84, 83, 0.07, 0.5, False),  # live132
+    ("C_MiniBoss01", -130, 171, 53, 0.12, 0.4, True),  # live132
+    ("C_MiniBoss01", -87, -81, 317, 0.08, 0.52, False),  # live133
+]
+
+
+@pytest.mark.parametrize("room, dx, dy, angle, before, second, late", SWEPT)
+def test_the_end_of_the_sweep_misses_him(room, dx, dy, angle, before, second, late):
+    hits, dashes = fought(room, dx, dy, angle, before, second, late)
+    assert hits == {} and len(dashes) == 1
+
+
 @pytest.mark.parametrize("room", ROOMS)
 def test_beside_him_he_fights_on_and_then_dashes_through_the_swing(room):
     policy, actions = HeuristicPolicy(infer_stalls=False), []
@@ -44,8 +121,7 @@ def test_beside_him_he_fights_on_and_then_dashes_through_the_swing(room):
         actions.append(act(policy, pair(tick / 10), room=room))
     buttons = [button for _, button, _ in actions]
     assert ATTACK in buttons[:4] and DASH not in buttons[:7] and buttons[7] == DASH  # 0.11 s before it fires
-    ux, uy = combat_direction(actions[7][0] - 1)
-    assert ux > 0.8  # through him: his lunge goes the other way
+    assert fought(room, 150.0, 0.0, 180.0, 0.11)[0] == {}
 
 
 @pytest.mark.parametrize("room", ROOMS)
@@ -72,6 +148,7 @@ def test_the_second_swing_keeps_the_line_of_the_first():
     policy = HeuristicPolicy(infer_stalls=False)
     for tick in range(10):
         act(policy, pair(tick / 10, x=400.0))
+    policy._dash_at = None  # no dash carries him just now
     after = (400.0, 300.0)  # he is beside Asterius now, who still faces to the left
     zone, _ = policy._bull_swings(after, [(300, 0, 0, pair(1.0, x=400.0))])
     assert zone.normals[0] == pytest.approx((0.0, -1.0), abs=1e-6)
@@ -284,3 +361,56 @@ def test_his_leap_is_dodged_in_both_rooms(room):
     policy = HeuristicPolicy(infer_stalls=False)
     move, button, _ = act(policy, bull(x=350.0, pose=LEAP, ago=0.38), room=room)
     assert move and button == DASH
+
+
+@pytest.mark.parametrize("room", ROOMS)
+def test_after_the_first_swing_nothing_is_read_from_him_out_of_view(room):
+    """He walks out of the second sweep as reckoned from where he was last seen (hard rule 5)."""
+    def ways(row):
+        policy, out = HeuristicPolicy(infer_stalls=False), []
+        for tick in range(14):
+            gone = tick >= 10
+            there = [] if gone and not row else [pair(tick / 10, x=900.0 if gone else 150.0, y=-300.0 if gone else 0.0)]
+            out.append(act(policy, *there, room=room, view=-1000 if gone else 0))
+        return out
+    assert ways(True) == ways(False)
+
+
+def beside(clock=None):
+    """Asterius at the origin, facing right, 0.1 s before the first of two swings."""
+    return bull_sweep.Swings((0.0, 0.0), 0.0, (0.1, 0.61), clock)
+
+
+def test_the_two_swings_are_out_of_reach_only_straight_behind_him():
+    def miss(degrees, second):
+        place = 250 * math.cos(math.radians(degrees)), -250 * math.sin(math.radians(degrees))
+        return bull_sweep.Swings((0.0, 0.0), 0.0, (0.0, 9.0)[::-1] if second else (0.0, 9.0)).miss(
+            lambda at: place, second=second)
+    assert miss(-130, False) == 0 < miss(130, False)  # as recorded: the first ends on his right, the second on his left
+    assert miss(130, True) == 0 < miss(-130, True)
+    assert miss(180, False) > 0 < miss(180, True)
+
+
+def test_a_wall_or_a_refused_heading_gives_another_dash():
+    free, heading = bull_sweep.dash((60.0, 0.0), beside())
+    assert free == bull_sweep.ENOUGH
+    second = bull_sweep.dash((60.0, 0.0), beside(), allowed=lambda move: move != heading)
+    assert second[1] not in (0, heading) and second[0] > 0
+    ux, uy = combat_direction(heading - 1)
+
+    def clear(begin, end):  # nothing along that heading from where he stands
+        return not (begin == (60.0, 0.0) and ux * (end[0] - 60.0) + uy * end[1] > 0.99 * math.dist(begin, end))
+    walled = bull_sweep.dash((60.0, 0.0), beside(), clear)
+    assert walled[0] > 0 and walled[1] != heading
+
+
+def test_no_walk_leads_through_him():
+    swings = bull_sweep.Swings((0.0, 0.0), 0.0, (-0.25, 0.26))
+    for degrees in range(0, 360, 15):
+        place = 120 * math.cos(math.radians(degrees)), 120 * math.sin(math.radians(degrees))
+        _, move = bull_sweep.walk(lambda at: place, swings)
+        if move:
+            ux, uy = combat_direction(move - 1)
+            ways = [math.dist((place[0] + 540 * at * ux, place[1] + 540 * at * uy), swings.place(at + 0.1))
+                    for at in (0.05, 0.1, 0.15, 0.2, 0.25, 0.3)]
+            assert min(ways) >= bull_sweep.BODY - 1
