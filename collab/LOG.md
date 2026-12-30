@@ -1086,3 +1086,4 @@
 - 2026-12-30 (lead): live139 done: 85 of 86 fights, Hades beaten an eighth time (8 wins in 12 fights), the first win without unseen characters' places. 377's search worked in all four rooms that needed it. 379 built and reviewed once (a Claude session: merge after fixes, taken).
 - 2026-12-30 (lead): 380 opened: in live139 Snakestones hung over a pit out of his sword's reach for up to 89 s; he left his Bloodstones lying and threw others into a pillar.
 - 2026-12-30 (lead): readout of live138 and live139 (a Claude session): 337 and 328 passed, 353 passed on its count in C_Boss01; 329, 339 and 322 kept by the lead (reasons in STATUS). 381 opened: Hades' beams with him in sight.
+- 2026-12-30 (lead): 380 built (a Claude session, 420df57c), not yet reviewed: it can save at most 146 HP of the 454 in live139's two visits, and its what-if does not show the crystals dying much sooner. Follow-up: a crystal in the sword's reach before a nearer one that is not.
