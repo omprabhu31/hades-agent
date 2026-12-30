@@ -8,7 +8,7 @@ from agent.env.actions import ATTACK, CAST, DASH, IDLE, SPECIAL
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
 from agent.policy.heuristic import HeuristicConfig, _RangedZone, _StoneRing
-from agent.policy.styx import StyxFights
+from agent.policy.styx import _BEAM_TURN, _BEAM_TURN_ALL, StyxFights
 from offline_hades_fight import Fight
 
 STEP = 0.1
@@ -518,7 +518,7 @@ def test_near_him_the_eighteen_beams_leave_no_gap():
         return all(zone.clearance(at, at) >= 1 for zone in zones)
     assert not any(free(300.0, degrees) for degrees in range(0, 360, 5))
     assert free(600.0, 10) and not free(600.0, 3)
-    beams, middle = watch(row, at=(200.0, 0.0))[0]
+    beams, _, middle = watch(row, at=(200.0, 0.0))[0]
     assert beams.margin >= 24 + 35  # never thinner than a beam and the hero
     assert not middle.normals and middle.margin == 340  # and the way out leads away from him
 
@@ -1335,3 +1335,113 @@ def test_beams_seen_without_a_drawn_facing_turn_on_too():
     assert math.degrees(abs(beams.axis)) == pytest.approx(22.5 * (watch.now - since))
     watch(row | {"angle": 60.0}, at=(0.0, -500.0))
     assert beams.axis == math.radians(60)  # drawn again: that counts
+
+
+def beams_out(at, turned, hp=0.3, place=(0.0, 0.0), since=0.5):
+    """Hades' beams, out for that long; the nearest is `turned` degrees behind the hero, going round to him."""
+    watch = Watch()
+    towards = math.degrees(math.atan2(place[1] - at[1], at[0] - place[0]))
+    row = unit(at=place, angle=towards - turned, hpFrac=hp)
+    launch = 1.2 if hp <= 0.5 else 2.0
+    watch(row | {"windup": {"kind": "pose", "name": "HadesBattleCastBeam_Start", "ago": launch - 0.05}}, at=at)
+    for tick in range(round(since / STEP) + 1):
+        found = watch(row | {"firedAgo": round(tick * STEP + 0.05, 2)}, at=at)
+    return watch, found
+
+
+@pytest.mark.parametrize("hp, ways", [(0.3, 18), (0.0, 18), (0.51, 3)])
+def test_his_bar_at_nothing_still_means_eighteen_beams(hp, ways):
+    # live138: his bar read 0, the policy took the beams for three and walked through them.
+    watch, (zones, _) = beams_out((600.0, 0.0), 8.0, hp=hp)
+    assert watch.fights.attacks[1].all_round == (ways == 18)
+    assert len(zones[0].normals) == ways
+
+
+def test_the_room_beside_a_beam_is_on_the_side_it_turns_to():
+    _, (zones, _) = beams_out((600.0, 0.0), 10.0)
+
+    def free(degrees):  # from the beam behind him, the way they turn
+        on = math.radians(-10.0 + degrees)
+        at = 600.0 * math.cos(on), -600.0 * math.sin(on)
+        return zones[0].clearance(at, at) >= 1
+    assert not free(8.0) and free(20.0 - 7.0)
+
+
+@pytest.mark.parametrize("side", [1, -1])
+@pytest.mark.parametrize("behind", [101.0, 8.0])
+def test_he_walks_round_with_the_beams_and_not_straight_outwards(side, behind):
+    # live139 (5731.0 and 5739.5): in the gap with a beam close behind, he walked and dashed outwards until it was on him.
+    policy, (x, y) = HeuristicPolicy(infer_stalls=False), (430.0, 0.0)
+    angle, near = -side * behind, []
+    for tick in range(38):
+        clock = tick * STEP
+        since = clock - 1.2
+        row = unit(at=(0.0, 0.0), angle=angle % 360, hpFrac=0.3, **(
+            {"pose": "HadesBattleCastBeam_Start", "ago": clock} if since < 0 else {"firedAgo": round(since, 2)}))
+        move, button, _ = act(policy, row, at=(x, y))
+        if since < 0.3:
+            continue  # he starts from there
+        if move:
+            ux, uy = combat_direction(move - 1)
+            reach = 150.0 if button == DASH else 54.0
+            x, y = x + ux * reach, y + uy * reach
+        off = math.remainder(math.degrees(math.atan2(-y, x)) - angle, 360)
+        angle += math.copysign(min(abs(off), 2.25), off)
+        spoke = math.remainder(math.degrees(math.atan2(-y, x)) - angle, 20)
+        if since < 3.0:
+            near.append(math.hypot(x, y) * math.sin(math.radians(abs(spoke))))
+    assert min(near) > 31
+
+
+def test_the_longer_look_ahead_steers_his_walk_and_does_not_spend_the_dash():
+    # 800 units off, a beam 7 degrees behind him is there in 0.3 s, not before his next step.
+    _, (zones, urgent) = beams_out((800.0, 0.0), 7.0)
+    assert zones[0].clearance((800.0, 0.0), (800.0, 0.0)) < 1 and not urgent
+    _, (zones, urgent) = beams_out((800.0, 0.0), 4.0)
+    assert urgent
+
+
+@pytest.mark.parametrize("hp", [0.3, 0.7])
+@pytest.mark.parametrize("side", [1, -1])
+def test_a_dash_does_not_land_just_behind_the_beam_he_faces_along(hp, side):
+    # live125 (2795.1): he dashed through that beam and landed close behind it, and it turned back on to him.
+    distance = 800.0
+    _, (zones, urgent) = beams_out((distance, 0.0), side * 8.0, hp=hp)
+    turn = math.degrees(_BEAM_TURN_ALL if hp <= 0.5 else _BEAM_TURN) * STEP
+
+    def free(units):  # beyond that beam, seen from the hero
+        on = math.radians(-side * 8.0) - side * math.asin(units / distance)
+        at = distance * math.cos(on), -distance * math.sin(on)
+        return all(zone.clearance(at, at) >= 1 for zone in zones)
+    back = distance * math.radians(turn)  # so far it comes back in one decision
+    assert not free(59 + 0.9 * back) and free(59 + 1.2 * back)
+    assert not urgent  # the room behind it is no reason to dash
+
+
+@pytest.mark.parametrize("hp, launch", [(0.0, 1.2), (0.3, 1.2), (0.7, 2.0)])
+def test_the_beams_of_his_second_bar_leave_sooner_also_with_his_bar_at_nothing(hp, launch):
+    watch = Watch()
+    row = unit(at=(600.0, 0.0), hpFrac=hp)
+    watch(row | {"windup": {"kind": "pose", "name": "HadesBattleCastBeam_Start", "ago": 0.5}})
+    beams = watch.fights.attacks[1]
+    assert beams.launch - beams.began == pytest.approx(launch)
+
+
+@pytest.mark.parametrize("hp, rate", [(0.3, 22.5), (0.7, 30.0)])
+def test_the_room_for_the_turning_follows_the_beams_own_rate(hp, rate):
+    # The zone's far edge on the side they turn to: a beam, the hero, and 0.3 s of turning.
+    _, (zones, _) = beams_out((500.0, 0.0), 14.0, hp=hp)
+
+    def free(units):
+        on = math.radians(-14.0 + rate * 0.15) + math.asin(units / 500.0)  # from the middle of what they sweep
+        at = 500.0 * math.cos(on), -500.0 * math.sin(on)
+        return zones[0].clearance(at, at) >= 1
+    edge = min(59 + 500 * math.radians(rate * 0.15), 0.95 * 500 * math.sin(math.radians(10 if hp <= 0.5 else 15)))
+    assert not free(edge - 2) and free(edge + 2)
+
+
+@pytest.mark.parametrize("side", [1, -1])
+def test_a_beam_just_behind_him_where_the_gaps_are_narrow_still_calls_for_the_dash(side):
+    # 9.3 degrees ahead of a beam's line, 360 units out: nearer to it than its width.
+    _, (_, urgent) = beams_out((360.0, 0.0), side * 30.7)
+    assert urgent
