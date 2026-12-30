@@ -35,7 +35,7 @@ One batch with the sword (normal speed, Heat 0, no God Mode), the first with 367
 |---:|---:|---:|---|---|---|---|
 | 80 | 79 | 1 | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 |
 
-The first attempt died in Elysium at depth 32. The second beat Theseus and Asterius, crossed the Temple of Styx and beat Hades with 208 of 325 HP left. The third was alive in Elysium at depth 32 when time was up. 3,285 HP were lost in all, most of it to sword Shades and Chariots. In review for a later session: the ground wave of the sword Shades' overhead blow (372) and the freezing shots of ordinary Gorgons (373).
+The first attempt died in Elysium at depth 32. The second beat Theseus and Asterius, crossed the Temple of Styx and beat Hades with 208 of 325 HP left. The third was alive in Elysium at depth 32 when time was up. 3,285 HP were lost in all, most of it to sword Shades and Chariots. A short session after it (live137) stopped in its eleventh room: after a contest with Thanatos the game took no more input and the exits stayed locked (374, open). New for the next session: he keeps off the line of the ground wave of the sword Shades' overhead blow (372) and dodges the freezing shots of ordinary Gorgons (373).
 
 ### 30 December 2026 (live135)
 
