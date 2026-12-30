@@ -77,7 +77,7 @@ All six were ballistas in `C_Combat14` and gained a row at least 0.3 s before co
 
 - Revert on any row that is confirmed after its shot's logged death.
 - Position: 50 deaths of ballista bolts that went on past an oval, 20 of them away from the hero: median error at most 40 units and 90th percentile at most 80.
-- One clip in which such a bolt is seen where its row says.
+- Ten such bolts looked up in the clips: at least nine drawn within 100 units of the estimate (as 163 asks).
 - Observed only, no verdict: HP lost to a ballista bolt whose path crosses an oval, for each visit to `C_Combat14` with a launch (base: six hits, 108 HP, in ten visits, which took 13 sessions). Twenty visits would take about 26 sessions, and unchanged code would reach the first draft's revert mark about half the time.
 
 ## How far the evidence goes
