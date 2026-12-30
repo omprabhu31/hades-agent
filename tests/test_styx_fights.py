@@ -1262,3 +1262,76 @@ def test_back_in_view_with_the_second_swing_there_is_no_third():
         watch(unit(at=(0.0, 0.0)), at=(700.0, 0.0), hidden=(1,), box=edge)
     watch(unit(at=(210.0, 0.0), firedAgo=0.02, angle=0.0), at=(700.0, 0.0), box=edge)
     assert watch.fights.attacks[1].launch == launch and watch.fights.attacks[1].fired
+
+
+def beams_from_out_of_sight(hp, stay, seconds=2.9, launch=1.2):
+    """Hades fires his beams in view, 600 units off, and is then outside the picture. For each look from then on: seconds since
+    the launch, whether he is out of sight, the policy's axis, the true one, and the units to the nearest true beam.
+    `stay`: the hero does not move."""
+    policy, turn = HeuristicPolicy(infer_stalls=False), 22.5 if hp <= 0.5 else 30.0
+    apart, wait = (20.0, launch) if hp <= 0.5 else (30.0, 2.0)
+    place, (x, y), facing, dash, rows = (0.0, -600.0), (0.0, 0.0), 246.0, 0, []
+    for tick in range(round((wait + seconds) / STEP)):
+        clock = tick * STEP
+        fired = clock - wait
+        if fired < 0:
+            hades = unit(at=place, angle=facing, pose="HadesBattleCastBeam_Start", ago=clock, hpFrac=hp)
+        else:
+            off = math.remainder(math.degrees(math.atan2(place[1] - y, x - place[0])) - facing, 360)
+            facing += math.copysign(min(abs(off), turn * STEP), off)
+            hades = unit(at=place, angle=facing, firedAgo=round(fired, 2), hpFrac=hp)
+        if fired > 0.35:  # what an unseen row says must not matter
+            hades = unit(at=(300.0, -1000.0), angle=facing + 77, firedAgo=round(fired, 2), hpFrac=hp)
+        # From 0.3 s after the launch on the picture lies lower, and Hades is above it.
+        middle = y if fired > 0.25 else y - 300
+        move, button, _ = act(policy, hades, at=(x, y), view={"x": x, "y": middle, "halfWidth": 1200, "halfHeight": 680})
+        attack = next((a for a in policy._styx.attacks.values() if a.kind == "beam"), None)
+        if fired > 0.35:
+            off = math.remainder(math.degrees(math.atan2(place[1] - y, x - place[0])) - facing, apart)
+            rows.append((fired, policy._cue_view.lost_sight(1), math.degrees(attack.axis), facing,
+                         math.dist(place, (x, y)) * abs(math.sin(math.radians(off)))))
+        if move and not stay:
+            ux, uy = combat_direction(move - 1)
+            reach = 150.0 if button == DASH or dash else 54.0
+            dash = button == DASH
+            x, y = x + ux * reach, y + uy * reach
+    return rows
+
+
+@pytest.mark.parametrize("hp", [0.2, 0.9])
+def test_beams_turn_on_while_hades_is_out_of_the_picture(hp):
+    """live136: they swept 24 degrees on to him while the policy kept them where it had last seen Hades (handoff 375)."""
+    rows = beams_from_out_of_sight(hp, stay=True)
+    assert all(lost for _, lost, *_ in rows)
+    assert max(abs(math.remainder(axis - true, 360)) for _, _, axis, true, _ in rows) < 3
+
+
+def test_he_does_not_stand_in_beams_whose_caster_is_out_of_the_picture():
+    rows = beams_from_out_of_sight(0.2, stay=False)
+    assert sum(gap < 24 for fired, *_, gap in rows if fired > 0.8) <= 2
+
+
+@pytest.mark.parametrize("all_round, off, gap, left", [
+    (True, 40, 1.0, 17.5), (False, 40, 1.0, 10), (True, -40, 1.0, -17.5), (True, 5, 1.0, 0), (True, 40, 0.2, 35.5)])
+def test_unseen_beams_turn_for_as_long_as_it_was_and_no_farther_than_on_to_him(all_round, off, gap, left):
+    from agent.policy.styx import StyxFights, _Attack, _bearing
+    place, hero = (0.0, 0.0), (500.0, 100.0)
+    beams = _Attack("beam", "Hades", 0.0, 1.0, place, _bearing(place, hero) - math.radians(off),
+                    fired=True, all_round=all_round, turned=2.0)
+    StyxFights._turn_beams(beams, 2.0 + gap, hero)
+    assert math.degrees(math.remainder(_bearing(place, hero) - beams.axis, math.tau)) == pytest.approx(left)
+
+
+def test_beams_seen_without_a_drawn_facing_turn_on_too():
+    # Codex' review: such a look must not lose the time before it.
+    watch, row = Watch(), unit(at=(0.0, 0.0), angle=0.0, hpFrac=0.4)
+    watch(row | {"windup": {"kind": "pose", "name": "HadesBattleCastBeam_Start", "ago": 1.45}}, at=(500.0, 0.0))
+    for _ in range(3):
+        watch(row, at=(500.0, 0.0))
+    beams, since = watch.fights.attacks[1], watch.now
+    assert beams.fired and beams.axis == 0
+    for _ in range(5):
+        watch(row | {"angle": None}, at=(0.0, -500.0))
+    assert math.degrees(abs(beams.axis)) == pytest.approx(22.5 * (watch.now - since))
+    watch(row | {"angle": 60.0}, at=(0.0, -500.0))
+    assert beams.axis == math.radians(60)  # drawn again: that counts
