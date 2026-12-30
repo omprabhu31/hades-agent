@@ -114,6 +114,7 @@ STYX_VISIT_S = 600.0
 PEACE_WAIT_S = 45.0  # no fight in Hades' room by then: look for him, as in a story room
 BOAT_ROOM_S = 900.0  # the boat home rows through its credits without any input
 MAX_DOOR_FAILURES = 6  # per room, before the run stops itself
+NPC_SETTLES_S = 0.5  # a character who has moved stands so long before he is approached again
 MAX_STORY_APPROACHES = 12  # character approaches per locked story or fought room before the run stops itself
 STORY_LAST_LOOK_S = 2.0  # after the last of them, before the escape is given up
 DOOR_IDLE_RETRY_S = 2.0  # fresh, stationary room observations after a door press
@@ -742,6 +743,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
         tried_npcs: dict = {}
         npc_places: dict = {}  # character id -> where he stood at the first approach in this room
         npc_renewed = None  # the fought room whose approaches were given once more
+        npc_still: dict = {}  # character id -> where he stands now and since when, once the approaches are spent
         npc_cap_logged = None  # the fought room whose approach cap was reported
         rec.start_capture()  # one capture for the whole run, before the House exit (review)
         budget_room = None  # the room being finished after the episode or time budget was used
@@ -1623,6 +1625,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         if key not in tried_npcs:
                             tried_npcs.clear()  # a new room: nobody tried yet
                             npc_places.clear()
+                            npc_still.clear()
                         tried = tried_npcs.setdefault(key, {})  # character id -> approaches made
 
                         def rank(n):
@@ -1662,12 +1665,21 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             # Thanatos teleports about 5 s after his contest: all
                             # twelve were spent where no way led to him, and the
                             # hero stood until the watchdog (live137, handoff 374).
-                            if npc_renewed != key and any(
-                                    n.get("id") in npc_places
-                                    and math.dist(npc_places[n["id"]], (n["x"], n["y"])) > TALK_RING_MOVED
-                                    for n in npcs):
+                            # Given again once only, so not while he still walks.
+                            clock = time.monotonic()
+                            for n in npcs:
+                                at = n["x"], n["y"]
+                                if npc_still.get(n.get("id"), (None,))[0] != at:
+                                    npc_still[n.get("id")] = at, clock
+                            moved = next((n for n in npcs if n.get("id") in npc_places
+                                          and math.dist(npc_places[n["id"]], (n["x"], n["y"])) > TALK_RING_MOVED
+                                          and clock - npc_still[n["id"]][1] >= NPC_SETTLES_S), None)
+                            if npc_renewed != key and moved:
                                 print(label + ": the character has moved; approaching again", flush=True)
-                                npc_renewed = key
+                                _run_log(rec, "stalls", event="talk_renewed", room=room.get("name"),
+                                         depth=room.get("depth"), approaches=sum(tried.values()),
+                                         before=npc_places[moved["id"]], after=(moved["x"], moved["y"]))
+                                npc_renewed, npc_cap_logged = key, None
                                 tried.clear()
                                 continue
                             # A fought room: stop approaching and leave the stop
