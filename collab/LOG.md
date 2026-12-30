@@ -1045,3 +1045,4 @@
 - 2026-12-30 (lead): 359 (what the shield Shades cost, Antigravity: 674 HP in five sessions, `runtime/analysis/359/report.md`) finished; 361 made from it by the lead. Its first review (Claude session) found that the first version often did not dash at all when cornered; reworked, second review running. 362 (a cure pool out of view fills up again) in review.
 - 2026-12-30 (lead): 360 merged to `integration` (reviews by a Claude session and Antigravity: merge after fixes; the last fixes tested, not re-reviewed). The full suite waits for the break.
 - 2026-12-30 (lead): 361 merged to `integration` (analysis by Antigravity, change by the lead; reviews by two Claude sessions: merge after fixes; the last fixes tested, not re-reviewed).
+- 2026-12-30 (lead): 362 merged to `integration` (reviews by Antigravity and a Claude session: merge).

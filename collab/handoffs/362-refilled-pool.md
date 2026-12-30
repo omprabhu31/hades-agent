@@ -1,5 +1,5 @@
 # 362: a cure pool out of view fills up again
-Status: IN REVIEW
+Status: DONE (merged; live check open)
 Owner: Claude (lead)
 ## Goal
 Poisoned in the Styx, he goes to a pool that must be full again instead of standing still.

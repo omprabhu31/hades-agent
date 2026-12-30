@@ -1,5 +1,5 @@
 # 360: a Snakestone's beams that burn on under Demeter's Chill
-Status: IN REVIEW
+Status: DONE (merged; live check open)
 Owner: Claude (lead)
 ## Goal
 He leaves a fan of beams that burns longer than usual, instead of standing in it.

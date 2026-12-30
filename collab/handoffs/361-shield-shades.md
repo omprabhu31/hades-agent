@@ -1,5 +1,5 @@
 # 361: Two limits for the elite shield Shades
-Status: IN REVIEW
+Status: DONE (merged; live check open)
 Owner: Claude (lead); analysis 359 by Antigravity (`runtime/analysis/359/report.md`)
 
 ## Goal
