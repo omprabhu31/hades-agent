@@ -15,6 +15,31 @@ class FocusUnavailable(InputStopped):
     """Hades could not become frontmost because another app still has focus."""
 
 
+class SystemPromptOpen(InputOverride):
+    """A macOS prompt has the keyboard while Hades still counts as frontmost."""
+
+
+# Processes that draw macOS's own prompts ("Allow accessory to connect?",
+# passwords, permissions). Their windows take every key without their process
+# becoming the frontmost application, so the focus check below misses them: in
+# live140 such a prompt cost the run, and a key meant for the game could have
+# answered it (handoff 382). Notification banners belong to another process,
+# take no keys and are left out.
+PROMPT_OWNERS = frozenset({"UserNotificationCenter", "SecurityAgent", "CoreServicesUIAgent"})
+PROMPT_CHECK_S = 0.1  # a look at the window list takes about 0.4 ms
+
+
+def open_system_prompt() -> str | None:
+    """The process whose prompt is on the screen, or None."""
+    import Quartz as q
+
+    options = q.kCGWindowListOptionOnScreenOnly | q.kCGWindowListExcludeDesktopElements
+    for info in q.CGWindowListCopyWindowInfo(options, q.kCGNullWindowID) or ():
+        if info.get("kCGWindowOwnerName") in PROMPT_OWNERS and info.get("kCGWindowAlpha", 1.0) > 0:
+            return info["kCGWindowOwnerName"]
+    return None
+
+
 def hid_idle_seconds() -> float:
     import Quartz as q
 
@@ -137,6 +162,7 @@ class QuartzBackend:
         self._q = q
         self._workspace = NSWorkspace.sharedWorkspace()
         self._window_id = window_id
+        self._prompt_checked = -math.inf
         self._pid = self._window_info()["kCGWindowOwnerPID"]
         if not q.CGPreflightPostEventAccess():
             raise InputStopped("macOS Accessibility permission is required to post input events.")
@@ -163,7 +189,18 @@ class QuartzBackend:
         frontmost = self._workspace.frontmostApplication()
         if frontmost is None or frontmost.processIdentifier() != self._pid:
             raise InputOverride("Hades is no longer the foreground application.")
+        self._check_prompt()
         return _bounds(self._window_info())
+
+    def _check_prompt(self) -> None:
+        """Raise while a macOS prompt is open; only a clear look is remembered."""
+        now = time.monotonic()
+        if now - self._prompt_checked < PROMPT_CHECK_S:
+            return
+        owner = open_system_prompt()
+        if owner is not None:
+            raise SystemPromptOpen(f"A macOS prompt is open over Hades ({owner}); it needs a person's answer.")
+        self._prompt_checked = now
 
     def cursor_position(self) -> Point:
         q = self._q

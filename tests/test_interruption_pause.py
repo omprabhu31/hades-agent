@@ -56,6 +56,7 @@ def rig(monkeypatch, tmp_path):
     monkeypatch.setattr(run_agent, "hid_idle_seconds", clock.monotonic)
     monkeypatch.setattr(run_agent, "running_game_pids", lambda: [1])
     monkeypatch.setattr(run_agent, "FOCUS_SETTLE_S", 0.0)  # has its own test
+    monkeypatch.setattr(run_agent, "open_system_prompt", lambda: None)  # not the prompts of this Mac
 
     def refocus(check_stop):
         check_stop()
@@ -311,6 +312,60 @@ def test_quartz_focus_loss_is_an_override():
     backend._workspace = SimpleNamespace(frontmostApplication=lambda: None)
     with pytest.raises(InputOverride, match="foreground"):
         backend.window_bounds()
+
+
+def quartz_with_windows(monkeypatch, windows):
+    """A backend with Hades (process 7) in front and `windows` on the screen."""
+    from agent.input import quartz
+
+    game = {"kCGWindowOwnerPID": 7, "kCGWindowIsOnscreen": True, "kCGWindowOwnerName": "Hades",
+            "kCGWindowBounds": {"X": 0, "Y": 0, "Width": 10, "Height": 10}}
+    monkeypatch.setattr("Quartz.CGWindowListCopyWindowInfo", lambda options, window: windows + [game])
+    clock = Clock()
+    monkeypatch.setattr(quartz, "time", clock)
+    backend = quartz.QuartzBackend.__new__(quartz.QuartzBackend)
+    backend._workspace = SimpleNamespace(
+        frontmostApplication=lambda: SimpleNamespace(processIdentifier=lambda: 7))
+    backend._pid, backend._prompt_checked = 7, float("-inf")
+    backend._window_info = lambda: game
+    return backend, clock
+
+
+def test_a_system_prompt_is_an_override_though_hades_is_in_front(monkeypatch):
+    """live140: "Allow accessory to connect?" took every key for a minute."""
+    windows = []
+    backend, clock = quartz_with_windows(monkeypatch, windows)
+    backend.window_bounds()
+    windows.append({"kCGWindowOwnerName": "UserNotificationCenter", "kCGWindowLayer": 8})
+    clock.now += 0.11
+    for _ in range(2):  # an open prompt is never remembered as a clear look
+        with pytest.raises(InputOverride, match="macOS prompt"):
+            backend.window_bounds()
+    windows.clear()
+    backend.window_bounds()
+
+
+@pytest.mark.parametrize("window", [
+    {"kCGWindowOwnerName": "Notification Centre", "kCGWindowLayer": 23},
+    {"kCGWindowOwnerName": "Plip Overlay", "kCGWindowLayer": 3},
+    {"kCGWindowOwnerName": "UserNotificationCenter", "kCGWindowLayer": 8, "kCGWindowAlpha": 0.0},
+])
+def test_windows_that_take_no_keys_do_not_pause_the_run(monkeypatch, window):
+    backend, _ = quartz_with_windows(monkeypatch, [window])
+    backend.window_bounds()
+
+
+def test_the_pause_lasts_until_the_prompt_is_answered(rig, monkeypatch):
+    monkeypatch.setattr(run_agent, "open_system_prompt",
+                        lambda: "UserNotificationCenter" if rig.clock.now < 0.9 else None)
+    refocused = []
+    pause = rig.make(SpeedBridge())
+    refocus = pause.refocus
+    pause.refocus = lambda check: refocused.append(rig.clock.now) or refocus(check)
+    with rig.controller:
+        assert pause.wait(InputOverride("prompt")) >= 0.9
+    assert len(refocused) == 1 and refocused[0] >= 0.9
+    assert_resynced(rig.backend.events)
 
 
 def test_missing_restore_ack_stops_before_resuming(rig):

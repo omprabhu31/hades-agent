@@ -31,7 +31,8 @@ from agent.env.combat import (
 )
 from agent.input import Action, Controller
 from agent.input.controller import InputOverride, InputStopped
-from agent.input.quartz import FocusUnavailable, GameWindowNotFound, QuartzBackend, focus_game, hid_idle_seconds
+from agent.input.quartz import (FocusUnavailable, GameWindowNotFound, QuartzBackend, focus_game, hid_idle_seconds,
+                                open_system_prompt)
 from agent.input.watchdog import CombatInputWatchdog
 from agent.macro import characters, planner, styx
 from agent.macro.broker import HALL, MARKET, broker_budget, buy_titan_blood
@@ -559,7 +560,7 @@ class InterruptionPause:
 
         def check_activation():
             remaining()
-            if hid_idle_seconds() < quiet_s():
+            if hid_idle_seconds() < quiet_s() or open_system_prompt() is not None:
                 raise HumanActivityResumed
             if not observations_resumed():
                 raise ObservationStalled(reason.frame, None)
@@ -577,7 +578,9 @@ class InterruptionPause:
                 remaining()
                 quiet = quiet_s()
                 if (time.monotonic() - started >= quiet and hid_idle_seconds() >= quiet
-                        and observations_resumed()):
+                        and observations_resumed() and open_system_prompt() is None):
+                    # An open macOS prompt is the user's to answer: neither the
+                    # focus nor a key goes out before it is gone (handoff 382).
                     try:
                         target = self.refocus(check_activation)
                         check_activation()
