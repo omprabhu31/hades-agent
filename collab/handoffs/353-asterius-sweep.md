@@ -77,5 +77,16 @@ Hits by the end of the sweep: 0.135 s or more after the launch (`runtime/analysi
 - The policy and the model share the same picture of the wedge and the lunge. It explains 40 of 49 recorded hits in C_MiniBoss01 and 54 of 68 in C_Boss01, but it is not independent evidence.
 - What is left in the model: 4 and 5 hits by the end of the sweep, all by the second swing; at the end of the run the hero stands 234 to 366 units from him.
 - The front of the swings (657 HP in 16 fights of C_Boss01) is hardly touched: often no dash was ready.
-- No other agent has reviewed this yet.
 - The casts, see above. If the live check shows them lost, let him cast first where the walk still suffices afterwards.
+
+## Review of the code (Claude, 30 December): merge after fixes
+
+- No fault in behaviour. 24 of its 44 mutants survived the tests, among them the guards that keep other attacks, shots, walls and a running dash in the plan. The lead added ten tests; the mutants of those guards now fail. What survives is mostly tuning (`SETTLED` 0.6, `LATE` 0, `_WAIT` 0) and a wall that stops his lunge.
+- Fixed by the lead: a dash ordered before the second swing now counts its own protection from that swing (his case: no dash found in 19 of 144 places at 0.10 s, in 52 of 157 at 0.05 s).
+- **Before the marks of any god are opened:** the marks rule gives way while `_bull_near` or a dodge is on, which now holds behind Asterius too, and the plan does not know the marks. In 220 synthetic pairs with a mark near him 135 strikes hit instead of 34. Handed to 354.
+- 16 of 222 recorded dashes of the plan fail `_dash_off_the_pair`, 18 of 216 before. Not changed.
+- His reckoning of the lost casts: a fight about 7% longer, some 6 HP against the 33 gained (inference).
+
+## Held out: live133 (after the constants were set)
+
+Visits 2 and 3 of C_MiniBoss01 and the fight in C_Boss01, 51 pairs, old to new: hits by the end of the sweep 14 to 3, by the front 5 to 7, dashes 51 to 51, sword swings 39 to 45, casts and specials 30 to 7. In 36 of the 39 pairs of the last two he was slowed by the hero's Demeter boons: the long wind-up takes 0.91 s instead of 0.81, both policies dash 0.1 s too early, and all ten hits that are left fall there (355). Read the live check for pairs with and without Demeter's boons apart.

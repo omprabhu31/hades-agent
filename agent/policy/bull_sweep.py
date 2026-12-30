@@ -144,7 +144,7 @@ def walk(way, swings, clear=None, *, wait=0.0, cover=None, second=None, allowed=
 def dash(position, swings, clear=None, *, allowed=None):
     """The heading of a dash ordered now that takes him out of the pair, if he then
     walks: how far it misses him, and the heading (0: none does)."""
-    options = []
+    options, surely = [], (COVER[0] + LATE, COVER[1] - LATE)  # of the second swing, if that is the next
     for move in range(1, AIM_SECTORS + 1):
         if allowed is not None and not allowed(move):
             continue
@@ -159,7 +159,7 @@ def dash(position, swings, clear=None, *, allowed=None):
     for first, near, move, way, landed in sorted(options, key=lambda row: row[:2], reverse=True):
         if (first, near) <= best[:2]:
             break  # the walk can make it no better
-        free = min(first, walk(way, swings, clear, wait=landed, second=True)[0])
+        free = min(first, walk(way, swings, clear, wait=landed, cover=surely, second=True)[0])
         if free > 0:
             best = max(best, (free, near, move))
     return best[0], best[2]
