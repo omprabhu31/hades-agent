@@ -40,8 +40,15 @@ def act(policy, *enemies, at=(0.0, 0.0), room="C_Boss01", view=None, frames=2, t
     return tuple(map(int, policy.act(obs)))
 
 
+def struck(policy, distance=150.0, room="C_Boss01", traits=STRIKE):
+    """The hero's last order was a blow of the sword, with Asterius so far away."""
+    policy._previous_button = ATTACK
+    act(policy, bull(x=distance), room=room, view=0, traits=traits)
+
+
 def leapt(policy, slow, traits=STRIKE, room="C_Boss01", **place):
-    """One leap seen whole, `slow` times as long as usual, and 1.5 s after it."""
+    """A blow at him, then one leap seen whole, `slow` times as long as usual, and 1.5 s after it."""
+    struck(policy, room=room, traits=traits)
     for ago in (0.1, 0.2, 0.3, 0.4):
         act(policy, bull(pose=LEAP, ago=ago, **place), room=room, view=0, traits=traits)
     for tick in range(17):
@@ -626,3 +633,74 @@ def test_a_chilled_swing_turns_and_lunges_slower():
     further = -90.0, 150.0  # there it comes last of all
     assert usual.miss(lambda at: further, (0.212, 0.5), second=False) == 0
     assert chilled.miss(lambda at: further, (0.212, 0.5), second=False) > 0
+
+
+@pytest.mark.parametrize("then, slow", [
+    ([40, 150.0, 20], 1.13),  # a blow 6 s after the first, and the wind-up 8.3 s after it
+    ([61], 1.0),  # no other blow: the reading, 0.5 s younger than the first, is not too old yet
+    ([60, 150.0, 0], 1.0),  # the next one after 8.2 s: the Chill was gone by then
+    ([40, 500.0, 20], 1.0),  # out of his reach it does not count
+    ([40, 150.0, 24], 1.0),  # now the reading is too old
+])
+def test_the_chill_is_gone_after_a_long_pause_between_two_blows(then, slow):
+    policy = HeuristicPolicy(infer_stalls=False)
+    leapt(policy, 1.13, x=700.0)  # until 2.1 s after a blow
+    for step in then:
+        if isinstance(step, float):
+            struck(policy, step)
+            continue
+        for _ in range(step):
+            policy._previous_button = IDLE
+            act(policy, bull(x=700.0), view=0, traits=STRIKE)
+    policy._previous_button = IDLE
+    act(policy, pair(0.1, x=700.0), view=0, traits=STRIKE)
+    assert policy._bull_pair.slow == slow
+
+
+def test_a_new_room_forgets_how_slow_he_was():
+    policy = HeuristicPolicy(infer_stalls=False)
+    leapt(policy, 1.13, x=700.0)
+    assert policy._bull_pace[0] == 1.13
+    act(policy, bull(x=700.0), room="C_MiniBoss01", view=0, traits=STRIKE)
+    assert policy._bull_pace == (1.0, -math.inf) and policy._bull_struck == -math.inf
+
+
+def unseen(launch, slow=1.13, traits=STRIKE):
+    """One slow decision, from 0.3 s of a wind-up to just after a launch; the wind-up before was `slow`.
+    (A launch that came while he was out of the picture is never told, see CueView.)"""
+    policy = HeuristicPolicy(infer_stalls=False)
+    leapt(policy, slow, traits, x=700.0)
+    for ago in (0.1, 0.2, 0.3):
+        act(policy, bull(x=300.0, pose=SWING, ago=ago), view=0, traits=traits)
+    steps = math.ceil(launch * 10 - 3)
+    act(policy, bull(x=300.0, fired=0.3 + steps / 10 - launch), view=0, traits=traits, frames=2 * steps)
+    return policy._bull_pair, policy._bull_pace[0]
+
+
+def test_a_launch_is_matched_at_either_speed_whatever_was_guessed():
+    first, pace = unseen(0.81)
+    assert (first.strikes, first.slow, pace) == (_BULL_PAIR, 1.0, 1.0) and first.left > 0.4
+    first, pace = unseen(0.915, slow=1.0)
+    assert (first.strikes, first.slow, pace) == (_BULL_PAIR, 1.13, 1.13) and first.left > 0.4
+    second, pace = unseen(0.86)
+    assert (second.strikes, second.slow, pace) == (_BULL_LATE_PAIR, 1.13, 1.13) and second.left < 0
+
+
+@pytest.mark.parametrize("launch", [0.6, 1.05])
+def test_a_launch_that_fits_no_wind_up_tells_nothing(launch):
+    odd, pace = unseen(launch, traits=CALL)
+    assert odd.slow == 1.0 and pace == 1.13  # the pair at the usual speed, the reading before it stands
+
+
+@pytest.mark.parametrize("traits, slow", [(CALL, 1.0), (STRIKE, 1.13)])
+def test_a_wind_up_drawn_too_long_for_the_short_pair_is_the_long_one(traits, slow):
+    policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(16):
+        act(policy, pair(tick / 10, x=700.0), view=0, traits=traits)
+    leapt(policy, 1.13, traits, x=700.0)
+    for tick in range(5):
+        act(policy, bull(x=700.0, pose=SWING, ago=tick / 10), view=0, traits=traits)
+    assert policy._bull_pair.strikes == _BULL_LATE_PAIR and policy._bull_pair.slow == 1.13
+    act(policy, bull(x=700.0, pose=SWING, ago=0.5), view=0, traits=traits)
+    assert policy._bull_pair.strikes == _BULL_PAIR and policy._bull_pair.slow == slow
+    assert policy._bull_pair.left == pytest.approx(0.81 * slow - 0.5, abs=0.011)
