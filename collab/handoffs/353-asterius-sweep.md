@@ -1,6 +1,6 @@
 # 353: the end of Asterius' axe sweep
 
-Status: DONE, for review (not merged)
+Status: DONE, merged 30 December 2026
 Owner: a Claude session (analysis `runtime/analysis/352/report.md`, then this change)
 
 ## Goal
@@ -24,7 +24,7 @@ First commit:
 - With any other attack on him, a shot's lane or lightning, or if no heading helps, the old choice stands. A dash of this rule lands clear of everything else drawn.
 - Hard rule 5: his drawn pose, facing, place and launch, only while he is in view. Out of view he is reckoned on from where he was last seen.
 
-Second commit, to be taken back alone if need be: in C_MiniBoss01 a gap in view of up to 0.4 s (before: 0.3) hides no leap, because the wind-up alone is drawn for 0.41 s. In C_Boss01 it stays 0.6 (341).
+Second commit, to be taken back alone if need be: in C_MiniBoss01 a gap in view of up to 0.34 s (before: 0.3; 0.4 until the second review) hides no leap, because the wind-up's own pose is drawn for 0.354 s or longer. In C_Boss01 it stays 0.6 (341).
 
 ## Verification
 
@@ -69,7 +69,7 @@ Hits by the end of the sweep: 0.135 s or more after the launch (`runtime/analysi
 - Between the two bars, go on to twice as many pairs.
 - Guards: hits by the front not above the base (15 in 124 and 42 in 241 pairs); won fights in C_MiniBoss01 not over 10% longer than the median of 89 s; casts while Asterius lives (base 18.5 and 21.7 a visit) not under 14 and 17.
 - In C_Boss01 look at each hit by Theseus within 0.5 s of a dash or walk of this rule.
-- Second commit, 30 short pairs: none misread after a gap of 0.4 s or less; take it back at one long pair taken for a short one after such a gap.
+- Second commit, 30 short pairs: none misread after a gap of 0.34 s or less; take it back at one long pair taken for a short one after such a gap.
 
 ## Open
 
@@ -77,5 +77,23 @@ Hits by the end of the sweep: 0.135 s or more after the launch (`runtime/analysi
 - The policy and the model share the same picture of the wedge and the lunge. It explains 40 of 49 recorded hits in C_MiniBoss01 and 54 of 68 in C_Boss01, but it is not independent evidence.
 - What is left in the model: 4 and 5 hits by the end of the sweep, all by the second swing; at the end of the run the hero stands 234 to 366 units from him.
 - The front of the swings (657 HP in 16 fights of C_Boss01) is hardly touched: often no dash was ready.
-- No other agent has reviewed this yet.
 - The casts, see above. If the live check shows them lost, let him cast first where the walk still suffices afterwards.
+
+## Review of the code (Claude, 30 December): merge after fixes
+
+- No fault in behaviour. 24 of its 44 mutants survived the tests, among them the guards that keep other attacks, shots, walls and a running dash in the plan. The lead added ten tests; the mutants of those guards now fail. What survives is mostly tuning (`SETTLED` 0.6, `LATE` 0, `_WAIT` 0) and a wall that stops his lunge.
+- Fixed by the lead: a dash ordered before the second swing now counts its own protection from that swing (his case: no dash found in 19 of 144 places at 0.10 s, in 52 of 157 at 0.05 s).
+- **Before the marks of any god are opened:** the marks rule gives way while `_bull_near` or a dodge is on, which now holds behind Asterius too, and the plan does not know the marks. In 220 synthetic pairs with a mark near him 135 strikes hit instead of 34. Handed to 354.
+- 16 of 222 recorded dashes of the plan fail `_dash_off_the_pair`, 18 of 216 before. Not changed.
+- His reckoning of the lost casts: a fight about 7% longer, some 6 HP against the 33 gained (inference).
+
+## Held out: live133 (after the constants were set)
+
+Visits 2 and 3 of C_MiniBoss01 and the fight in C_Boss01, 51 pairs, old to new: hits by the end of the sweep 14 to 3, by the front 5 to 7, dashes 51 to 51, sword swings 39 to 45, casts and specials 30 to 7. In 36 of the 39 pairs of the last two he was slowed by the hero's Demeter boons: the long wind-up takes 0.91 s instead of 0.81, both policies dash 0.1 s too early, and all ten hits that are left fall there (355). Read the live check for pairs with and without Demeter's boons apart.
+
+## Review of the claim (Antigravity, 30 December): merge after fixes
+
+- Directions, angles, reach, timing and the y axis derived anew from the game's data and confirmed on the record; inputs on screen; all tables reproduced.
+- With the true sweep different from the policy's picture, hits by its end in the 124 pairs of C_MiniBoss01 (26 with the old policy in the unchanged model, 4 now): end 15 degrees farther 12, nearer 4; reach 40 longer 8; axis 10 degrees off 6 and 10; 0.05 s later 11, earlier 6. But 0.05 s earlier the front hits 24 times instead of 6.
+- Fixed by the lead: the limit of 0.4 s was too long, as his pose changes to the flight's from 0.354 s on (in 70% of 322 leaps before 0.40 s). It is 0.34 now. Both pairs that the change was for followed a gap of 0.32 s and are still read rightly (replay of live121: 2 misread pairs to 1, live133: 1 to 0).
+- Left: the hero is taken as 20 units wide, his box in the game's data is 48 by 24 to each side. In the model that gives 7 hits instead of 4 and in front 7 instead of 6. Chill is 355's.

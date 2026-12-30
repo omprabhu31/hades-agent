@@ -113,15 +113,20 @@ def dashed(position, move, since, clear=None):
     return lambda at: line(DASH * (at - max(0.0, DASH_LAG - since)) / DASH_SECONDS), left
 
 
-def walk(way, swings, clear=None, *, wait=0.0, cover=None, second=None, allowed=None, struck=None):
+def walk(way, swings, clear=None, **how):
     """The best walk out of what is left of the pair: how far the wedge misses him,
-    the heading (0: he may as well stay) and the marks that strike him. Until it
-    begins, `wait` seconds from now, he goes along `way`. Of equal walks the one that
-    keeps him nearest to Asterius, so that he can go on fighting.
+    and the heading (0: he may as well stay). Until it begins, `wait` seconds from
+    now, he goes along `way`. Of equal walks the one that keeps him nearest to
+    Asterius, so that he can go on fighting.
 
     `struck(way, until)`: how many marks of Theseus' god strike him on a way (handoff
     354). Of the walks that the wedge misses, one that fewer of them strike goes
     first: a mark costs 7 to 10 health, the axe 18."""
+    return _walk(way, swings, clear, **how)[:2]
+
+
+def _walk(way, swings, clear=None, *, wait=0.0, cover=None, second=None, allowed=None, struck=None):
+    """As `walk`, and the marks that strike him."""
     start, end = way(wait), swings.lefts[1] + SWEEP
     stays = swings.miss(way, cover, second=second)
     marked = struck(way, end) if struck is not None else 0
@@ -150,9 +155,8 @@ def walk(way, swings, clear=None, *, wait=0.0, cover=None, second=None, allowed=
 
 def dash(position, swings, clear=None, *, allowed=None, struck=None):
     """The heading of a dash ordered now that takes him out of the pair, if he then
-    walks: how far it misses him, the heading (0: none does) and the marks that strike
-    him on that way (`struck`, as for `walk`)."""
-    options = []
+    walks: how far it misses him, and the heading (0: none does). `struck`: as for `walk`."""
+    options, surely = [], (COVER[0] + LATE, COVER[1] - LATE)  # of the second swing, if that is the next
     for move in range(1, AIM_SECTORS + 1):
         if allowed is not None and not allowed(move):
             continue
@@ -167,7 +171,7 @@ def dash(position, swings, clear=None, *, allowed=None, struck=None):
     for first, near, move, way, landed in sorted(options, key=lambda row: row[:2], reverse=True):
         if not best[0] and (first, near) <= best[1:3]:
             break  # the walk can make it no better
-        free, _, marked = walk(way, swings, clear, wait=landed, second=True, struck=struck)
+        free, _, marked = _walk(way, swings, clear, wait=landed, cover=surely, second=True, struck=struck)
         if free > 0:
             best = max(best, (-marked, min(first, free), near, move))
-    return best[1], best[3], -best[0] if best[3] else 0
+    return best[1], best[3]

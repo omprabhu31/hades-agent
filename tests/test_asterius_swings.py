@@ -5,7 +5,7 @@ import pytest
 
 from agent.env.actions import ATTACK, DASH, IDLE
 from agent.env.navigation import combat_direction
-from agent.policy import HeuristicPolicy, bull_sweep
+from agent.policy import HeuristicPolicy, bull_sweep, heuristic
 
 # As measured (handoff 227), apart from the policy's own numbers.
 _BULL_PAIR, _BULL_LATE_PAIR, _BULL_CLEAR = (0.81, 1.32), (0.36, 0.76), 560.0
@@ -257,7 +257,7 @@ def test_a_short_pair_known_only_by_its_launch_ends_the_combo():
 
 
 @pytest.mark.parametrize("room, frames, unsure", [
-    ("C_Boss01", 9, False), ("C_MiniBoss01", 9, True), ("C_MiniBoss01", 7, False)])
+    ("C_Boss01", 9, False), ("C_MiniBoss01", 7, True), ("C_MiniBoss01", 6, False)])
 def test_where_no_flight_is_told_only_a_gap_too_short_for_the_wind_up_hides_no_leap(room, frames, unsure):
     policy = HeuristicPolicy(infer_stalls=False)
     for tick in range(16):
@@ -415,3 +415,124 @@ def test_no_walk_leads_through_him():
             ways = [math.dist((place[0] + 540 * at * ux, place[1] + 540 * at * uy), swings.place(at + 0.1))
                     for at in (0.05, 0.1, 0.15, 0.2, 0.25, 0.3)]
             assert min(ways) >= bull_sweep.BODY - 1
+
+
+def test_a_dash_ordered_before_the_second_swing_covers_him_from_it():
+    """The first is long over. Straight in front of him no walk alone gets out."""
+    swings = bull_sweep.Swings((0.0, 0.0), 0.0, (-0.41, 0.1))
+    assert bull_sweep.dash((150.0, 0.0), swings)[1]
+
+
+class Floor:
+    """A known floor between a north and a south wall."""
+    geometry = {"gap_polygons": []}
+
+    def __init__(self, north=-9000.0, south=9000.0):
+        self.north, self.south = north, south
+
+    def terrain_step_clear(self, start, end, **options):
+        return self.north < end[1] < self.south
+
+    def _intersecting_polygons(self, start, end, *, kind=None):
+        return [] if kind == "gap" or self.terrain_step_clear(start, end) else [object()]
+
+
+def answered(monkeypatch, clock, busy=(), walls=(), prepare=None, dashed=None, place=(60.0, 0.0, 180.0)):
+    """What the policy asks of `bull_sweep` at `clock` of a pair, and its answer. Asterius stands 60 units to the
+    right of the hero and faces him, if `place` does not say otherwise; `busy`: zones of other attacks; `dashed`: when he ordered a dash upwards."""
+    policy, here, asked = HeuristicPolicy(infer_stalls=False), (0.0, 0.0), []
+    act(policy)
+    monkeypatch.setattr(policy._combat_approach, "terrain_view", lambda _: (None, Floor(*walls), (True, None)))
+    policy._frame_room = "C_Boss01", 36
+    for name in ("dash", "walk"):
+        def noted(*args, plain=getattr(bull_sweep, name), name=name, **options):
+            found = plain(*args, **options)
+            if "allowed" in options:  # not the walk that the dash itself looks for
+                asked.append((name, args, options, found))
+            return found
+        monkeypatch.setattr(bull_sweep, name, noted)
+    for tick in range(100):
+        policy._game_now = now = min(clock, tick / 10)
+        if dashed is not None and now >= dashed:
+            policy._dash_at, policy._dash_from, policy._dash_move = dashed, here, 3
+        him = pair(now, x=place[0], y=place[1], angle=place[2])
+        row = math.hypot(*place[:2]), place[0], place[1], him
+        zones, due, _ = policy._stadium_threats({}, here, [row])
+        if now == clock:
+            break
+    if prepare:
+        prepare(policy)
+    chosen = policy._evade_ranged([*zones, *busy], {"room": {"name": "C_Boss01", "depth": 36}}, here, 0.0,
+                                  [row], [], [], due, reserve_dash=not due)
+    return chosen, asked
+
+
+def beyond(move, way, size=60.0):
+    """Another attack, so far along a heading."""
+    dx, dy = combat_direction(move - 1)
+    return heuristic._RangedZone((way * dx, way * dy), size)
+
+
+# To walk: he landed behind Asterius on the left, where the second swing ends.
+DASHES, WALKS = dict(clock=0.71), dict(clock=1.05, dashed=0.71, place=(115.0, 96.0, 0.0))
+
+
+@pytest.mark.parametrize("when", [DASHES, WALKS], ids=["dash", "walk"])
+def test_the_plan_for_the_pair_steps_back_for_any_other_attack_on_him(monkeypatch, when):
+    chosen, asked = answered(monkeypatch, **when)
+    (_, _, _, (free, move)), = asked
+    assert free > 0 and chosen[0] == move and chosen[1] == (DASH if when is DASHES else IDLE)
+    on_him = heuristic._RangedZone((0.0, 0.0), 60.0)
+    for options in ({"busy": (on_him,)}, {"prepare": lambda policy: setattr(policy, "_shot_zones", [on_him])},
+                    {"prepare": lambda policy: setattr(policy, "_lightning_drawn", True)}):
+        assert not answered(monkeypatch, **when, **options)[1]
+
+
+@pytest.mark.parametrize("when, way", [(DASHES, 297.0), (WALKS, 130.0)], ids=["dash", "walk"])
+def test_the_plan_for_the_pair_leads_into_no_other_attack(monkeypatch, when, way):
+    (_, _, _, (_, move)), = answered(monkeypatch, **when)[1]
+    chosen, asked = answered(monkeypatch, busy=(beyond(move, way),), **when)
+    (_, _, options, (_, other)), = asked
+    assert not options["allowed"](move) and other != move and chosen[0] != move
+
+
+def test_the_plan_for_the_pair_knows_the_walls(monkeypatch):
+    (_, _, _, (_, move)), = answered(monkeypatch, **WALKS)[1]
+    dy = combat_direction(move - 1)[1]
+    assert move and abs(dy) > 0.3
+    walls = (-9000.0, 60.0) if dy > 0 else (-60.0, 9000.0)
+    (_, args, _, _), = answered(monkeypatch, walls=walls, **WALKS)[1]
+    assert args[2] is not None and not args[2]((0.0, 0.0), (0.0, math.copysign(100.0, dy)))
+
+
+def test_in_the_middle_of_a_dash_he_plans_from_where_it_ends(monkeypatch):
+    (name, (place, *_), options, _), = answered(monkeypatch, clock=0.81, dashed=0.71)[1]
+    assert name == "walk" and options["wait"] == pytest.approx(0.105)
+    assert options["cover"] == pytest.approx((-0.05, 0.19))
+    assert place(0.0) == (0.0, 0.0) and math.dist((0.0, 0.0), place(0.2)) == pytest.approx(297 * 0.105 / 0.165)
+    (_, (place, *_), options, _), = answered(monkeypatch, **WALKS)[1]
+    assert options["wait"] == 0 and options["cover"] is None and place(0.2) == (0.0, 0.0)
+
+
+def test_he_does_not_run_close_past_him_nor_count_on_a_walk_at_once():
+    assert bull_sweep.BODY == 80.0 and bull_sweep._WAIT == 0.05  # as measured (runtime/analysis/353)
+    swings = bull_sweep.Swings((0.0, 0.0), 0.0, (9.0, 9.0))
+    assert swings.past_body(lambda at: (-200.0 + 540 * at, 60.0), 0.0, 0.6)
+    assert not swings.past_body(lambda at: (-200.0 + 540 * at, 100.0), 0.0, 0.6)
+    assert not swings.past_body(lambda at: (30.0 + 540 * at, 0.0), 0.0, 0.6)  # out from beside him
+
+
+def test_he_lunges_as_recorded():
+    swings = bull_sweep.Swings((0.0, 0.0), 0.0, (0.0, 0.51))
+    assert [round(swings.place(at)[0]) for at in (0.0, 0.1, 0.3, 0.61, 1.0)] == [0, 100, 196, 296, 392]
+
+
+def test_of_two_landings_as_good_he_takes_the_nearer_one():
+    him = bull_sweep.Swings((0.0, 0.0), 0.0, (0.1, 0.61))
+    free, heading = bull_sweep.dash((60.0, 0.0), him)
+    dx, dy = combat_direction(heading - 1)
+    near = math.dist((60 + 297 * dx, 297 * dy), him.place(0.61))
+    for move in range(1, 9):
+        other = bull_sweep.dash((60.0, 0.0), him, allowed=lambda one: one == move)[0]
+        ox, oy = combat_direction(move - 1)
+        assert other < free or math.dist((60 + 297 * ox, 297 * oy), him.place(0.61)) >= near - 1
