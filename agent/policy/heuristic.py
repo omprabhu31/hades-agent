@@ -862,7 +862,7 @@ _ALECTO_POSES = {
 _ALECTO_FAN_HP = 0.25
 _ALECTO_FAN_SPOKES = tuple(math.radians(30 * spoke) for spoke in (-2, -1, 0, 1, 2))
 _ALECTO_FAN_STEP = 303.0
-_ALECTO_FAN_BARREL = 150.0  # HarpyWhipRageBeam BarrelLength: each bolt starts 150 out along its heading
+_ALECTO_FAN_BARREL = 150.0  # HarpyWhipRageBeam BarrelLength: all five bolts leave one point so far ahead of her (350)
 _ALECTO_FAN_SAME = 0.3  # pose starts closer than this are one lunge (sampling jitter)
 _ALECTO_FAN_VOLLEYS = 3
 _ALECTO_FAN_FIRING = 0.3  # first to last volley, with a frame of slack
@@ -5741,14 +5741,12 @@ class HeuristicPolicy:
         forward = math.cos(axis), -math.sin(axis)
         lanes = []
         for volley in range(_ALECTO_FAN_VOLLEYS):
-            step = volley * _ALECTO_FAN_STEP
+            step = _ALECTO_FAN_BARREL + volley * _ALECTO_FAN_STEP
             point = origin[0] + forward[0] * step, origin[1] + forward[1] * step
             normals = tuple((math.sin(axis + turn), math.cos(axis + turn)) for turn in _ALECTO_FAN_SPOKES)
-            # Range counts from the muzzle, as in the replay (Codex re-check of e111506).
-            lanes.append(_RangedZone(point, _ALECTO_SPOKE_MARGIN, normals,
-                                     forward_reach=_ALECTO_FAN_BARREL + _ALECTO_FAN_REACH,
-                                     near=_ALECTO_FAN_BARREL))
-        reach = math.dist(origin, position) + (_ALECTO_FAN_VOLLEYS - 1) * _ALECTO_FAN_STEP + _ALECTO_SPOKE_MARGIN
+            lanes.append(_RangedZone(point, _ALECTO_SPOKE_MARGIN, normals, forward_reach=_ALECTO_FAN_REACH))
+        reach = (math.dist(origin, position) + _ALECTO_FAN_BARREL
+                 + (_ALECTO_FAN_VOLLEYS - 1) * _ALECTO_FAN_STEP + _ALECTO_SPOKE_MARGIN)
         flight = min(_ALECTO_FAN_REACH, reach) / _ALECTO_FAN_SPEED
         fan = start, tuple(lanes), release, release + _ALECTO_FAN_FIRING + flight
         fans = self._alecto_fans

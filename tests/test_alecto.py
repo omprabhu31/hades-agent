@@ -889,14 +889,16 @@ FAN_BARREL = 150
 
 def fan_clearance(start, end, volleys, facing):
     best = math.inf
+    # One muzzle for all five, ahead of her along her facing (handoff 350).
+    ahead = FAN_BARREL * math.cos(math.radians(facing)), -FAN_BARREL * math.sin(math.radians(facing))
     for ox, oy in volleys:
         for turn in FAN_TURNS:
             heading = math.radians(facing + turn)
             ux, uy = math.cos(heading), -math.sin(heading)
             for t in (0.0, 0.25, 0.5, 0.75, 1.0):
-                px = start[0] + (end[0] - start[0]) * t - ox
-                py = start[1] + (end[1] - start[1]) * t - oy
-                if px * ux + py * uy >= FAN_BARREL - 45:
+                px = start[0] + (end[0] - start[0]) * t - ox - ahead[0]
+                py = start[1] + (end[1] - start[1]) * t - oy - ahead[1]
+                if px * ux + py * uy >= -45:
                     best = min(best, abs(px * uy - py * ux))
     return best
 
@@ -910,7 +912,7 @@ def step_end(position, action):
 
 
 @pytest.mark.parametrize("hero,boss,age,fraction,volleys", [
-    # live089 frames 12147, 29361 and 29096: main walked from a gap into a spoke.
+    # live089 frames 12147, 29361 and 29096. With the one muzzle he starts on a bolt's line in each.
     ((5702.7, 5048.2, 26.6), (6220.1, 4976.6, 193.6), 0.07, 0.19,
      ((6220.1, 4976.6), (5925.6, 5047.6), (5631.1, 5118.5))),
     ((5791.5, 4897.3, 90), (5228.1, 4794.4, 343.2), 0.08, 0.07,
@@ -918,14 +920,40 @@ def step_end(position, action):
     ((5727.5, 4490.9, 26.6), (5773.4, 4256.7, 242.8), 0.12, 0.22,
      ((5773.4, 4256.7), (5634.8, 4526.1), (5493.7, 4800.3))),
 ])
-def test_enraged_lunge_fan_keeps_the_hero_out_of_the_spokes(hero, boss, age, fraction, volleys):
+def test_before_the_enraged_lunge_he_leaves_the_lines_of_its_fan(hero, boss, age, fraction, volleys):
     obs = frame(hero, boss, ("Fury2LungeCharge", age))
     obs["enemies"][0]["hpFrac"] = fraction
     policy = HeuristicPolicy(infer_stalls=False)
-    action = policy.act(obs)
-    start = hero[:2]
-    assert fan_clearance(start, start, volleys, boss[2]) > 45
-    assert fan_clearance(start, step_end(start, action), volleys, boss[2]) > 45
+    here = hero[:2]
+    assert fan_clearance(here, here, volleys, boss[2]) < 20
+    release = 0.7 * 0.65
+    while obs["enemies"][0]["windup"]["ago"] < release:
+        here = step_end(here, policy.act(obs))
+        obs["hero"].update(x=here[0], y=here[1])
+        obs["enemies"][0]["windup"]["ago"] += 0.1
+    assert fan_clearance(here, here, volleys, boss[2]) > 45
+
+
+@pytest.mark.parametrize("hero, boss, age, fraction, hit", [
+    # Handoff 350: where a bolt of the fan really hit him, in seven sessions.
+    ((5212.2, 3888.9), (5595.5, 3565.7, 218.7), 0.15, 0.06, (5528.1, 3973.6)),  # live121
+    ((4770.3, 4017.5), (4452.1, 4119.9, 15.8), 0.15, 0.15, (4729.0, 3965.4)),  # live123
+    ((6463.8, 4107.3), (5953.2, 4062.8, 0.1), 0.17, 0.22, (6430.4, 4615.8)),
+    ((6666.7, 4395.5), (6243.4, 4166.6, 331.5), 0.15, 0.13, (6366.9, 4648.2)),
+    ((4465.5, 4580.0), (4195.2, 4413.2, 321.0), 0.14, 0.08, (4478.6, 4510.8)),  # live126
+    ((6493.8, 4521.2), (6315.2, 4290.1, 304.5), 0.13, 0.16, (6567.7, 4484.2)),  # live127
+    ((5506.9, 4263.8), (5241.5, 4422.9, 16.9), 0.17, 0.14, (5506.9, 4263.8)),  # live128
+    ((5679.3, 5062.3), (5383.0, 5340.0, 66.5), 0.13, 0.24, (5855.9, 4925.0)),  # live130
+    ((5851.6, 4075.9), (5422.9, 4480.6, 35.2), 0.13, 0.17, (5851.6, 4075.9)),  # live131
+    ((4860.5, 4996.2), (5274.2, 5078.3, 168.8), 0.12, 0.21, (5053.2, 4782.7)),  # live132
+])
+def test_the_lanes_of_the_fan_cover_the_places_where_it_hit(hero, boss, age, fraction, hit):
+    obs = frame((*hero, 0), boss, ("Fury2LungeCharge", age))
+    obs["enemies"][0]["hpFrac"] = fraction
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy.act(obs)
+    [(_, lanes, _, _)] = policy._alecto_fans
+    assert min(lane.clearance(hit, hit) for lane in lanes) < 1
 
 
 def lunge_obs(age, fraction=0.19, hero=(5702.7, 5048.2, 26.6), boss=(6220.1, 4976.6, 193.6)):
