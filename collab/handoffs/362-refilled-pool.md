@@ -13,3 +13,5 @@ A pool fills in 3 s, always (`CooldownDuration`, ObstacleData.lua; 2.96 to 3.02 
 - Replay of the rooms of the Styx: live133 12 of 2,123 decisions change, all in that stand: he sets off at 6021.13 instead of 6022.67. live130 0 of 5,472.
 ## Live check
 Rare (one stand in live133, none in live130), so no hit rate: any case where he walks to a pool he then finds empty counts against it; two revert it.
+## Reviews
+Antigravity: merge. A Claude session (`runtime/analysis/362/review-claude/`): merge. Over 2,999 windows in the Styx of live132 and live133 his own clock reached 3.05 s after 2.93 s of the game's at the earliest, so a pool counts as full at most about one decision too soon. Left as it is: a pool seen empty just after 3.05 s starts the wait anew.
