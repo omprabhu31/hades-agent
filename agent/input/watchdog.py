@@ -20,6 +20,16 @@ MAX_GAP_FRAMES = 10  # A skipped transition or long observation gap breaks the e
 # from where the stall began, 8 units ignores knockback and still sees a walk
 # within two frames.
 POSE_TOLERANCE = 8.0
+# He faces the way he is told to walk, also against a wall. When the game missed
+# the release of a key, its opposite cancels: he then keeps facing another way
+# whatever is ordered. In live140 "up" stayed down after a Call, "down" did
+# nothing, and lava burnt 176 health and two Death Defiances in 22 s, while
+# dashes and burns passed for responses (handoff 383). An attack or a cast turns
+# him to its aim for a moment only.
+FACING = {"right": 0, "up_right": 27, "up": 90, "up_left": 153, "left": 180, "down_left": 207, "down": 270,
+          "down_right": 333}
+FACING_TOLERANCE = 40.0
+STUCK_KEY_FRAMES = 24  # 1.2 game seconds; recorded play without a stuck key stays below (handoff 383)
 COMBAT_BUTTONS = frozenset({"attack", "special", "cast", "dash", "call"})
 # Only fires that a button press causes are a response. The hero's fire ledger
 # also holds automatic fires with no input: RubbleFall (RoomPresentation.lua
@@ -96,6 +106,31 @@ REPEATS_WHEN_HELD = frozenset({"FistWeapon", "GunWeapon"})
 REPEATING_SWORD_TRAITS = frozenset({"SwordTwoComboTrait"})
 
 
+class FacingCheck:
+    """Notice that he keeps facing away from every heading he is given."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self._since = self._last = None
+
+    def update(self, frame, movement, angle):
+        """`angle` is his facing at `frame`, after `movement` was ordered.
+        True once it has been wrong for STUCK_KEY_FRAMES on end."""
+        if (movement is None or self._last is not None and not 0 <= frame - self._last <= MAX_GAP_FRAMES
+                or abs((angle - FACING[movement] + 180) % 360 - 180) <= FACING_TOLERANCE):
+            self.reset()
+            return False
+        self._last = frame
+        if self._since is None:
+            self._since = frame
+        if frame - self._since < STUCK_KEY_FRAMES:
+            return False
+        self.reset()
+        return True
+
+
 class CombatInputWatchdog:
     """Track the response to submitted actions, independently of the policy.
 
@@ -111,9 +146,12 @@ class CombatInputWatchdog:
         self.controller = controller
         self.focus = focus
         self.log = log
+        self._facing = FacingCheck()
         self.reset()
 
     def reset(self):
+        self._facing.reset()
+        self._ordered = None  # the last heading asked for, also when it was a pulse
         self._stage = 0
         self._applied = None  # the action the controller holds now, neutral or not
         self._previous = None
@@ -150,6 +188,7 @@ class CombatInputWatchdog:
             if parts[4:] and parts[4] is not None:
                 fields["thought_cpu"] = round(parts[4], 3)  # of the first, its own computing (handoff 323)
         self.log(event, **fields)
+        self._ordered = action.movement
         applied = action if pulse is None else Action()
         # Presses are measured against what the controller held until now, so
         # a release by a neutral decision makes the next request a new press
@@ -214,6 +253,15 @@ class CombatInputWatchdog:
             # A long gap in the same fight breaks the evidence, but not the
             # recovery already under way (review round 3): the next request
             # opens a new window at the current stage.
+            self._clear_window()
+            return None
+        if recover and self._facing.update(sample[0], self._ordered, sample[2][2]):
+            # The game holds a key that this class has released: free them all,
+            # as after a pause. The next decision presses its own again.
+            self.log("stuck_key", frame=sample[0], room=sample[1], movement=self._ordered, facing=sample[2][2])
+            self.controller.resync()
+            self._applied = None
+            self._stage = 0
             self._clear_window()
             return None
         if self._since is None:
