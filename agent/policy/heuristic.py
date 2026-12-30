@@ -2001,6 +2001,12 @@ _LEAP_REACH = 780.0
 _BULL_ROOMS = (_STADIUM, "C_MiniBoss01")
 _BULL_PAIR = (0.81, 1.32)
 _BULL_LATE_PAIR = (0.36, 0.76)
+_BULL_SHORT = _BULL_LATE_PAIR[0] + 0.1  # a wind-up drawn for longer can only be the long one
+_BULL_TAKEOFF = 0.405  # from a leap's wind-up to its launch
+# With all of Demeter's Chill on him everything takes 1.13 times as long (handoff 355). One wind-up is
+# read to 0.04 only, so he is taken for slowed like that or not at all. The cold lasts 8 s.
+_BULL_CHILLED, _BULL_COLD = 1.13, 8.0
+_BULL_STRUCK = 300.0  # so near a blow of the sword is taken to reach him
 _BULL_EITHER = 0.45  # between the two swings of a pair that may be either
 _FAN_PAST = math.radians(130)  # from here on the ordinary approach meets no beam
 _FAN_NEAR = 600.0
@@ -2153,6 +2159,12 @@ class _BullPair:
     facing: float | None = None  # the same line, as he is drawn just before that swing
     seen: float = 0.0  # when he was at `origin`
     left: float = math.inf  # until the next swing, at this decision
+    slow: float = 1.0  # how many times as long as usual he takes, as far as seen
+
+    @property
+    def times(self):
+        """When the two swings come."""
+        return tuple(self.began + at * self.slow for at in self.strikes)
 
 
 @dataclass(frozen=True)
@@ -3048,6 +3060,9 @@ class HeuristicPolicy:
         self._bull_leapt = -math.inf  # when the last one began
         self._bull_flew = -math.inf  # when he was last seen in the air
         self._bull_pose: tuple[str, float, float] | None = None  # his last wind-up, its age and when that was
+        self._bull_crouch = None  # when the wind-up of his last leap began, if that was seen
+        self._bull_struck = -math.inf  # the hero's last blow near him
+        self._bull_pace = 1.0, -math.inf  # how many times as long as usual his last wind-up took, and when
         self._bull_watched = (-math.inf, -math.inf)  # when he was last in view, and the end of the last gap
         self._previous_button = IDLE
         self._petrify_press = False  # the held button was an escape press
@@ -3174,6 +3189,7 @@ class HeuristicPolicy:
         self._god_marks, self._marks = GodMarks(), None  # of Theseus' god: all he remembers, and those in reach
         self._bull_answer = None  # the walk that `bull_plan` gave as this decision's action
         self._marks_chilled = self._marks_unknown = False  # what his boons do to their time
+        self._chilling_blows = False  # the one that puts her Chill on each blow of his sword
         self._shield_rests: dict[int, float] = {}  # until when a pose is left over from the last attack
         self._raker_chains: dict[tuple, _RakerChain] = {}
         self._lout_near = False  # one of them matters for this decision
@@ -3397,6 +3413,7 @@ class HeuristicPolicy:
             self._bull_runs, self._dash_through = 0, False
             self._rush_zones, self._stadium_zones = [], []
             self._bull_watched = -math.inf, -math.inf
+            self._bull_pace, self._bull_crouch, self._bull_struck = (1.0, -math.inf), None, -math.inf
             self._spear_aimed = self._theseus_place = self._spin = None
             self._shield_side, self._shield_blocked = 0, {}
             self._styx.reset()
@@ -4145,6 +4162,7 @@ class HeuristicPolicy:
             self._chills = any((trait.get("name") or "").startswith("Demeter") for trait in hud["traits"])
             self._marks_chilled = chilled(hud["traits"])
             self._marks_unknown = unmeasured_slow(hud["traits"])
+            self._chilling_blows = any(trait.get("name") == "DemeterWeaponTrait" for trait in hud["traits"])
             # Visible boon tray. Absent traits leave the base stone's range.
             if any(trait.get("name") == "AphroditeRangedTrait" for trait in hud["traits"]):
                 self._cast_reach = min(self.config.cast_max, self.config.crush_cast_max)
@@ -7856,6 +7874,10 @@ class HeuristicPolicy:
         if bull is not None:
             pose, fired = bull.get("windup") or {}, bull.get("firedAgo")
             cue, began = pose.get("name"), now - (pose.get("ago") or 0.0)
+            if self._previous_button == ATTACK and math.dist(position, unit_position(bull)) < _BULL_STRUCK:
+                if now - self._bull_struck > _BULL_COLD:  # the Chill has worn off, and builds up anew
+                    self._bull_pace = 1.0, -math.inf
+                self._bull_struck = now
             last, gap = self._bull_watched
             unseen = _BULL_UNSEEN.get(self._frame_room[0], _BULL_GAP)
             self._bull_watched = now, now if -math.inf < last < now - unseen else gap
@@ -7886,28 +7908,40 @@ class HeuristicPolicy:
                                      late=bool(pose.get("late")))
                     if now - self._bull_watched[1] < _BULL_COMBO and not pair.late:
                         pair.strikes, pair.unsure = _BULL_PAIR, True
+                    pair.slow = self._bull_guess()
                     self._bull_leaps = None if short else 0
+            if cue in (_BULL_SWING, _BULL_LEAP):
+                self._bull_crouch = began if cue == _BULL_LEAP and not pose.get("late") else None
+            elif self._bull_crouch is not None and fired is not None and now - fired > self._bull_crouch:
+                self._bull_timed(self._bull_crouch, now - fired, _BULL_TAKEOFF)
+                self._bull_crouch = None
             if pair is not None:
                 pair.origin, pair.seen = unit_position(bull), now
                 if cue == _BULL_SWING:
                     pair.began = began  # by the pose's own clock
                     pair.posed = max(pair.posed, now - pair.began)
+                    if (pair.posed > _BULL_SHORT and pair.axis is None and not pair.late
+                            and pair.strikes == _BULL_LATE_PAIR):
+                        pair.strikes, pair.slow, self._bull_leaps = _BULL_PAIR, self._bull_guess(), 0
+                    if self._chills and not pair.late and pair.axis is None and now > pair.times[0] + 0.02:
+                        # Still no swing: he is slowed after all.
+                        pair.slow = _BULL_CHILLED
                 shot = None if fired is None else now - fired
                 # A launch from before he came into view is never shown.
                 if shot is not None and shot >= pair.began + (0.0 if pair.late else 0.2) and pair.axis is None:
                     self._bull_swung(pair, shot)
                     pair.axis = math.radians(bull.get("angle") or 0)
                 elif (pair.axis is None and not pair.late and bull.get("angle") is not None
-                        and 0 <= pair.began + pair.strikes[0] - now <= bull_sweep.SETTLED):
+                        and 0 <= pair.times[0] - now <= bull_sweep.SETTLED * pair.slow):
                     pair.facing = math.radians(bull["angle"])
         elif pair is not None and self._fell(pair.origin, _BULL_LUNGE + 45):
             pair = None  # he fell before the hero's eyes
-        if pair is not None and now > pair.began + pair.strikes[1] + _BULL_HITS:
+        if pair is not None and now > pair.times[1] + _BULL_HITS * pair.slow:
             pair = None
         self._bull_pair = pair
         if pair is None:
             return None, False
-        first, second = (pair.began + at - now for at in pair.strikes)
+        first, second = (at - now for at in pair.times)
         distance = math.dist(position, pair.origin)
         # With slow decisions the next one would come too late.
         latest = max(_BULL_DASH[1], _BULL_DASH[0] + 0.1 + self._decision_seconds)
@@ -7921,7 +7955,7 @@ class HeuristicPolicy:
             if axis is None or carried:
                 return self._bull_sweep, False  # the dash carries him; what counts is where he goes from there
         if axis is None:  # he still turns to the hero
-            if pair.unsure and now - pair.began <= _BULL_LATE_PAIR[0] + 0.1:
+            if pair.unsure and now - pair.began <= _BULL_SHORT:
                 return _RangedZone(pair.origin, _BULL_CLEAR), False  # no dash before it is known
             if pair.late:  # it may come at any moment
                 return _RangedZone(pair.origin, _BULL_CLEAR), distance < _BULL_REACH
@@ -7939,6 +7973,21 @@ class HeuristicPolicy:
         return _RangedZone(pair.origin, _BULL_REACH, ((math.sin(axis), math.cos(axis)),),
                            near=_BULL_REACH - _BULL_BEHIND, forward_reach=ahead), due
 
+    def _bull_timed(self, began, launch, usual) -> float:
+        """He was seen to begin a wind-up and to launch: that shows whether he is slowed."""
+        slow = (launch - began) / usual
+        if not 0.9 <= slow <= 1.25:  # it was not the launch of this wind-up
+            return 1.0
+        self._bull_pace = _BULL_CHILLED if slow > (1 + _BULL_CHILLED) / 2 else 1.0, launch
+        return self._bull_pace[0]
+
+    def _bull_guess(self) -> float:
+        """How slow his next pair is taken to be: as the last wind-up seen, if the hero's own
+        blows keep the Chill up. That of a Call wears off between two pairs, and a dash timed
+        for a slowed swing that comes at the usual time costs more than the other way round."""
+        slow, seen = self._bull_pace
+        return slow if self._chilling_blows and self._game_now - min(seen, self._bull_struck) <= _BULL_COLD else 1.0
+
     def _since_dash(self) -> float:
         return self._game_now - self._dash_at if self._dash_at is not None and self._dash_from is not None else math.inf
 
@@ -7947,11 +7996,11 @@ class HeuristicPolicy:
         now, axis = self._game_now, pair.facing if pair.axis is None else pair.axis
         if axis is None:
             return None
-        lefts = tuple(pair.began + at - now for at in pair.strikes)
+        lefts = tuple(at - now for at in pair.times)
         origin, ago = pair.origin, now - pair.seen
         if ago > 0:  # out of view: he lunges on from where he was seen
-            origin = bull_sweep.Swings(origin, axis, tuple(left + ago for left in lefts), clear).place(ago)
-        return bull_sweep.Swings(origin, axis, lefts, clear)
+            origin = bull_sweep.Swings(origin, axis, tuple(left + ago for left in lefts), clear, pair.slow).place(ago)
+        return bull_sweep.Swings(origin, axis, lefts, clear, pair.slow)
 
     def _sweep_zone(self, pair, since):
         drift, cover = (0.0, 0.0), None
@@ -8131,11 +8180,14 @@ class HeuristicPolicy:
         if pair.late:
             pair.strikes, first = (_BULL_PAIR[0], _BULL_PAIR[0] + _BULL_EITHER), True
         else:
-            # A wind-up drawn for longer than the short one can only be the long one.
-            kinds = (_BULL_PAIR,) if pair.posed > _BULL_LATE_PAIR[0] + 0.1 else (_BULL_LATE_PAIR, _BULL_PAIR)
-            pair.strikes, first = min(((at, one) for at in kinds for one in (True, False)),
-                                      key=lambda pick: abs(pick[0][not pick[1]] - after))
-        pair.began, pair.late, pair.unsure = shot - pair.strikes[not first], False, False
+            kinds = (_BULL_PAIR,) if pair.posed > _BULL_SHORT else (_BULL_LATE_PAIR, _BULL_PAIR)
+            # At either speed, whatever was guessed.
+            paces = (1.0, _BULL_CHILLED) if self._chills else (1.0,)
+            pair.strikes, first, _ = min(((at, one, pace) for at in kinds for one in (True, False) for pace in paces),
+                                         key=lambda pick: abs(pick[0][not pick[1]] * pick[2] - after))
+            slow = self._bull_timed(pair.began, shot, pair.strikes[not first])
+            pair.slow = slow if self._chills else 1.0
+        pair.began, pair.late, pair.unsure = shot - pair.strikes[not first] * pair.slow, False, False
         self._bull_leaps = 0 if pair.strikes == _BULL_PAIR else None
 
     def _cross_pit(self, obs, position, target, targets, can_cast=False):

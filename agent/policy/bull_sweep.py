@@ -50,25 +50,26 @@ def _gap(along, across):
 
 class Swings:
     """What is left of a pair, from now on: `lefts` are the seconds until its two
-    launches (negative: over so long), `axis` the line of both."""
+    launches (negative: over so long), `axis` the line of both, `slow` how many
+    times as long as usual he takes: Chill slows the swing and its lunge like all he does."""
 
-    def __init__(self, origin, axis, lefts, clear=None):
-        self.origin, self.axis, self.lefts = origin, axis, lefts
+    def __init__(self, origin, axis, lefts, clear=None, slow=1.0):
+        self.origin, self.axis, self.lefts, self.slow = origin, axis, lefts, slow
         self.ahead = math.cos(axis), -math.sin(axis)
         self.room = 2 * _LUNGE[-1]
         if clear is not None:  # a wall stops his lunge
             self.room = next((part * self.room / 4 for part in (4, 3, 2, 1) if clear(origin, self._along(
                 part * self.room / 4))), 0.0)
-        self.gone = sum(lunged(-left) for left in lefts)
+        self.gone = sum(lunged(-left / slow) for left in lefts)
         self.moments = [(at, index) for index, left in enumerate(lefts)
-                        for at in (left + step * _STEP for step in range(round(SWEEP / _STEP) + 1)) if at >= 0]
+                        for at in (left + step * _STEP for step in range(round(SWEEP * slow / _STEP) + 1)) if at >= 0]
 
     def _along(self, way):
         return self.origin[0] + way * self.ahead[0], self.origin[1] + way * self.ahead[1]
 
     def place(self, at):
         """Where he is `at` seconds from now."""
-        return self._along(min(self.room, sum(lunged(at - left) for left in self.lefts) - self.gone))
+        return self._along(min(self.room, sum(lunged((at - left) / self.slow) for left in self.lefts) - self.gone))
 
     def miss(self, way, cover=None, enough=ENOUGH, second=None):
         """How far the wedge stays from the hero, whose place is `way(at)`; no more
@@ -82,7 +83,7 @@ class Swings:
             bx, by = self.place(at)
             dx, dy = x - bx, -(y - by)
             side = -1 if index else 1
-            blade = self.axis + side * (START - TURN * (at - self.lefts[index]))
+            blade = self.axis + side * (START - TURN / self.slow * (at - self.lefts[index]))
             c, s = math.cos(blade), math.sin(blade)
             least = min(least, max(0.0, _gap(dx * c + dy * s, dy * c - dx * s) - HERO))
             if not least:
@@ -127,7 +128,7 @@ def walk(way, swings, clear=None, **how):
 
 def _walk(way, swings, clear=None, *, wait=0.0, cover=None, second=None, allowed=None, struck=None):
     """As `walk`, and the marks that strike him."""
-    start, end = way(wait), swings.lefts[1] + SWEEP
+    start, end = way(wait), swings.lefts[1] + SWEEP * swings.slow
     stays = swings.miss(way, cover, second=second)
     marked = struck(way, end) if struck is not None else 0
     if stays >= ENOUGH and not marked:
