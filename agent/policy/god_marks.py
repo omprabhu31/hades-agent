@@ -16,6 +16,7 @@ from agent.env.observations import unit_position
 EARLY = 0.02  # before the fuse: by 0.017 s at most in 240 strikes of three sessions
 LATE = 0.02  # after it: by 0.013 s while nothing slows him
 LATE_CHILLED = 0.15  # by 0.148 s with her boons
+SURE = 0.5  # what a mark that may strike him counts at the least (`Marks.strikes`)
 _TICK = 0.04  # a strike's time is looked at in steps no longer than this
 BODY = 15.0  # the hero's body reaches a little beyond its ground point
 
@@ -28,7 +29,9 @@ class Marks:
 
     def strikes(self, _now, way, until, shielded=None, early=0.0):
         """How many can strike him within `until` seconds on `way(seconds from now)`.
-        One counts if any moment at which it may come finds him in it, unprotected."""
+        One counts for a half if any moment at which it may come finds him in it,
+        unprotected, and for up to one by the share of those moments: so a way that is
+        clear for certain goes first, then one that is clear sooner."""
         return sum(self._struck(mark, way, until, shielded, early) for mark in self.marks)
 
     @staticmethod
@@ -36,16 +39,15 @@ class Marks:
         first, last, (x, y), rx, ry = mark
         first = max(0.0, first - early)
         if first > until:
-            return False
-        parts = max(1, math.ceil((last - first) / _TICK - 1e-9))
+            return 0
+        parts, found = max(1, math.ceil((last - first) / _TICK - 1e-9)), 0
         for part in range(parts + 1):
             at = first + (last - first) * part / parts
             if shielded and shielded[0] <= at <= shielded[1]:
                 continue
             hx, hy = way(at)
-            if ((hx - x) / rx) ** 2 + ((hy - y) / ry) ** 2 <= 1:
-                return True
-        return False
+            found += ((hx - x) / rx) ** 2 + ((hy - y) / ry) ** 2 <= 1
+        return SURE + (1 - SURE) * found / (parts + 1) if found else 0
 
 
 class GodMarks:

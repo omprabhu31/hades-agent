@@ -39,7 +39,7 @@ from agent.policy.elysium_splitter import SplitterThreat
 from agent.policy.fetch_stones import PICKUP_REACH, StoneFetch, detour_budget
 from agent.policy.pest_bombs import MARKER, THROWERS, PestBombs
 from agent.policy.puddles import GasClouds, Puddles
-from agent.policy.god_marks import GodMarks
+from agent.policy.god_marks import SURE, GodMarks
 from agent.policy.wrath import Wrath
 from agent.policy import rail
 from agent.policy import roar_waves
@@ -4531,13 +4531,19 @@ class HeuristicPolicy:
                 movement, button = self._out_of_marks(
                     raw_obs, position, movement, button, self._wrath, _WRATH_DASH, _WRATH_OVER, check_walk)
                 dodging |= (movement, button) != meant  # no Call now
-            elif (not self._call_protected and not dodging and not off_spears and not self._throw_due
-                  and not (self._bull_near or self._rush_near or self._spin_due)
+            elif (not self._call_protected and not off_spears and not self._throw_due
+                  and not (self._bull_due or self._rush_near or self._spin_due)
+                  and not (self._bull_near and self._bull_sweep is not None)  # `bull_plan` has heeded them
                   and self._marks is not None and self._marks.near):
+                # In the way of something else he walks out of that one no slower,
+                # and keeps the dash for it, as he does beside Asterius before a swing.
                 marks, meant = self._marks, (movement, button)
+                beset = self._bull_near or any(zone.clearance(position, position) < 1 for zone in self._stadium_zones)
                 movement, button = self._out_of_marks(
-                    raw_obs, position, movement, button, marks, 1, 1, self._walk_off_the_pair(raw_obs, position, check_walk),
-                    refused=len(marks.marks) + 1, ahead=1.5, dash_clear=self._dash_off_the_pair(raw_obs, position))
+                    raw_obs, position, movement, button, marks, SURE, SURE,
+                    self._walk_off_the_pair(raw_obs, position, check_walk, movement if dodging else 0),
+                    refused=len(marks.marks) + 1, ahead=1.5,
+                    dash_clear=None if beset else self._dash_off_the_pair(raw_obs, position), may_dash=not beset)
                 dodging |= (movement, button) != meant
         if position is not None and self._in_styx():
             bombs = self._pest_bombs
@@ -7534,20 +7540,25 @@ class HeuristicPolicy:
                 and not enemy.get("lastSeen")  # a bar that looks empty may be a living one's: the dead have no row
                 and (not self._cue_view.lost_sight(enemy.get("id")) or self._cue_view.drawn(unit_position(enemy)))]
 
-    def _walk_off_the_pair(self, obs, position, check_walk):
+    def _walk_off_the_pair(self, obs, position, check_walk, instead=0):
         """`check_walk`, and that a walk out of a mark leads into nothing of the
-        pair's that he is clear of, no deeper into what he stands in, and not up to either body."""
+        pair's that he is clear of, no deeper into what he stands in, and not up to either body.
+        Out of what he stands in it leads as far as the dodge `instead` of which he takes it."""
         zones = self._stadium_zones + self._pair_bodies(obs)
         if self._stadium_spear is not None and self._stadium_spear.flight is not None and self._game_now <= self._stadium_spear.flight_until:
             zones.append(self._stadium_spear.flight)
         stood = [min(1.0, zone.clearance(position, position)) for zone in zones]
         stride = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds)
+        if instead:
+            end = LavaView.end(position, instead, stride)
+            stood = [gap if gap >= 1 else max(gap, min(1.0, zone.clearance(end, end))) for zone, gap in zip(zones, stood)]
+        inside = [zone.clearance(position, position) < 1 for zone in zones]
 
         def clear(move):
             end = LavaView.end(position, move, stride)
             return ((check_walk is None or check_walk(move))
-                    and all(zone.clearance(position if gap >= 1 else end, end) >= gap - 1e-6
-                            for zone, gap in zip(zones, stood)))
+                    and all(zone.clearance(end if within else position, end) >= gap - 1e-6
+                            for zone, gap, within in zip(zones, stood, inside)))
         return clear
 
     def _dash_off_the_pair(self, obs, position, *, spin=True):
@@ -12707,7 +12718,7 @@ class HeuristicPolicy:
         return best, DASH if dash else IDLE
 
     def _out_of_marks(self, obs, position, movement, button, marks, worth, over, check_walk=None, early=0.0,
-                      refused=None, *, ahead=_WRATH_AHEAD, dash_clear=None):
+                      refused=None, *, ahead=_WRATH_AHEAD, dash_clear=None, may_dash=True):
         """Out from under strikes whose place and time he knows: Theseus' Wrath
         (handoff 274) and the armoured Pest's bombs (275).
 
@@ -12720,7 +12731,7 @@ class HeuristicPolicy:
         a swing fits in when he can still leave its marks in time. With `early`
         a way that is clear so many seconds sooner is better than one that is
         just in time, by half a strike. No dash goes along a heading that
-        `dash_clear` refuses."""
+        `dash_clear` refuses, and none at all without `may_dash`."""
         frame = obs.get("room") or {}
         if (button == DASH or frame.get("combat") is not True or obs.get("screen") not in (None, "InGameUI")
                 or self._emergency_move):
@@ -12744,15 +12755,16 @@ class HeuristicPolicy:
                 return start[0] + dx * gone, start[1] + dy * gone
             return way
 
-        def cost(first, turn_at, shielded=None):
-            """The strikes on `first` until `turn_at`, then on the best way from there."""
+        def cost(first, turn_at, shielded=None, along=0):
+            """The strikes on `first` until `turn_at`, then on the best way from there.
+            `along`: the heading of `first`, tried first, as it is often clear."""
             place = first(turn_at)
 
             def then(move):
                 after = leg(place, move, turn_at)
                 return lambda at: first(at) if at <= turn_at else after(at)
             least = math.inf
-            for move in range(1, AIM_SECTORS + 1):
+            for move in sorted(range(1, AIM_SECTORS + 1), key=lambda move: move != along):
                 hits = marks.strikes(now, then(move), ahead, shielded)
                 if early and hits < least:
                     hits += marks.strikes(now, then(move), ahead, shielded, early) and 0.5
@@ -12763,7 +12775,7 @@ class HeuristicPolicy:
 
         roots = button in (ATTACK, SPECIAL, CAST)
         meant = (cost(leg(position, 0, 0.0), _WRATH_HOLD) if roots or not movement
-                 else cost(leg(position, movement, 0.05), _WRATH_LEG))
+                 else cost(leg(position, movement, 0.05), _WRATH_LEG, along=movement))
         if not meant or self.reflex_movement and movement and not self._plain_approach(movement) and meant < over:
             return movement, button
         hazards = nearest_units(obs.get("hero") or {}, [*(obs.get("traps") or ()), *(obs.get("breakables") or ())])
@@ -12777,14 +12789,14 @@ class HeuristicPolicy:
         def other(move):
             return (over if refused is None else refused) if check_walk is not None and not check_walk(move) else 0
 
-        steps = {move: cost(leg(position, move, 0.05), _WRATH_LEG) + other(move) for move in range(1, AIM_SECTORS + 1)
+        steps = {move: cost(leg(position, move, 0.05), _WRATH_LEG, along=move) + other(move) for move in range(1, AIM_SECTORS + 1)
                  if (move not in self._failed_moves and not self._enters_shot(position, move)
                      and self._touchdown_step_safe(position, move, IDLE)
                      and self._heading_clear(obs, position, move, stride, fuses, (), ()))}
         best = min(steps, key=lambda move: (steps[move], turn(move)), default=0)
         least = min(meant, steps[best]) if best else meant
         dash = 0
-        if least >= worth and self._protective_dash_ready and self._previous_button != DASH:
+        if may_dash and least >= worth and self._protective_dash_ready and self._previous_button != DASH:
             costs = {}
 
             def rank(move):
@@ -12797,7 +12809,7 @@ class HeuristicPolicy:
                 def way(at):
                     gone = length * min(1.0, max(0.0, at - 0.05) / 0.21)
                     return position[0] + dx * gone, position[1] + dy * gone
-                costs[move] = cost(way, _SPEAR_DASHED, (0.05, 0.29)) + other(move)
+                costs[move] = cost(way, _SPEAR_DASHED, (0.05, 0.29), move) + other(move)
                 return costs[move], turn(move)
 
             dash = self._safe_dash(obs, position, rank)
