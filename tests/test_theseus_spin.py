@@ -728,3 +728,54 @@ def test_a_dash_of_his_own_is_told_to_the_chill(monkeypatch):
     monkeypatch.setattr(policy._spin_chill, "observe", lambda *args: seen.append(args[4]))
     evaded(policy, 0.1, EAST, math.pi)
     assert seen == [0.05]
+
+
+@pytest.mark.parametrize("free, button", [(0.91, DASH), (0.89, IDLE)])
+def test_how_clear_of_the_strikes_that_dash_must_get(monkeypatch, free, button):
+    monkeypatch.setattr(theseus_spin, "through", lambda *args, **known: (free, 3))
+    assert of_demeter(monkeypatch, EAST, (0.4,))[0][1] == button
+
+
+def test_how_long_a_dash_covers_a_launch():
+    def still(dashed):
+        return chilled((1.1, 2), launches=(1.0, 4.0), until=5.0, dashed=dashed).known
+    assert still(3.75) and not still(3.7)
+
+
+def test_a_launch_before_the_first_look_takes_nothing_back():
+    chill = chilled((1.1, 2))
+    for now in (4.0, 4.1, 4.2, 4.3):
+        chill.observe("here", now, 98, 3.95, -math.inf)  # the look before was at 2.9
+    assert not chill.known
+    chill = chilled((1.1, 2))
+    for now in (4.1, 4.2, 4.3):  # the cold may have come between the launch and this look
+        chill.observe("here", now, 98, 3.95 if now > 4.15 else None, -math.inf)
+    assert chill.known
+
+
+def known_after(hidden=(9.0, 9.0), shield=None, phase=0.0):
+    """Whether Demeter is still known after a spin that launches 0.49 s after its wind-up began.
+    The cold costs 2 health, unless a Call shields him until `shield`."""
+    policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(10):
+        clock = phase + tick / 10
+        went = min(LUNGE, SPEED * max(0.0, clock - 0.5))
+        row = {"id": 6, "name": "Theseus", "boss": True, "hpFrac": 1.0, "los": True, "angle": 180.0, "x": 400.0 - went, "y": 0.0}
+        row |= {"windup": {"name": "TheseusSpinPreview", "ago": clock}} if clock < 0.49 else {"firedAgo": round(clock - 0.49, 2)}
+        policy.act({"room": {"name": "C_Boss01", "depth": 36, "combat": True}, "hud": {}, "enemies": [row],
+                    "hero": {"x": 0.0, "y": 0.0, "angle": 0, "hp": 98 if clock >= 0.495 and shield is None else 100},
+                    "elapsed_frames": 2,
+                    "view": {"x": -900 - went if hidden[0] <= clock < hidden[1] else 0, "y": 0, "halfWidth": 1066, "halfHeight": 600}})
+        if tick == 0:
+            policy._spin_chill.known = True
+            policy._shielded_until = -math.inf if shield is None else policy._game_now - clock + shield
+    return policy._spin_chill.known
+
+
+@pytest.mark.parametrize("phase", [0.0, 0.03, 0.06])
+def test_only_a_launch_he_saw_unshielded_takes_demeter_back(phase):
+    assert known_after(phase=phase)
+    for hidden in ((0.5, 0.6), (0.5, 0.65), (0.45, 0.62), (0.45, 0.7)):
+        assert known_after(hidden=hidden, phase=phase)
+    assert known_after(shield=0.6, phase=phase)
+    assert not known_after(shield=0.3, phase=phase)  # it had ended before the launch

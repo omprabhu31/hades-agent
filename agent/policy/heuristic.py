@@ -2192,6 +2192,7 @@ class _Spin:
     late: bool = False  # it ran already when he came into view: `began` is only the latest start
     drawn: bool = True  # the last decision saw the wind-up
     ran: bool = False  # the wind-up has run its time in his sight, the launch has not shown yet
+    told: bool = False  # `began` is reckoned back from a launch that was seen
     axis: float | None = None  # the line of his lunge, once he has launched
     seen: tuple[float, tuple[float, float]] | None = None  # when and where he was last seen in the lunge
     stopped: bool = False
@@ -3123,6 +3124,7 @@ class HeuristicPolicy:
         self._fan_hp = None, None, -math.inf, True, False  # visit, health, time, poisoned, a loss as from a beam
         self._wrath, self._pest_bombs = Wrath(), PestBombs()
         self._spin_chill = theseus_spin.Chill()
+        self._shielded_until = -math.inf  # by a Call
         self._launch_dash: int | None = None  # the heading of a dash through the launch of his spin, if he chose one
         self._puddles, self._gas = Puddles(), GasClouds()
         self._puddle_side = 0, -math.inf  # which way round a puddle he walks, and when he last did
@@ -4637,6 +4639,7 @@ class HeuristicPolicy:
         if self._call_room != self._frame_room or (obs.get("room") or {}).get("combat") is False:
             self._call, self._call_room = None, self._frame_room
             self._boss_bars, self._call_gained, self._call_gauge = {}, 0.0, None
+            self._shielded_until = -math.inf
         self._observe_bosses(obs, hud, bars)
         if self._call is not None:
             self._follow_call(self._call, obs, hud)
@@ -4678,6 +4681,8 @@ class HeuristicPolicy:
             return
         left = min(press.began + press.duration - now, press.duration * (1 - spent / press.cost))
         self._call_protected = press.trait in _SHIELD_CALLS and left > _CALL_SHIELD_MARGIN
+        if self._call_protected:
+            self._shielded_until = now + left
 
     def _observe_bosses(self, obs, hud, bars):
         """The bosses' bars and the pips gained in this fight, both as drawn."""
@@ -7417,7 +7422,8 @@ class HeuristicPolicy:
             self._launch_dash = None
             launch = self._spin.began + _SPIN_LAUNCH if self._spin is not None and self._spin.seen is not None else None
             self._spin_chill.observe(_room_visit(obs), self._game_now, visible_hud(obs).get("hp"), launch,
-                                     self._dash_at if self._dash_at is not None else -math.inf)
+                                     self._dash_at if self._dash_at is not None else -math.inf,
+                                     launch is not None and self._spin.told and launch > self._shielded_until)
         urgent |= self._spin_due
         if spins and self._spin.axis is None:
             walk_spear = spins[0]  # a hit meanwhile must not spend the dash
@@ -7697,7 +7703,7 @@ class HeuristicPolicy:
         elif spin is not None and spin.axis is None and him is not None:
             launched = fired is not None and now - fired > spin.began + (-0.02 if spin.late else _SPIN_BROKEN)
             if launched:
-                spin.began, spin.ran = now - fired - _SPIN_LAUNCH, False
+                spin.began, spin.ran, spin.told = now - fired - _SPIN_LAUNCH, False, True
             elif spin.drawn and (spin.late or now - spin.began < _SPIN_BROKEN):
                 spin = None  # broken off before his eyes
             elif spin.drawn or spin.ran:

@@ -33,7 +33,7 @@ SPEED = 1350.0  # of the lunge
 EARLY = 0.11
 THROUGH = (0.04, 0.15)
 # Clearance that is enough for it. Less than out of reach (0.95), as `through` counts on
-# the worst of all cases, and a blow then costs no more than after the ordinary dash.
+# the worst of all cases, and a blow then seldom costs more than after the ordinary dash.
 OUT = 0.9
 LEAD = 0.1  # a dash through the launch is ordered about so long before it
 COLD_WALK, COLD_SECONDS = 168.0, 1.0
@@ -123,12 +123,13 @@ class Chill:
         self._hp = self._now = None
         self._small = -math.inf  # the last small loss: poison takes one a second
         self._launch = None  # the launch now looked at, and whether it could cost nothing and has so far
-        self._free = False
+        self._free = self._sure = False
         self.until, self.dash = -math.inf, 1.0  # the cold's end, and the share of a dash left in it
 
-    def observe(self, visit, now, hp, launch, dashed) -> None:
+    def observe(self, visit, now, hp, launch, dashed, sure=True) -> None:
         """`hp`: as drawn, else None; `launch`: when he was seen to launch a spin,
-        else None; `dashed`: the order of the last dash."""
+        else None; `dashed`: the order of the last dash; `sure`: the launch itself was
+        seen, not reckoned from the wind-up, and no Call shielded him from it."""
         if visit != self._visit or self._now is not None and not 0 <= now - self._now < AWAY:
             self._visit = visit
             self.clear()
@@ -136,13 +137,17 @@ class Chill:
         before = self._now
         self._hp, self._now = hp, now
         if launch is not None and (self._launch is None or abs(launch - self._launch) > 0.3):
-            # Only with a look before it, and no dash that kept the cold off.
-            self._launch = launch
-            self._free = before is not None and before <= launch + 0.02 and not 0 <= launch - dashed <= 0.27
+            # Only with a look before it.
+            self._launch, self._sure = launch, False
+            self._free = before is not None and before <= launch + 0.02
+        if launch is not None and sure and not self._sure:
+            self._launch, self._sure = launch, True  # until now it was only expected
+            # Nor if a dash kept the cold off.
+            self._free = self._free and not 0 <= launch - dashed <= 0.27
         if self._launch is not None:
             self._free = self._free and lost == 0
             if now - self._launch >= STRIKES[0]:
-                if self._free:
+                if self._free and self._sure:
                     self.known = False
                 self._launch = None if launch is None else self._launch
                 self._free = False

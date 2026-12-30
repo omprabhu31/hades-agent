@@ -54,7 +54,7 @@ Scripts and logs in `runtime/analysis/347/` (not committed).
 Only fights with Demeter count (2 of the 12 recorded fights that showed a god), so this may take many sessions. `collect.py`, `dash.py` and `order.py` list the spins.
 - **The dash itself, first.** For each dash through a launch count separately: cold at the launch (0 to 0.05 s), cold at the second tick (0.2 to 0.3 s), a blow. Revert if 3 or more of the first 6 are chilled at the launch or hit. Cold at the second tick alone is no fault, it is planned for; if none of the first 6 shows it, take `TICK` out again (the dash can then be used more often).
 - **Hits:** base 16 of 23 (0.70). After 20 spins with Demeter known: pass at 9 or fewer, revert at 14 or more, between them go on. At the old rate it passes by chance in 2%; at the model's 0.48 it passes in 48% and is reverted in 4%.
-- In any other fight a dash before a launch is a fault: revert.
+- In any other fight a dash chosen for the launch (`_launch_dash` set) is a fault: revert. Other dashes near a launch, such as from Asterius, do not count.
 
 ## Open
 - That a dash keeps the launch's cold off is inferred from the other cold hits (point 6). No recorded dash was in progress at a launch.
@@ -92,3 +92,11 @@ So 2 to 5 spins of 23 are saved, not 7 as the first version claimed. The first v
 - Whole fights against `integration`, same looks: 0 of 20,595 decisions differ in the eight sessions without Demeter; live123 6 of 1,288, live132 8 of 3,457, all in a spin with Demeter known.
 - `tests/test_theseus_spin.py`: 88 passed. Asterius, charge, spear, Wrath, shield, marks and stadium files: 328 passed. `pyflakes` on the changed files: clean. The full suite was not run (a game was running).
 - Time of a decision in these spins: median 0.20 ms for both, p99 0.79 ms old and 1.25 ms new.
+
+## Second review (Claude, 30 December): merge
+
+- His runs: 11 of 23 spins hit in the model at 0.04 s (16 with the old policy), 15 at 0.08 s (17); 0 of 1,193 decisions of live120 differ. All inputs are on screen.
+- Worked in by the lead: Demeter was taken back when the launch was only reckoned from the wind-up (Theseus out of the picture) or came under a Call's shield. Now only a launch that was seen, unshielded, can take her back. Tests for this, for the 0.9, for the 0.27 s a dash covers and for the look before the launch; six mutations of these all fail a test. `tests/test_theseus_spin.py`: 95 passed. The model's numbers stayed at 11 and 15 of 23.
+- Open: a wrong recognition stays while he dashes through every launch (small harm); he may dash while Asterius winds up a charge that is not due yet; the dash does not heed the gods' ground marks, which the policy does not receive yet (needed in `allowed()` before those kinds are opened).
+- The margin at 0.9 is thin: strikes hit at 410 and 417 and missed from 444 on, and 0.9 means 423.
+- Not checked: whether a dash keeps the launch's cold off, which only live dashes can show.
