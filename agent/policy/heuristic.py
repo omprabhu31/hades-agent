@@ -6703,7 +6703,7 @@ class HeuristicPolicy:
 
     def _windup_reflex(
         self, targets: list[UnitRow], hazards: list[UnitRow], facing: float,
-        position: tuple[float, float] | None,
+        position: tuple[float, float] | None, *, far_punch: bool = True,
     ) -> tuple[tuple[int, int, int], UnitRow] | None:
         dangers, landing = _danger_rows(hazards), _landing_rows(hazards)
         boss_room = any(row[3].get("boss") for row in targets)
@@ -6712,7 +6712,8 @@ class HeuristicPolicy:
         live_bolts = {(row[3].get("id"), (row[3].get("windup") or {}).get("name")) for row in targets
                       if (row[3].get("windup") or {}).get("name") in _BOSS_ROOM_REACH}
         try:
-            return self._windup_reflex_rows(targets, dangers, landing, boss_room, live_bolts, facing, position)
+            return self._windup_reflex_rows(
+                targets, dangers, landing, boss_room, live_bolts, facing, position, far_punch)
         finally:
             # A bolt cue that is no longer drawn forgets its dodge state. One
             # whose caster only left the view keeps it: coming back would
@@ -6730,7 +6731,7 @@ class HeuristicPolicy:
                 self._beam_from = (enemy.get("id"), enemy.get("name"))
                 break
 
-    def _windup_reflex_rows(self, targets, dangers, landing, boss_room, live_bolts, facing, position):
+    def _windup_reflex_rows(self, targets, dangers, landing, boss_room, live_bolts, facing, position, far_punch):
         # Meg's beam is tracked even when a nearer wind-up takes this decision's
         # reflex: the volley orbit must still follow (review 028: a closer add
         # hid the beam for the whole volley).
@@ -6795,9 +6796,8 @@ class HeuristicPolicy:
                 return self._beam_dodge(row, windup, name, facing, position, dangers, landing), row
             radius = _WHIRL_RADIUS.get(name, 0)
             reach = _LUNGE_REACH.get(name, 0) or (_BOSS_ROOM_REACH.get(name, 0) if boss_room else 0)
-            if (name == _SHIELD_PUNCH and enemy.get("name") == _SHIELD_ELITE
-                    and not any(chain.punch is not None for chain in self._shield_spins.values())):
-                reach = _SHIELD_PUNCH_REACH  # but a spin close by comes first
+            if far_punch and name == _SHIELD_PUNCH and enemy.get("name") == _SHIELD_ELITE:
+                reach = _SHIELD_PUNCH_REACH
             if name in _BOSS_ROOM_REACH and reach and position is not None:
                 # A bolt flies straight: once 150 units across its line, go
                 # back to the boss rather than walk out the whole charge (review).
@@ -13615,7 +13615,8 @@ class HeuristicPolicy:
             return dodge
 
         previous_dodge = self._dodge_cue, self._whirl_cue, self._sidestep
-        windup = self._windup_reflex(targets, hazards, facing, position)
+        # A blow close by that needs the dash, or a spin, comes before a punch far off.
+        windup = self._windup_reflex(targets, hazards, facing, position, far_punch=not (release_dash or shield_spins))
         if windup is not None:
             dodge, source = windup
             self._call_danger = True
@@ -13672,7 +13673,7 @@ class HeuristicPolicy:
             if shield_last and not shield_due and dodge is not None and dodge[:2] == (0, IDLE):
                 # He counted on walking out, but a wall is in the way.
                 dodge = evade([*ranged, *shield_spins], True, replan=True) or dodge
-            if shield_first and (dodge is None or dodge[1] != DASH and (shield_due or not dodge[0])):
+            if shield_first and (dodge is None or dodge[:2] == (0, IDLE)):
                 # No later dash covers this blow, and none of now the next one too.
                 dash = evade([*ranged, *(zone for zone in shield_spins if zone.protected)], True, replan=True)
                 dodge = dash if dash is not None and dash[1] == DASH else dodge
