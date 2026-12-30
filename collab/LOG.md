@@ -1087,3 +1087,4 @@
 - 2026-12-30 (lead): 380 opened: in live139 Snakestones hung over a pit out of his sword's reach for up to 89 s; he left his Bloodstones lying and threw others into a pillar.
 - 2026-12-30 (lead): readout of live138 and live139 (a Claude session): 337 and 328 passed, 353 passed on its count in C_Boss01; 329, 339 and 322 kept by the lead (reasons in STATUS). 381 opened: Hades' beams with him in sight.
 - 2026-12-30 (lead): 380 built (a Claude session, 420df57c), not yet reviewed: it can save at most 146 HP of the 454 in live139's two visits, and its what-if does not show the crystals dying much sooner. Follow-up: a crystal in the sword's reach before a nearer one that is not.
+- 2026-12-30 (lead): 380's first review (a fresh Claude session): merge after fixes; the cover ended after 18 s when the crystals were out of the picture. With the author.
