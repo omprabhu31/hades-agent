@@ -558,9 +558,21 @@ class InterruptionPause:
                     disturbed = str(error)
             return min(self.idle_s, STALL_QUIET_S) if disturbed is None else self.idle_s
 
+        prompt = None  # the owner of a macOS prompt seen during this pause
+
+        def prompt_open():
+            """An open macOS prompt is the user's to answer: neither the focus
+            nor a key goes out before it is gone (handoff 382)."""
+            nonlocal prompt
+            owner = open_system_prompt()
+            if owner is not None and prompt is None:
+                self.log("system_prompt", owner=owner, **context)
+            prompt = prompt or owner
+            return owner is not None
+
         def check_activation():
             remaining()
-            if hid_idle_seconds() < quiet_s() or open_system_prompt() is not None:
+            if hid_idle_seconds() < quiet_s() or prompt_open():
                 raise HumanActivityResumed
             if not observations_resumed():
                 raise ObservationStalled(reason.frame, None)
@@ -578,9 +590,7 @@ class InterruptionPause:
                 remaining()
                 quiet = quiet_s()
                 if (time.monotonic() - started >= quiet and hid_idle_seconds() >= quiet
-                        and observations_resumed() and open_system_prompt() is None):
-                    # An open macOS prompt is the user's to answer: neither the
-                    # focus nor a key goes out before it is gone (handoff 382).
+                        and observations_resumed() and not prompt_open()):
                     try:
                         target = self.refocus(check_activation)
                         check_activation()

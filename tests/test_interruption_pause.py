@@ -382,7 +382,53 @@ def test_the_pause_lasts_until_the_prompt_is_answered(rig, monkeypatch):
     with rig.controller:
         assert pause.wait(InputOverride("prompt")) >= 0.9
     assert len(refocused) == 1 and refocused[0] >= 0.9
+    assert rig.events.count("system_prompt") == 1
     assert_resynced(rig.backend.events)
+
+
+def test_a_prompt_that_opens_during_the_refocus_sends_no_keys(rig, monkeypatch):
+    prompt = []
+    monkeypatch.setattr(run_agent, "open_system_prompt", lambda: prompt[0] if prompt else None)
+    pause = rig.make(SpeedBridge())
+    refocus, tries = pause.refocus, []
+
+    def refocus_and_prompt(check):
+        tries.append(rig.clock.now)
+        if len(tries) == 1:
+            prompt.append("UserNotificationCenter")
+        elif prompt:
+            pytest.fail("refocused under a prompt")
+        return refocus(check)
+
+    pause.refocus = refocus_and_prompt
+    sleep = rig.clock.sleep
+
+    def sleep_and_answer(seconds):
+        sleep(seconds)
+        if prompt and rig.clock.now > tries[0] + 0.3:
+            assert rig.backend.events == []
+            prompt.clear()
+
+    rig.clock.sleep = sleep_and_answer
+    with rig.controller:
+        pause.wait(InputOverride("cursor"))
+    assert len(tries) == 2
+    assert_resynced(rig.backend.events)
+
+
+def test_a_press_takes_a_fresh_look_and_a_release_none(monkeypatch):
+    windows, posted = [], []
+    backend, _ = quartz_with_windows(monkeypatch, windows)
+    backend._q = SimpleNamespace(CGEventCreateKeyboardEvent=lambda source, code, pressed: (code, pressed))
+    backend._post = posted.append
+    backend.window_bounds()  # a clear look, remembered for 0.1 s
+    windows.append({"kCGWindowOwnerName": "UserNotificationCenter", "kCGWindowLayer": 8})
+    with pytest.raises(InputOverride, match="macOS prompt"):
+        backend.key(0x31, True)
+    with pytest.raises(InputOverride, match="macOS prompt"):
+        backend.mouse_button("left", True, (5, 5))
+    backend.key(0x31, False)
+    assert posted == [(0x31, False)]
 
 
 def test_missing_restore_ack_stops_before_resuming(rig):

@@ -201,10 +201,15 @@ class QuartzBackend:
         self._check_prompt()
         return _bounds(self._window_info())
 
-    def _check_prompt(self) -> None:
-        """Raise while a macOS prompt is open; only a clear look is remembered."""
+    def _check_prompt(self, *, fresh: bool = False) -> None:
+        """Raise while a macOS prompt is open; only a clear look is remembered.
+
+        A press takes a `fresh` look, because it could answer the prompt.
+        Releases need none: on their own they press no button, and a key left
+        down for the whole Mac would be worse.
+        """
         now = time.monotonic()
-        if now - self._prompt_checked < PROMPT_CHECK_S:
+        if not fresh and now - self._prompt_checked < PROMPT_CHECK_S:
             return
         owner = open_system_prompt()
         if owner is not None:
@@ -220,6 +225,8 @@ class QuartzBackend:
         return point.x, point.y
 
     def key(self, code: int, pressed: bool) -> None:
+        if pressed:
+            self._check_prompt(fresh=True)
         self._post(self._q.CGEventCreateKeyboardEvent(None, code, pressed))
 
     def move_cursor(self, point: Point, dragging: MouseButton | None) -> None:
@@ -242,6 +249,8 @@ class QuartzBackend:
             wait(0.002, sleep=time.sleep)
 
     def mouse_button(self, button: MouseButton, pressed: bool, point: Point | None) -> None:
+        if pressed:
+            self._check_prompt(fresh=True)
         q = self._q
         if button == "left":
             event_type = q.kCGEventLeftMouseDown if pressed else q.kCGEventLeftMouseUp
