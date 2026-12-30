@@ -32,3 +32,14 @@ Hits by all weapons with rows whose shot had a row at least 0.3 s before (`warn.
 Both saw `f9a708d1`, which also held the change that is now 358.
 - **Claude** (code, effect on the policy): merge. In four replayed fights 169 of 6,294 decisions changed, swings 637 to 636, dashes 109 to 132, decision times within noise.
 - **Antigravity** (evidence, the rule): merge after fixes. It found that the other change needs the user, so it is taken out. The table, the outlier and the caveats above are its own. The branch without that change was tested, not re-reviewed.
+
+## The test again with live134 and live135 (30 December, lead)
+Error in units, median and 90th percentile, with a boon of hers and without (`runtime/analysis/357/pool135/`):
+
+| weapon | live130 to live135 | live134 and live135 alone |
+|---|---|---|
+| ballista | 133 shots: 10, 36; 454: 11, 28 | 64: 12, 41; 63: 10, 19 |
+| Hydra's dart | 68: 11, 74; 112: 19, 168 | 39: 10, 111; 45: 15, 155 |
+| side heads' Roar | 122: 16, 27; 136: 15, 25 | 60: 17, 31; 10: 19, 34 |
+
+By 303's rule over all sessions since the decision all three still pass. On the two new sessions alone the ballista does not (22 above, 15 allowed): most of its large errors come after five seconds of flight and more (60 shots, 90th percentile 41, at most 53), two early ones are 159 and 79. Look again after the next session with ballistas and a boon of hers: if the pooled figure fails, the weapon comes out of `CHECKED_WITH_CHILL`.

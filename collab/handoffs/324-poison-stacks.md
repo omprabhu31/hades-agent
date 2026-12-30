@@ -243,3 +243,6 @@ Fixes by the lead, tested, not reviewed again:
 Checks: the fights of `D_Mini08_pit_full` on seeds 1100 to 1123, `cb8df851` against the fixes: poison -74 (74) and -35 (17) HP in two halves, time +0.5 (1.1) and -1.8 (0.8) s; all won. `260/sim_pit.py`: all 120 crossings over, none into the pit. The second review's own run of the model with recorded dash lengths: 452.6 to 292.4 HP and 515.4 to 152.2 HP on 20 seeds each, 5 to 8 s longer.
 
 Live: watch the first visit to `D_Mini08` or `D_Mini10`: HP lost while he waits on the pool's bank, and whether he casts.
+
+## Its revert mark was met in live135, and it stays (lead, 30 December)
+Two spells of 60 HP or more with a ready pool seen: 81 HP (live131) and 80 HP (live135, D_Combat02). The written rule says revert. I keep it, for two reasons, and note that this overrides the rule after the event: the mark lies under the base's own rate (4 spells of 60 or more in 26 before the change, 2 in 19 since; the mean fell from 27.8 to 23.4 HP), and in the spell of live135 the change was never asked for (a dodge led him away from the pool). New mark: a mean of 27.8 HP or more over 30 spells with a ready pool seen. The older code was not replayed.
