@@ -6,7 +6,7 @@ import pytest
 from agent.env.actions import ATTACK, DASH, IDLE
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
-from agent.policy.snakestones import FUSE, TURN, WARM, Fans
+from agent.policy.snakestones import FUSE, SLOWED, TURN, WARM, Fans
 
 
 def crystal(x=0, y=0, ident=1, name="HeavyRangedForked", **more):
@@ -552,3 +552,64 @@ def test_only_a_crystal_that_shows_for_certain_is_blamed(monkeypatch, y, blamed)
         obs["elapsed_frames"] = 2
         policy.act(obs)
     assert bool(policy._fans.fans) is blamed
+
+
+def over(now=13.0, hero=(600, 0), **more):
+    """A fan he saw fired at 10.0 whose usual time is over at `now`."""
+    fans = fired(**more)
+    for step in range(1, round((now - 10.0) * 10) + 1):
+        watch(fans, 10.0 + step / 10, hero, crystal(**more))
+    assert not fans.fans
+    return fans
+
+
+def test_a_burn_after_its_time_shows_that_a_fan_is_slowed():
+    fans = over()
+    assert not fans.lingers(13.0, (600, 250), clear)  # no beam lay there
+    assert not fans.lingers(13.0, (600, 0), walled)
+    assert not fans.burns(13.0, still, 1.0, clear)
+    assert fans.lingers(13.0, (600, 0), clear)
+    assert fans.on_him(13.0, (600, 0), clear) and fans.burns(13.0, still, 1.0, clear) == 10
+    assert not fans.lingers(13.0, (600, 0), clear)  # explained now
+    watch(fans, 13.5, (600, 0), crystal())
+    assert fans.fans
+    watch(fans, 10.0 + SLOWED + 0.1, (600, 0), crystal())
+    assert not fans.fans and not fans.lingers(10.0 + SLOWED + 0.1, (600, 0), clear)
+
+
+def test_what_ends_a_fan_ends_a_slowed_one_too():
+    fans = over()
+    watch(fans, 13.1, (600, 0), fell=True)  # the crystal is gone
+    assert not fans.lingers(13.1, (600, 0), clear)
+    fans = over()
+    watch(fans, 13.1, (600, 0), crystal(), visit=2)
+    assert not fans.lingers(13.1, (600, 0), clear)
+    fans = over()
+    watch(fans, 13.1, (600, 0), crystal(firedAgo=0.0))  # the next one, not warm yet
+    assert not fans.lingers(13.1, (600, 0), clear) and fans.fans[1].fuse == FUSE
+
+
+def test_a_guessed_fan_is_not_taken_up_again():
+    fans = Fans()
+    watch(fans, 9.9, (600, 0), crystal())
+    watch(fans, 10.0, (600, 0), crystal(), lost={1})
+    fans.burnt(10.0, (600, 0), clear)
+    assert fans.fans[1].felt
+    for step in range(1, 25):
+        watch(fans, 10.0 + step / 10, (600, 0), crystal(), lost={1})
+    assert not fans.fans and not fans.lingers(12.4, (600, 0), clear)
+
+
+@pytest.mark.parametrize("traits,goes", [([{"name": "DemeterWeaponTrait", "god": "Demeter"}], True), ([], False)])
+def test_he_leaves_a_slowed_beam_at_the_first_burn(monkeypatch, traits, goes):
+    policy, hp, moves = policy_with_intent(monkeypatch), 200, []
+    for step in range(33):
+        obs = scene(step / 10, hero=(800, 0))
+        obs["enemies"][0].pop("firedAgo", None)
+        if step <= 25:
+            obs["enemies"][0]["firedAgo"] = step / 10
+        hp -= 2 if step >= 28 else 0
+        obs["hero"].update(hp=hp, traits=traits)
+        obs["elapsed_frames"] = 2
+        moves.append(int(policy.act(obs)[0]))
+    assert bool(policy._fans.fans) is goes and any(moves[28:]) is goes
