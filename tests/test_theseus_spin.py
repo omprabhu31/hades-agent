@@ -3,7 +3,7 @@ import math
 
 import pytest
 
-from agent.env.actions import DASH, IDLE
+from agent.env.actions import ATTACK, DASH, IDLE
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy, heuristic, theseus_spin
 
@@ -485,13 +485,14 @@ def test_the_walk_past_asterius_counts_on_until_the_dash(monkeypatch):
 
 # Demeter as his god (handoff 347): the launch chills the hero, unless a dash protects him from it.
 
-def chilled(*losses, launch=1.0, dashed=-math.inf, visit="here"):
+def chilled(*losses, launches=(1.0,), dashed=-math.inf, hidden=(9.0, 9.0), until=3.0):
     """The chill after `losses`: (time, health lost), looked at every 0.1 s."""
     chill, hp = theseus_spin.Chill(), 100
-    for tick in range(30):
+    for tick in range(round(until * 10)):
         now = tick / 10
         hp -= sum(lost for at, lost in losses if abs(at - now) < 0.01)
-        chill.observe(visit, now, hp, launch if now >= launch else None, dashed)
+        launch = next((at for at in launches if at <= now < at + 0.45), None)
+        chill.observe("here", now, None if hidden[0] <= now <= hidden[1] else hp, launch, dashed)
     return chill
 
 
@@ -503,9 +504,34 @@ def test_a_small_loss_at_the_launch_tells_demeter():
     assert not chilled((0.1, 3), (1.1, 3)).known  # poison, once a second
 
 
-def test_she_is_forgotten_with_the_room():
+@pytest.mark.parametrize("losses, launch", [
+    ([(1.0, 1)], 0.95),  # the first tick, just after a launch
+    ([(1.0, 1), (2.0, 18), (3.0, 1)], 2.95),  # the tick before was hidden in a blow
+    ([(1.0, 1), (2.0, -2), (3.0, 1)], 2.95),  # or by a heal
+])
+def test_poison_taken_for_demeter_is_taken_back(losses, launch):
+    assert chilled(*losses, launches=(launch,), until=launch + 0.5).known
+    assert not chilled(*losses, launches=(launch, launch + 2.5), until=launch + 3.5).known
+
+
+def test_a_launch_that_tells_nothing_takes_nothing_back():
+    def still(**options):
+        return chilled((1.1, 2), launches=(1.0, 4.0), until=5.0, **options).known
+
+    assert not still()
+    assert still(dashed=3.9)  # a dash kept the cold off
+    assert still(hidden=(4.0, 4.1))  # the health bar was not drawn
+    assert chilled((1.1, 2), (4.1, 17), launches=(1.0, 4.0), until=5.0).known  # it can hide in a blow
+    assert chilled((1.1, 2), (4.1, -5), launches=(1.0, 4.0), until=5.0).known  # or in a heal
+    assert chilled((1.1, 2), (4.1, 1), launches=(1.0, 4.0), until=5.0).known
+
+
+@pytest.mark.parametrize("visit, now", [("elsewhere", 3.0), ("here", 0.5), ("here", 60.0)])
+def test_she_is_forgotten_with_the_fight(visit, now):
     chill = chilled((1.1, 2))
-    chill.observe("elsewhere", 3.0, 98, None, -math.inf)
+    chill.observe("here", 2.95, 98, None, -math.inf)
+    assert chill.known
+    chill.observe(visit, now, 98, None, -math.inf)  # another room, or the clock says another fight
     assert not chill.known
 
 
@@ -517,48 +543,188 @@ def test_the_cold_lasts_a_second_and_a_dash_ends_it():
     assert chill.length(1.2) == theseus_spin.DASH and chill.left(1.2) == 0
     chill.observe("here", 0.6, 98, 0.05, 0.5)
     assert chill.length(0.6) == theseus_spin.DASH
+    chill.observe("here", 1.6, 93, None, 0.5)  # a mark of his passive
+    assert chill.length(3.7) == pytest.approx(45.0) and chill.length(3.9) == theseus_spin.DASH
 
 
-def of_demeter(monkeypatch, start, clocks, *walls, known=True, busy=None):
+EAST = (400.0, 0.0)
+
+
+def of_demeter(monkeypatch, start, clocks, *walls, known=True, prepare=None, busy=(), late=False, floor=None):
     """His answers during a wind-up that launches 0.49 s after it began, the hero at (0, 0)."""
     policy = on_floor(monkeypatch, *walls)
-    policy._frame_room, policy._game_now = ("C_Boss01", 36), 0.0
+    if floor is not None:
+        monkeypatch.setattr(policy._combat_approach, "terrain_view", lambda _: (None, floor, (True, None)))
+    threats = policy._stadium_threats
+
+    def with_others(*args):
+        zones, due, extra = threats(*args)
+        return [*zones, *busy], due, extra
+
+    monkeypatch.setattr(policy, "_stadium_threats", with_others)
+    if late:
+        drawn = theseus
+        monkeypatch.setitem(globals(), "theseus", lambda *args: (row := drawn(*args)) | (
+            {"windup": row["windup"] | {"late": True}} if "windup" in row else {}))
     evaded(policy, 0.0, start, math.pi)
     policy._spin_chill.known = known
-    if busy:
-        setattr(policy, busy, True)
+    if prepare:
+        prepare(policy)
     return [evaded(policy, clock, start, math.pi)[:2] for clock in clocks]
 
 
 def test_with_demeter_he_dashes_through_the_launch(monkeypatch):
-    (_, before), (move, button) = of_demeter(monkeypatch, (400.0, 0.0), (0.3, 0.4))
+    (_, before), (move, button) = of_demeter(monkeypatch, EAST, (0.3, 0.4))
     assert before == IDLE and button == DASH
     # The whole way of the dash and the walk on: out of both strikes, also if he stops at the hero.
-    free, heading = theseus_spin.through((0.0, 0.0), (400.0, 0.0), 0.09, Floor().terrain_step_clear, theseus_spin.DASH)
+    free, heading = theseus_spin.through((0.0, 0.0), EAST, 0.09, Floor().terrain_step_clear, theseus_spin.DASH)
     assert move == heading and free >= theseus_spin.OUT
 
 
+def test_only_shortly_before_the_launch(monkeypatch):
+    assert [button for _, button in of_demeter(monkeypatch, EAST, (0.1, 0.2, 0.3))] == [IDLE] * 3
+    assert of_demeter(monkeypatch, EAST, (0.47,))[0][1] == IDLE  # its protection would come too late
+
+
 def test_with_another_god_he_keeps_the_dash_for_the_blow(monkeypatch):
-    assert [button for _, button in of_demeter(monkeypatch, (400.0, 0.0), (0.3, 0.4), known=False)] == [IDLE, IDLE]
+    assert [button for _, button in of_demeter(monkeypatch, EAST, (0.3, 0.4), known=False)] == [IDLE, IDLE]
 
 
-@pytest.mark.parametrize("start, walls", [((60.0, 0.0), ()), ((250.0, 0.0), (-60.0, 60.0))])
-def test_no_dash_through_the_launch_that_ends_in_a_strike(monkeypatch, start, walls):
-    floor = Floor(*walls)
-    if walls:  # shut in on all sides but Theseus'
-        floor.terrain_step_clear = lambda begin, end, **_: walls[0] < end[1] < walls[1] and end[0] > -60.0
-        monkeypatch.setattr(Floor, "terrain_step_clear", lambda self, *args, **options: floor.terrain_step_clear(*args))
-    free, _ = theseus_spin.through((0.0, 0.0), start, 0.09, floor.terrain_step_clear, theseus_spin.DASH)
-    dashed = of_demeter(monkeypatch, start, (0.4,), *walls)[0][1] == DASH
-    assert dashed == (free >= theseus_spin.OUT) and (not walls or not dashed)
+def test_no_dash_through_the_launch_that_ends_in_a_strike(monkeypatch):
+    assert of_demeter(monkeypatch, (60.0, 0.0), (0.4,), -60.0, 60.0)[0][1] == IDLE
 
 
-def test_lightning_holds_back_the_dash_through_the_launch(monkeypatch):
-    assert of_demeter(monkeypatch, (400.0, 0.0), (0.4,), busy="_lightning_drawn")[0][1] == IDLE
+def spent(policy):
+    policy._dash_wait, policy._dash_at = 9, 0.0
 
 
-def test_a_chilled_hero_reckons_with_the_short_dash():
-    clear = Floor().terrain_step_clear
-    args = (0.0, 0.0), (400.0, 0.0), 0.09, clear
-    whole, short = (theseus_spin.through(*args, length)[0] for length in (300.0, 90.0))
-    assert whole >= theseus_spin.OUT > short
+def lightning(policy):
+    policy._lightning_drawn = True
+
+
+def just_dashed(policy):
+    policy._previous_button = DASH
+
+
+@pytest.mark.parametrize("options", [
+    {"prepare": lightning}, {"prepare": spent}, {"prepare": just_dashed}, {"late": True},
+    {"busy": (heuristic._RangedZone((0.0, 0.0), 60.0),)},  # he stands in another attack
+], ids=["lightning", "dash spent", "dash just pressed", "wind-up seen late", "another attack"])
+def test_what_holds_back_the_dash_through_the_launch(monkeypatch, options):
+    assert of_demeter(monkeypatch, EAST, (0.4,), **options)[0][1] == IDLE
+    # Nor does he walk towards a dash that he can not have.
+    asked = []
+    monkeypatch.setattr(theseus_spin, "through_walk", lambda *args, **known: asked.append(args) or 0.0)
+    of_demeter(monkeypatch, EAST, (0.2,), **options)
+    assert not asked
+
+
+def test_it_does_not_land_in_another_attack_or_beside_asterius(monkeypatch):
+    plain = of_demeter(monkeypatch, EAST, (0.4,))[0]
+    dx, dy = combat_direction(plain[0] - 1)
+    end = 300 * dx, 300 * dy
+    other = heuristic._RangedZone(end, 90.0)
+    assert of_demeter(monkeypatch, EAST, (0.4,), busy=(other,))[0] != plain
+
+    def bull_there(policy):
+        judge = policy._dash_off_the_pair
+        bull = {"id": 7, "name": "Minotaur", "x": end[0], "y": end[1], "hpFrac": 0.8}
+        monkeypatch.setattr(policy, "_dash_off_the_pair",
+                            lambda obs, position, **options: judge(obs | {"enemies": [bull]}, position, **options))
+    assert of_demeter(monkeypatch, EAST, (0.4,), prepare=bull_there)[0] != plain
+
+
+def test_he_walks_to_where_a_dash_through_the_launch_gets_out(monkeypatch):
+    """Without the walk's plan he would go the ordinary way, and the plan's way is another one."""
+    clear = Floor(-200.0, 200.0).terrain_step_clear
+
+    def walk(known):
+        return of_demeter(monkeypatch, (200.0, -150.0), (0.1,), -200.0, 200.0, known=known)[0][0]
+
+    planned = {move: theseus_spin.through_walk((0.0, 0.0), (200.0, -150.0), move, 0.39, clear) for move in range(1, 9)}
+    assert walk(True) != walk(False) and planned[walk(True)] > planned[walk(False)]
+
+
+OPEN = Floor().terrain_step_clear
+
+
+def through_at(start, left=0.09, length=300.0):
+    return theseus_spin.through((0.0, 0.0), start, left, OPEN, length)[0]
+
+
+def test_both_strikes_and_both_ends_of_the_lunge_count(monkeypatch):
+    starts = (380.0, 0.0), (120.0, 0.0), (200.0, 150.0)
+
+    def free(name=None, value=None):
+        with monkeypatch.context() as patch:
+            if name:
+                patch.setattr(theseus_spin, name, value)
+            return [through_at(start) for start in starts]
+
+    both, first, second = free(), free("STRIKES", (0.2,)), free("STRIKES", (0.4,))
+    assert all(whole <= min(ones) + 1e-9 for whole, *ones in zip(both, first, second))
+    assert any(a < b - 0.01 for a, b in zip(both, first)) and any(a < b - 0.01 for a, b in zip(both, second))
+    assert min(first) < theseus_spin.ENOUGH and min(second) < theseus_spin.ENOUGH
+    assert any(a < b - 0.01 for a, b in zip(both, free("BODY", -999.0)))
+
+
+def test_the_cold_that_strikes_again_shortens_the_walk_after_the_dash(monkeypatch):
+    planned = through_at((250.0, 100.0))
+    monkeypatch.setattr(theseus_spin, "TICK", 9.0)
+    assert through_at((250.0, 100.0)) > planned + 0.05
+
+
+def test_a_chilled_hero_reckons_with_the_short_dash_and_walk():
+    assert through_at(EAST) >= theseus_spin.OUT > through_at(EAST, length=90.0)
+    args = (0.0, 0.0), (300.0, 0.0), 5, 0.39, OPEN
+    warm, cold = theseus_spin.through_walk(*args), theseus_spin.through_walk(*args, cold=0.25)
+    assert warm > cold + 0.05  # warm again before the dash, but he has come less far
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_no_weapon_ends_the_protection_of_that_dash(monkeypatch, known):
+    """He would swing at Asterius beside him in the decision after the dash."""
+    policy = on_floor(monkeypatch)
+    for clock in (0.0, 0.1, 0.2, 0.3):
+        act(policy, theseus(clock, EAST, math.pi))
+    policy._spin_chill.known = known
+    choose = policy._choose
+
+    def chosen(*args):
+        found = choose(*args)
+        return found if policy._launch_dash or not dashes else (0, ATTACK, 0)
+
+    dashes = []
+    monkeypatch.setattr(policy, "_choose", chosen)
+    buttons = []
+    for clock in (0.4, 0.5, 0.6, 0.7):
+        buttons.append(act(policy, theseus(clock, EAST, math.pi))[1])
+        policy.note_applied_button(buttons[-1])
+        if buttons[-1] == DASH or not known:
+            dashes.append(clock)
+    if known:
+        assert buttons[0] == DASH and ATTACK not in buttons[:3]
+    else:
+        assert ATTACK in buttons[:3]
+
+
+def test_only_a_drawn_health_bar_tells_demeter(monkeypatch):
+    def tells(hud):
+        policy = on_floor(monkeypatch)
+        seen = []
+        observe = policy._spin_chill.observe
+        monkeypatch.setattr(policy._spin_chill, "observe", lambda *args: seen.append(args[2]) or observe(*args))
+        policy.act({"room": {"name": "C_Boss01", "depth": 36, "combat": True}, "hud": hud, "elapsed_frames": 2,
+                    "enemies": [theseus(0.1, EAST, math.pi)], "hero": {"x": 0.0, "y": 0.0, "angle": 0, "hp": 77},
+                    "view": {"x": 0, "y": 0, "halfWidth": 1066, "halfHeight": 600}})
+        return seen[-1]
+    assert tells(True) == 77 and tells(False) is None
+
+
+def test_a_dash_of_his_own_is_told_to_the_chill(monkeypatch):
+    policy, seen = on_floor(monkeypatch), []
+    evaded(policy, 0.0, EAST, math.pi)
+    policy._dash_at = 0.05
+    monkeypatch.setattr(policy._spin_chill, "observe", lambda *args: seen.append(args[4]))
+    evaded(policy, 0.1, EAST, math.pi)
+    assert seen == [0.05]

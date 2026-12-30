@@ -26,13 +26,19 @@ BULL = 220.0  # nearer than this Asterius swings, and holds up whoever walks int
 STRIKES = (0.2, SECOND)
 SPEED = 1350.0  # of the lunge
 # The policy counts on a launch 0.6 s after the wind-up began. It came after 0.48 to
-# 0.5 s in nine spins of ten, else after 0.6 to 0.62 s: a dash ordered so long
-# before the earlier time covers either (0.03 to 0.25 s after its order).
+# 0.5 s in nine spins of ten, else after 0.6 to 0.62 s. A dash covers 0.03 to 0.255 s
+# after its order: ordered so long before the earlier time always that one, and the
+# later one unless it was ordered in the first 0.02 s of this. In the model a shorter
+# window loses more spins than that costs.
 EARLY = 0.11
 THROUGH = (0.04, 0.15)
-OUT = 0.96  # clearance that is enough for it: 447 units off nothing was hit (handoff 326)
+# Clearance that is enough for it. Less than out of reach (0.95), as `through` counts on
+# the worst of all cases, and a blow then costs no more than after the ordinary dash.
+OUT = 0.9
 LEAD = 0.1  # a dash through the launch is ordered about so long before it
 COLD_WALK, COLD_SECONDS = 168.0, 1.0
+TICK = 0.25  # so long after the launch the cold strikes again, and no dash through the launch covers that
+AWAY = 5.0  # not looked at for so long: another fight
 _PARTS = (1.0, 0.75, 0.5, 0.25)
 
 
@@ -105,7 +111,8 @@ def after_walk(position, origin, move, left, clear, best=0.0):
 
 class Chill:
     """The cold of Theseus' god, as the hero's health bar shows it: his spin's
-    launch costs 1 to 3 health at once, with Demeter alone."""
+    launch costs 1 to 3 health at once, with Demeter alone. Dionysus' poison can
+    look the same once, so a launch that costs nothing takes it back."""
 
     def __init__(self) -> None:
         self._visit = None
@@ -115,15 +122,32 @@ class Chill:
         self.known = False  # his god is Demeter
         self._hp = self._now = None
         self._small = -math.inf  # the last small loss: poison takes one a second
+        self._launch = None  # the launch now looked at, and whether it could cost nothing and has so far
+        self._free = False
         self.until, self.dash = -math.inf, 1.0  # the cold's end, and the share of a dash left in it
 
     def observe(self, visit, now, hp, launch, dashed) -> None:
-        """`launch`: when he was seen to launch a spin, else None; `dashed`: the order of the last dash."""
-        if visit != self._visit or self._now is not None and now < self._now:
+        """`hp`: as drawn, else None; `launch`: when he was seen to launch a spin,
+        else None; `dashed`: the order of the last dash."""
+        if visit != self._visit or self._now is not None and not 0 <= now - self._now < AWAY:
             self._visit = visit
             self.clear()
-        lost = self._hp - hp if self._hp is not None and hp is not None else 0
+        lost = self._hp - hp if self._hp is not None and hp is not None else None
+        before = self._now
         self._hp, self._now = hp, now
+        if launch is not None and (self._launch is None or abs(launch - self._launch) > 0.3):
+            # Only with a look before it, and no dash that kept the cold off.
+            self._launch = launch
+            self._free = before is not None and before <= launch + 0.02 and not 0 <= launch - dashed <= 0.27
+        if self._launch is not None:
+            self._free = self._free and lost == 0
+            if now - self._launch >= STRIKES[0]:
+                if self._free:
+                    self.known = False
+                self._launch = None if launch is None else self._launch
+                self._free = False
+        if not lost or lost < 0:
+            lost = 0
         if 0 < lost <= 3 and launch is not None and 0 <= now - launch <= STRIKES[0] and not 0.8 < now - self._small < 1.2:
             self.known = True
         if 0 < lost <= 6:
@@ -143,13 +167,16 @@ class Chill:
         return DASH * (self.dash if self.until > now else 1.0)
 
 
-def through(position, origin, left, clear, length, best=0.0):
+def through(position, origin, left, clear, length, best=0.0, allowed=None):
     """The best dash ordered now, `left` seconds before the launch: its clearance
     at the worse of the two strikes, from where the walk on along it has led him
-    by then, and its heading (0: none better than `best`)."""
+    by then, and its heading (0: none better than `best`). `allowed`: whether a
+    heading may be taken at all."""
     def way(seconds):
+        walk = max(0.0, seconds - DASH_LAG - DASH_SECONDS)
+        cold = min(walk, max(0.0, seconds - left - TICK))
         return (length * min(1.0, max(0.0, seconds - DASH_LAG) / DASH_SECONDS)
-                + WALK * max(0.0, seconds - DASH_LAG - DASH_SECONDS))
+                + WALK * (walk - cold) + COLD_WALK * cold)
 
     def worst(move, clear):
         launch = reach(position, move, way(left), clear)
@@ -170,7 +197,7 @@ def through(position, origin, left, clear, length, best=0.0):
     for free, move in sorted(((worst(move, lambda *_: True), move) for move in range(1, AIM_SECTORS + 1)), reverse=True):
         if free <= best:
             break
-        if (free := worst(move, clear)) > best:
+        if (allowed is None or allowed(move)) and (free := worst(move, clear)) > best:
             best, heading = free, move
     return best, heading
 
