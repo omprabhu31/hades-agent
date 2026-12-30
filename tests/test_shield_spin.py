@@ -118,6 +118,52 @@ def test_a_short_pose_first_seen_late_does_not_start_a_second_chain():
     assert not policy._shield_spins
 
 
+def test_the_spin_pose_uses_a_recent_visible_punch_when_its_windup_was_missed():
+    # There was no decision during the punch pose (live140, C_MiniBoss02).
+    policy = HeuristicPolicy(infer_stalls=False)
+    act(policy, shade(0.69), at=(200, 0))
+    _, button, _ = act(policy, shade(0.79), at=(200, 0))
+    chain = policy._shield_spins[1]
+    assert chain.punch == pytest.approx(policy._game_now - 0.24)
+    assert button == DASH
+    act(policy, shade(0.89), at=(200, 0))
+    assert policy._shield_spins[1].spin is not None
+
+
+def test_a_pose_that_lasts_was_a_punch_after_another_attack():
+    """Reviews: a wrong guess must not hide the real punch and its spin."""
+    policy = HeuristicPolicy(infer_stalls=False)
+
+    def look(clock):
+        # An unrelated launch at 0, a punch wound up from 0.21, launched at 0.76.
+        row = dict(shade(0.0))
+        launched = clock >= 0.76
+        row["firedAgo"] = clock - 0.76 if launched else clock
+        if clock >= 0.21 and not launched:
+            row["windup"] = {"name": "ShadeShield_AttackCharge", "ago": clock - 0.21}
+        else:
+            row.pop("windup", None)
+        return row
+
+    for clock in (0.05, 0.15, 0.25):
+        act(policy, look(clock), at=(200, 0))
+    assert policy._shield_spins[1].guessed
+    for clock in (0.35, 0.45, 0.55, 0.65, 0.75):
+        act(policy, look(clock), at=(200, 0))
+        assert policy._shield_spins[1].punch is None and 1 not in policy._shield_rests
+    act(policy, look(0.85), at=(200, 0))
+    chain = policy._shield_spins[1]
+    assert not chain.guessed and chain.punch == pytest.approx(policy._game_now - 0.09)
+
+
+def test_the_short_pose_without_a_visible_launch_remains_tentative():
+    policy = HeuristicPolicy(infer_stalls=False)
+    act(policy, shade(0.69), at=(200, 0), view=-1500)
+    _, button, _ = act(policy, shade(0.79), at=(200, 0))
+    assert policy._shield_spins[1].punch is None
+    assert button != DASH
+
+
 def test_an_earlier_ballista_bolt_keeps_its_escape():
     policy = HeuristicPolicy(infer_stalls=False)
     for clock in (0.01, 0.16, 0.31, 0.46, 0.61):
