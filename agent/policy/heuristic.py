@@ -8366,7 +8366,9 @@ class HeuristicPolicy:
         if not self._in_styx() or position is None:
             return [], False
         self._puddles.observe(_room_visit(obs), self._game_now, position, bool(hero.get("poisoned")),
-                              visible_hud(obs).get("hp"), obs.get("enemies"), self._cue_view.lost_sight)
+                              visible_hud(obs).get("hp"),
+                              # Before the bridge's first picture a launch may be of a brute he has never seen.
+                              obs.get("enemies") if self._cue_view.pictured else (), self._cue_view.lost_sight)
         self._gas.observe(_room_visit(obs), self._game_now, obs.get("traps"))
         pools = self._pools_near(obs, hero, position)
         shaken = not pools  # else the way to a pool comes first
