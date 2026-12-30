@@ -20,6 +20,17 @@ MAX_GAP_FRAMES = 10  # A skipped transition or long observation gap breaks the e
 # from where the stall began, 8 units ignores knockback and still sees a walk
 # within two frames.
 POSE_TOLERANCE = 8.0
+# He faces the way he is told to walk, also against a wall. When the game missed
+# the release of a key, its opposite cancels: he then keeps facing another way
+# whatever is ordered. In live140 about half a second of input was lost, with
+# the release of "up" in it: "down" then did nothing, and lava and the Hydra took
+# all his health and three Death Defiances, while dashes and burns passed for
+# responses (handoff 383). An attack or a cast turns him to its aim for a moment
+# only.
+FACING = {"right": 0, "up_right": 27, "up": 90, "up_left": 153, "left": 180, "down_left": 207, "down": 270,
+          "down_right": 333}
+FACING_TOLERANCE = 40.0
+STUCK_KEY_FRAMES = 24  # 1.2 game seconds; recorded play without a stuck key stays below (handoff 383)
 COMBAT_BUTTONS = frozenset({"attack", "special", "cast", "dash", "call"})
 # Only fires that a button press causes are a response. The hero's fire ledger
 # also holds automatic fires with no input: RubbleFall (RoomPresentation.lua
@@ -96,6 +107,31 @@ REPEATS_WHEN_HELD = frozenset({"FistWeapon", "GunWeapon"})
 REPEATING_SWORD_TRAITS = frozenset({"SwordTwoComboTrait"})
 
 
+class FacingCheck:
+    """Notice that he keeps facing away from every heading he is given."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self._since = self._last = None
+
+    def update(self, frame, movement, angle):
+        """`angle` is his facing at `frame`, after `movement` was ordered.
+        True once it has been wrong for STUCK_KEY_FRAMES on end."""
+        if (movement is None or self._last is not None and not 0 <= frame - self._last <= MAX_GAP_FRAMES
+                or abs((angle - FACING[movement] + 180) % 360 - 180) <= FACING_TOLERANCE):
+            self.reset()
+            return False
+        self._last = frame
+        if self._since is None:
+            self._since = frame
+        if frame - self._since < STUCK_KEY_FRAMES:
+            return False
+        self.reset()
+        return True
+
+
 class CombatInputWatchdog:
     """Track the response to submitted actions, independently of the policy.
 
@@ -105,15 +141,19 @@ class CombatInputWatchdog:
 
     @property
     def recovering(self):
-        return self._stage != 0
+        return self._stage != 0 or self.freed_keys
 
     def __init__(self, controller, focus, log):
         self.controller = controller
         self.focus = focus
         self.log = log
+        self._facing = FacingCheck()
         self.reset()
 
     def reset(self):
+        self._facing.reset()
+        self.freed_keys = False  # the last check released everything and pressed the movement keys
+        self._ordered = None  # the last heading asked for, also when it was a pulse
         self._stage = 0
         self._applied = None  # the action the controller holds now, neutral or not
         self._previous = None
@@ -130,6 +170,7 @@ class CombatInputWatchdog:
         self._challenged_at = None
 
     def send(self, action, message, *, event="action", pulse=None, reason=None, spent=None):
+        self.freed_keys = False
         if self._previous is not None:
             self.check(message, recover=False)
         parts = None if spent is None else spent()  # read before the keys: a pulse holds them for a while
@@ -150,6 +191,7 @@ class CombatInputWatchdog:
             if parts[4:] and parts[4] is not None:
                 fields["thought_cpu"] = round(parts[4], 3)  # of the first, its own computing (handoff 323)
         self.log(event, **fields)
+        self._ordered = action.movement
         applied = action if pulse is None else Action()
         # Presses are measured against what the controller held until now, so
         # a release by a neutral decision makes the next request a new press
@@ -215,6 +257,17 @@ class CombatInputWatchdog:
             # recovery already under way (review round 3): the next request
             # opens a new window at the current stage.
             self._clear_window()
+            return None
+        if recover and self._facing.update(sample[0], self._ordered, sample[2][2]):
+            # The game holds a key that this class has released: free them all,
+            # as after a pause. The next decision presses its own again. The
+            # steps below go on from where they were: if this does not help,
+            # they must still come to the refocus and the stop.
+            self.log("stuck_key", frame=sample[0], room=sample[1], movement=self._ordered, facing=sample[2][2])
+            self.controller.resync()
+            self._applied = Action()  # nothing is held now
+            self._held_attack = False
+            self.freed_keys = True
             return None
         if self._since is None:
             return None  # nothing requested since the gap

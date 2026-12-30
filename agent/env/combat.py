@@ -987,6 +987,8 @@ class HadesCombatEnv(gym.Env):
             outcome = None if after is None else _outcome(before, after)
             if after is not None and outcome is None and self.input_watchdog is not None:
                 input_error = self.input_watchdog.check(after.message)
+                if self.input_watchdog.freed_keys:
+                    self._held_heading = 0  # nothing is held any more (handoff 383)
                 if input_error is not None:
                     outcome = "input_lost"
 
