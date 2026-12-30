@@ -322,8 +322,8 @@ def test_no_side_roar_is_due_without_a_known_end_near_him(ages, change):
 
 @pytest.mark.parametrize("ages, axis", [((0.05, 0.09), 200), ((0.05, 0.02), 230)])
 def test_a_volleys_wave_flies_along_the_facing_seen_closest_to_its_launch(ages, axis):
-    """The head turns on once a shot has left. The decisions are 0.1 s apart: the second shot
-    left 0.01 s after the one before, or 0.02 s before this one."""
+    """The head turns on once a shot has left. The second shot left just before the
+    decision before, or 0.02 s before this one."""
     policy = HeuristicPolicy()
     main_roar(policy, (0, 200), ages, angles=(200, 230))
     assert math.degrees(policy._hydra_roars[-1].axis) == pytest.approx(axis)

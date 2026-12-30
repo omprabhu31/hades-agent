@@ -1,5 +1,5 @@
 # 363: the Hydra's side heads' Roars before they leave, and the way a volley's waves fly
-Status: IN REVIEW
+Status: DONE (merged; live check open)
 Owner: Claude (implementer); analysis 348 (`runtime/analysis/348/report.md`)
 ## Goal
 Fewer hits by the Hydra's Roars, without fewer swings at the heads.
@@ -31,21 +31,23 @@ Open-loop replay on the present code: recorded sights and inputs, `ShotView` as 
 - `tests/test_hydra_roar.py`: 62 passed; two of the new tests fail on the old code, one for each change, and the others guard the limits. Six deliberate faults in the new lines are each caught. The helper `main_roar` there now lets the head face its first shot's way during the pose too, and the case that no side head's Roar is due now names a Dartmaker.
 - The ten test files on the Hydra, its darts and its rocks: 237 passed, 1 failed. The failure is there without this change too (see Open). pyflakes is clean.
 ## Live check
-From the launches and the damage in the log (`bars.py`); the dashes on to lava from a replay (`replay.py`, `score.py`).
+The first row from the log (`denom.py`), the others from a replay (`replay.py`, then `score.py` and `facing.py`). Between pass and revert: count on.
 
 | | Base | Pass | Revert |
 | --- | --- | --- | --- |
-| Side heads' Roars with him within 200 units at the last sight 0.25 to 0.40 s before they leave (a dash takes him away after that): share that hits, after at least 20 | 12 of 40 (30%); live130 to live133 4 of 14 | at most 15% | 30% or more |
+| Side heads' Roars with him within 200 units at the last sight 0.25 to 0.40 s before they leave (a dash takes him away after that): share that hits, after at least 30 | 12 of 40 (30%); live130 to live133 4 of 14 | at most 15% | 30% or more |
 | Dashes for a side head's due Roar on to lava | 0 | 0 | any |
 | Waves of `HydraRoarVolleyLeft` and `Right` over 10 degrees off what the policy took, after at least 100 (`facing.py`) | 93 of 225; in the replay 17 | at most 15% | 30% or more |
-| Swings a minute in fights with a side Wavemaker, and with the main one | live130 to live133: 49.3 and 50.9 | not more than 5% lower | 10% lower or more |
+| Due side Roars he dashes for that never leave although the head lives, after at least 15 | 0 of 14 | at most 5% | more than 20% |
 
-Hits by the volleys are for information only: 28 of 398 launched, but 12 of 244 in live124 and live126 and 16 of 154 in live130 and live131, too uneven to judge by. The main Wavemaker came in 5 of 28 fights, so its check will take many sessions. Swings a minute differ much between fights and weapons (live121 to live129: 64.1 and 100.4), so compare fights with the sword only and do not judge by one or two.
+Hits by the volleys are for information only: 28 of 398 launched, but 12 of 244 in live124 and live126 and 16 of 154 in live130 and live131, too uneven to judge by. The main Wavemaker came in 5 of 28 fights, so its check will take many sessions. Swings a minute in the Hydra's room are for information only: with the sword they range from 31 to 61 a visit without any change. Hits by the volleys are for information only: 28 of 398 launched, but 12 of 244 in live124 and live126 and 16 of 154 in live130 and live131, too uneven to judge by. The main Wavemaker came in 5 of 28 fights, so its check will take many sessions. Swings a minute differ much between fights and weapons (live121 to live129: 64.1 and 100.4), so compare fights with the sword only and do not judge by one or two.
 ## Open
 - Two of the five side-head hits newly crossed have their dash only 0.10 s before the hit; the delay of an input may undo them.
-- The first shot of a volley is still often wrong: 9 of 20 over 10 degrees off (13 before); the later ones 9 of 211 (83 before).
+- The Hydra's darts are not among what a dash out of a Roar looks at. Older than this change; none came near the 11 new dashes.
+- The first shot of a volley (all three kinds) is still often wrong: 9 of 20 over 10 degrees off (13 before); the later ones 9 of 211 (83 before).
 - The replay keeps his recorded path. It can't show whether a dash ends in another attack, so the figures are upper bounds.
 - A head slowed by Demeter's Chill may hold its pose for longer than 1.1 s; the dash would then come too early. Not measured.
 - A volley's direction from a straight line between the two facings leaves 6 of 225 waves over 10 degrees off, against 17, but is 1.3 degrees off in the median, against 0. Not built.
 ## Reviews
 1. A Claude session (`runtime/analysis/363/review-claude/`): merge after fixes. No fault in the code. The live check left out the Roars he avoids, and its mark for the main head had been met without the change; both rewritten. A test for an old facing added.
+2. Antigravity: merge after fixes. No fault in the code; the live check's scripts, its gap between pass and revert, the noise of swings a minute and the missing guard against dashes for a Roar that never comes. All worked in.
