@@ -28,8 +28,8 @@ Open-loop replay on the present code: recorded sights and inputs, `ShotView` as 
 - **Side heads:** 16 Roars were due and 14 left. The other two heads died in the wind-up, at 2 and 4% health; one of them drew a dash that was not needed. Of the 6 due Roars that hit, 5 now have the dash. In the sixth (live132, 1058.83) the dash was ready but none was asked for; 348 puts it down to there being no safe landing.
 - **Main head:** waves of the Left and Right volleys over 10 degrees off: 93 of 225 before, 17 after. Over all its Roars 103 of 271 before, 22 after.
 - live133, which 348 had not seen: 2 more of its 6 side Roar hits crossed.
-- `tests/test_hydra_roar.py`: 62 passed; two of the new tests fail on the old code, one for each change, and the others guard the limits. Six deliberate faults in the new lines are each caught. The helper `main_roar` there now lets the head face its first shot's way during the pose too, and the case that no side head's Roar is due now names a Dartmaker.
-- The ten test files on the Hydra, its darts and its rocks: 237 passed, 1 failed. The failure is there without this change too (see Open). pyflakes is clean.
+- `tests/test_hydra_roar.py`: 63 passed; two of the new tests fail on the old code, one for each change, and the others guard the limits. Six deliberate faults in the new lines are each caught. The helper `main_roar` there now lets the head face its first shot's way during the pose too, and the case that no side head's Roar is due now names a Dartmaker.
+- The ten test files on the Hydra, its darts and its rocks: 237 passed, 1 failed. The failure was a test that 357 had left behind; corrected on `integration`. pyflakes is clean.
 ## Live check
 The first row from the log (`denom.py`), the others from a replay (`replay.py`, then `score.py` and `facing.py`). Between pass and revert: count on.
 
@@ -40,7 +40,7 @@ The first row from the log (`denom.py`), the others from a replay (`replay.py`, 
 | Waves of `HydraRoarVolleyLeft` and `Right` over 10 degrees off what the policy took, after at least 100 (`facing.py`) | 93 of 225; in the replay 17 | at most 15% | 30% or more |
 | Due side Roars he dashes for that never leave although the head lives, after at least 15 | 0 of 14 | at most 5% | more than 20% |
 
-Hits by the volleys are for information only: 28 of 398 launched, but 12 of 244 in live124 and live126 and 16 of 154 in live130 and live131, too uneven to judge by. The main Wavemaker came in 5 of 28 fights, so its check will take many sessions. Swings a minute in the Hydra's room are for information only: with the sword they range from 31 to 61 a visit without any change. Hits by the volleys are for information only: 28 of 398 launched, but 12 of 244 in live124 and live126 and 16 of 154 in live130 and live131, too uneven to judge by. The main Wavemaker came in 5 of 28 fights, so its check will take many sessions. Swings a minute differ much between fights and weapons (live121 to live129: 64.1 and 100.4), so compare fights with the sword only and do not judge by one or two.
+Hits by the volleys are for information only: 28 of 398 launched, but 12 of 244 in live124 and live126 and 16 of 154 in live130 and live131, too uneven to judge by. The main Wavemaker came in 5 of 28 fights, so its check will take many sessions. Swings a minute in the Hydra's room are for information only: with the sword they range from 31 to 61 a visit without any change.
 ## Open
 - Two of the five side-head hits newly crossed have their dash only 0.10 s before the hit; the delay of an input may undo them.
 - The Hydra's darts are not among what a dash out of a Roar looks at. Older than this change; none came near the 11 new dashes.
