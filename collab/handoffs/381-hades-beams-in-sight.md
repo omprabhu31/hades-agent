@@ -1,5 +1,5 @@
 # 381: Hades' turning beams with him in sight
-Status: IN PROGRESS
+Status: BUILT (not yet reviewed; live check open)
 Owner: Claude (a session: analysis, patch), Claude lead
 ## Goal
 Hades' turning beams hit him clearly less often while Hades is in the picture.
@@ -14,3 +14,55 @@ He walks round with the beams, in the middle of a gap wide enough for him, or da
 ## Acceptance
 Cause of each of the nine hits; the smallest change; unit tests; a replay over the recorded fights with Hades (which decisions change); a what-if with its assumptions; a live check with pass and revert marks. Only `obs`, never `info`.
 ## Report
+**No single cause for all nine; two faults in the policy explain four hits.** Both are mended; in the model that surely saves the two of fault A, mostly the first of B, and the second of B only if he goes the right way early. Files: `agent/policy/styx.py` (`_wound_up`, `_beams`), `tests/test_styx_fights.py`. Scripts and results: `runtime/analysis/381/`.
+
+### Cause of each hit (decisions replayed on the recorded looks)
+| Hits | HP | What the policy knew and chose | Last word | A safe move? | Cause |
+|---|---|---|---|---|---|
+| live138 2368.79 (fan) | 14 | Three beams, right place. At 2368.42 the beam was 94 units off, his zone 83: clear, so he stood (a walk to Hades was refused) | none for 0.37 s | Probably, a walk round at 2368.42, had it been held through the stall; not shown: the model, with the same stall, still burns once or twice | **Stall**: no decision for 0.37 s |
+| live138 2369.48, 2369.59 | 28 | Same: clear at 2369.20, stood; next decision 0.26 s later with the beam on him, then the right walk, too late | none, then the beam step | Yes, a walk down from 2369.10 (no burn in the model) | **Stall**: 0.26 s |
+| live138 2473.58, 2473.69 | 28 | **Took eighteen beams for three**: Hades' bar read 0 and `self._hp or 1.0` made that a full one. It saw itself outside the fan | `_round_the_beams`, round Hades at 150 to 290 units | Yes, up to 0.5 s after the launch (no burn in the model from 0.1, 0.3 and 0.5 s; two from 0.6 s) | **Fault A** |
+| live139 5723.33, 5723.43 | 40 | Poseidon's Call, pressed 0.51 s after the launch, carried him to Hades. A dash was ordered at 5722.92, in the last 0.4 s of the surge (`_CALL_SHIELD_MARGIN`); the surge went on, and that dash counted as spent | the Call, then the beam step | Not tested: the model has no Calls. He was 280 to 405 units off, where the gaps are narrow, without a dash | **The Call** |
+| live139 5731.27 | 20 | Eighteen beams, right place. It widened each beam to both sides alike, so the best way was straight outwards (up left, twice), then a dash the same way at 5731.00 | the beam step and its dash | Yes in most runs: from 0.55, 0.75, 0.85 and 0.95 s no burn, from 0.65 s two (old code: 1, 1, 0, 0 and 1) | **Fault B** |
+| live139 5739.68 | 20 | The same: seven walks outwards while the beam came from 83 to 7 units; the dash 0.01 s before the hit | the beam step | Only early: no burn when the new rule decides from 0.05, 0.25 or 0.35 s; from 0.45 to 0.95 s one or two (old code from 0.55 s on: 2 to 6) | **Fault B** |
+
+No swing, cast or other dodge had the last word before any hit. "Stall": the bridge's looks went on, but no order was sent, and the policy itself thought for 4 ms; why is not known.
+
+### The change
+- **A**: a bar at 0 counts as a bar at 0, for beams only (kind, and time of the launch).
+- **B**: the beams turn after him, so the room for that now lies on the side they turn to, over 0.3 s (`_BEAM_LEAD`, already there), not on both sides over one decision. So the way out leads round with them.
+- The **dash** keeps its old measure, a beam that is there before his next step. With the longer look for both he spent it on beams he was already outwalking.
+- Hard rule 5: Hades' drawn facing, his bar, the hero's place and the known rate of turning; nothing from `info`.
+
+### Checks
+- **Tests**: 9 new cases; 5 of them fail on the old code, the other 4 pin what already held. The 13 test files that name the Styx or D_Boss01: 882 passed. Pyflakes clean on both files. The full suite was not run.
+- **Replay**, all 31 casts of the eight fights with any since live121 (live124 and live126 have none): 484 of 2,434 decisions differ, 482 of them with beams wound up or out. The other two come 0.2 to 0.3 s after the beams' end, through what the policy remembers of its last decisions.
+- **Time per decision** in a cast: median 0.28 ms before, 0.27 after; 95 % below 0.76 and 0.65.
+- **What-if** (`whatif.py`), each cast from five moments (0 to 1.2 s after the launch). Assumed: 540 units/s, a new heading after 0.03 s, a dash of 320 units over three decisions (live139) protecting from 0.05 to 0.29 s, decisions when recorded, a burn each 0.1 s within 31 units of a beam, no pillars, no Calls.
+
+| | Burns, old to new | Dashes |
+|---|---|---|
+| live121, live125, live138, live139 (worked on) | 312 to 185 | 209 to 104 |
+| live128, live131, live134, live136 (kept aside) | 108 to 27 | 82 to 36 |
+
+  By cast 22 better, 5 the same, 4 worse. Worse: live125's last (30 to 53; the log has a stall of 1.1 s there, which the model fills with burns), live138's fan (31 to 35, with its stalls), and two by one burn. live121's second cast, close to Hades, stays as bad as it was (23 to 22).
+  The model burns too much: on the recorded paths about a third of the looks on a beam came with a real hit. Only the direction counts. The fights kept aside were run once with an earlier form of B; the split of walk and dash was then found on live125 and live138 only.
+- **Other blows** in the what-if: rings that hit 10 and 10; looks inside the urns' hands 153 and 169; looks within 435 units of Hades after 2.6 s 78 and 110 of 3,277, so he is a little more often in reach of the next swing; presses 42 and 44.
+- **The repository's own model** (`tests/offline_hades_fight.py`, not used for tuning, same seeds), HP a minute:
+
+| | Beam | All | Others |
+|---|---|---|---|
+| Second bar from half, eighteen beams, 120 seeds | 632.0, -308.2 (SE 31.2) | 1040.7, -314.1 (32.0) | each within 1.3 SE of none |
+| Second bar from full, 80 seeds | 255.8, -76.5 (14.7) | 585.4, -75.1 (15.2) | thrust 20.6, +2.2 (1.0); the rest within 0.7 SE |
+
+### Live check
+Count casts of beams with at least one beam hit, whatever the cause. Base: 10 of 31 casts (23 hits) in eight fights.
+- **Pass**: at most 1 of the next 12 casts. Unchanged code would do that about 7 times in 100.
+- **Revert**: 6 or more of 12, or clearly more hits by swings within 1 s after a cast's end than before.
+- Told separately: hits after a gap of more than 0.2 s between decisions, and after a Call; this change does not touch their causes.
+
+### Open
+- **The Call**: in the last 0.4 s of Poseidon's surge the policy orders a dash that does not come and then counts as spent. It also steers into Hades while his beams are out. Seen once (40 HP); the code is not only for beams, so it is left alone.
+- **The stalls** cost 42 HP. Over 0.2 s between decisions: 4 times in live138's casts, once each in live125's and live131's, never in the other five fights.
+- **`self._hp or 1.0`** also stands in the times of his other blows (`_wound_up`, `_blows`): with his bar at 0 they are expected a fifth too late. Left, as this handoff is for beams only.
+- Close to Hades, inside 340 units, nothing has changed.

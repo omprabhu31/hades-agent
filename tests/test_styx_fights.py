@@ -1335,3 +1335,67 @@ def test_beams_seen_without_a_drawn_facing_turn_on_too():
     assert math.degrees(abs(beams.axis)) == pytest.approx(22.5 * (watch.now - since))
     watch(row | {"angle": 60.0}, at=(0.0, -500.0))
     assert beams.axis == math.radians(60)  # drawn again: that counts
+
+
+def beams_out(at, turned, hp=0.3, place=(0.0, 0.0), since=0.5):
+    """Hades' beams, out for that long; the nearest is `turned` degrees behind the hero, going round to him."""
+    watch = Watch()
+    towards = math.degrees(math.atan2(place[1] - at[1], at[0] - place[0]))
+    row = unit(at=place, angle=towards - turned, hpFrac=hp)
+    launch = 1.2 if hp <= 0.5 else 2.0
+    watch(row | {"windup": {"kind": "pose", "name": "HadesBattleCastBeam_Start", "ago": launch - 0.05}}, at=at)
+    for tick in range(round(since / STEP) + 1):
+        found = watch(row | {"firedAgo": round(tick * STEP + 0.05, 2)}, at=at)
+    return watch, found
+
+
+@pytest.mark.parametrize("hp, ways", [(0.3, 18), (0.0, 18), (0.51, 3)])
+def test_his_bar_at_nothing_still_means_eighteen_beams(hp, ways):
+    # live138: his bar read 0, the policy took the beams for three and walked through them.
+    watch, (zones, _) = beams_out((600.0, 0.0), 8.0, hp=hp)
+    assert watch.fights.attacks[1].all_round == (ways == 18)
+    assert len(zones[0].normals) == ways
+
+
+def test_the_room_beside_a_beam_is_on_the_side_it_turns_to():
+    _, (zones, _) = beams_out((600.0, 0.0), 10.0)
+
+    def free(degrees):  # from the beam behind him, the way they turn
+        on = math.radians(-10.0 + degrees)
+        at = 600.0 * math.cos(on), -600.0 * math.sin(on)
+        return zones[0].clearance(at, at) >= 1
+    assert not free(8.0) and free(20.0 - 7.0)
+
+
+@pytest.mark.parametrize("side", [1, -1])
+@pytest.mark.parametrize("behind", [101.0, 8.0])
+def test_he_walks_round_with_the_beams_and_not_straight_outwards(side, behind):
+    # live139 (5731.0 and 5739.5): in the gap with a beam close behind, he walked and dashed outwards until it was on him.
+    policy, (x, y) = HeuristicPolicy(infer_stalls=False), (430.0, 0.0)
+    angle, near = -side * behind, []
+    for tick in range(38):
+        clock = tick * STEP
+        since = clock - 1.2
+        row = unit(at=(0.0, 0.0), angle=angle % 360, hpFrac=0.3, **(
+            {"pose": "HadesBattleCastBeam_Start", "ago": clock} if since < 0 else {"firedAgo": round(since, 2)}))
+        move, button, _ = act(policy, row, at=(x, y))
+        if since < 0.3:
+            continue  # he starts from there
+        if move:
+            ux, uy = combat_direction(move - 1)
+            reach = 150.0 if button == DASH else 54.0
+            x, y = x + ux * reach, y + uy * reach
+        off = math.remainder(math.degrees(math.atan2(-y, x)) - angle, 360)
+        angle += math.copysign(min(abs(off), 2.25), off)
+        spoke = math.remainder(math.degrees(math.atan2(-y, x)) - angle, 20)
+        if since < 3.0:
+            near.append(math.hypot(x, y) * math.sin(math.radians(abs(spoke))))
+    assert min(near) > 31
+
+
+def test_the_longer_look_ahead_steers_his_walk_and_does_not_spend_the_dash():
+    # 800 units off, a beam 7 degrees behind him is there in 0.3 s, not before his next step.
+    _, (zones, urgent) = beams_out((800.0, 0.0), 7.0)
+    assert zones[0].clearance((800.0, 0.0), (800.0, 0.0)) < 1 and not urgent
+    _, (zones, urgent) = beams_out((800.0, 0.0), 4.0)
+    assert urgent

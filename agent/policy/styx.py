@@ -200,7 +200,8 @@ class StyxFights:
         facing = math.radians(unit["angle"]) if unit.get("angle") is not None else axis
         if name == HADES and cue in _HADES:
             kind, wait = _HADES[cue]
-            all_round = kind == "beam" and (self._hp or 1.0) <= 0.5
+            # His bar can read 0 while he still fights: then too all eighteen come (handoff 381).
+            all_round = kind == "beam" and self._hp is not None and self._hp <= 0.5
             if all_round:
                 wait = _BEAM_ALL_ROUND
             if kind == "spin" and now - self._arc_at < 1.2:
@@ -209,7 +210,7 @@ class StyxFights:
                 axis = facing
                 if now - self._combo_at < 0.8:
                     wait = _CHAINED_THRUST
-            if self._second and (self._hp or 1.0) <= 0.5:
+            if self._second and (all_round or (self._hp or 1.0) <= 0.5):
                 wait *= _ENRAGED
             launch = began + wait
             if now - self._back < _BACK + 0.2 and began < self._back + 0.2:
@@ -435,16 +436,28 @@ class StyxFights:
             sweep = distance * _BEAM_TURN * _BEAM_LEAD
             zone = self._zone(attack.place, _BEAM_WIDTH + sweep, ((math.sin(axis), math.cos(axis)),),
                               spread=math.tan(math.radians(30)), forward_reach=2300.0, near=_BEAM_WIDTH + sweep)
+            urgent = zone.clearance(position, position) < 1
         else:
             spokes, apart = (range(18), 20.0) if attack.all_round else ((-1, 0, 1), 30.0)
-            axes = [axis + math.radians(spoke * apart) for spoke in spokes]
-            sweep = distance * (_BEAM_TURN_ALL if attack.all_round else _BEAM_TURN) * step
-            # Room for the turning only as far as the gap allows; never less than the beam itself.
-            width = max(_BEAM_WIDTH, min(_BEAM_WIDTH + sweep, 0.95 * distance * math.sin(math.radians(apart / 2))))
-            zone = self._zone(attack.place, width, tuple((math.sin(on), math.cos(on)) for on in axes),
-                              forward_reach=2300.0)
+            rate = _BEAM_TURN_ALL if attack.all_round else _BEAM_TURN
+
+            def swept(seconds):
+                """What the beams sweep from now on. They turn after him, so all of it lies on one side of each,
+                and the way out leads round with them, not straight outwards (handoff 381)."""
+                turn = min(off, rate * seconds)
+                middle = axis + math.copysign(turn / 2, math.remainder(towards - axis, math.tau))
+                axes = [middle + math.radians(spoke * apart) for spoke in spokes]
+                # Room for the turning only as far as the gap allows; never less than the beam itself.
+                width = max(_BEAM_WIDTH, min(_BEAM_WIDTH + distance * turn / 2,
+                                             0.95 * distance * math.sin(math.radians(apart / 2))))
+                return self._zone(attack.place, width, tuple((math.sin(on), math.cos(on)) for on in axes),
+                                  forward_reach=2300.0)
+
+            # He walks in good time; the dash is for a beam that is there before his next step.
+            zone = swept(max(step, _BEAM_LEAD))
+            urgent = swept(step).clearance(position, position) < 1
         merged = [self._zone(attack.place, _MERGED)] if attack.all_round else []
-        return [zone, *merged], zone.clearance(position, position) < 1
+        return [zone, *merged], urgent
 
     def _ring_ways(self, position, now, step, open_ways, dash_ready_in=lambda seconds: True):
         """The rings on their way to him, and whether to dash now.
