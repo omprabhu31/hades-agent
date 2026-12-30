@@ -72,6 +72,23 @@ def test_dashes_do_not_hide_it(rig):
     assert UP not in rig.in_game
 
 
+def test_input_that_stays_lost_still_ends_the_run(rig, monkeypatch):
+    """Review (Codex): freeing the keys again and again must not hold the
+    refocus and the stop back."""
+    rig.watchdog.focus = lambda: "window"
+    reason, freed = None, 0
+    for frame in range(2, 200, 2):
+        buttons = frozenset({"dash"}) if frame % 8 == 0 else frozenset()
+        rig.watchdog.send(Action("down" if frame % 16 < 8 else "right", buttons=buttons), message(frame - 1, 135, hp=200 - frame))
+        assert not rig.watchdog.freed_keys
+        reason = rig.watchdog.check(message(frame, 135, hp=200 - frame))
+        freed += rig.watchdog.freed_keys
+        if reason:
+            break
+    assert freed and "no response" in reason and frame <= 150
+    assert [e for e, _ in rig.events if e in ("resync", "refocus", "input_lost")] == ["resync", "refocus", "input_lost"]
+
+
 def run(rows):
     check = FacingCheck()
     return [frame for frame, movement, angle in rows if check.update(frame, movement, angle)]

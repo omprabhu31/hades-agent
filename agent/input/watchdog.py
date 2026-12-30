@@ -140,7 +140,7 @@ class CombatInputWatchdog:
 
     @property
     def recovering(self):
-        return self._stage != 0
+        return self._stage != 0 or self.freed_keys
 
     def __init__(self, controller, focus, log):
         self.controller = controller
@@ -151,6 +151,7 @@ class CombatInputWatchdog:
 
     def reset(self):
         self._facing.reset()
+        self.freed_keys = False  # the last check released everything and pressed the movement keys
         self._ordered = None  # the last heading asked for, also when it was a pulse
         self._stage = 0
         self._applied = None  # the action the controller holds now, neutral or not
@@ -168,6 +169,7 @@ class CombatInputWatchdog:
         self._challenged_at = None
 
     def send(self, action, message, *, event="action", pulse=None, reason=None, spent=None):
+        self.freed_keys = False
         if self._previous is not None:
             self.check(message, recover=False)
         parts = None if spent is None else spent()  # read before the keys: a pulse holds them for a while
@@ -257,12 +259,14 @@ class CombatInputWatchdog:
             return None
         if recover and self._facing.update(sample[0], self._ordered, sample[2][2]):
             # The game holds a key that this class has released: free them all,
-            # as after a pause. The next decision presses its own again.
+            # as after a pause. The next decision presses its own again. The
+            # steps below go on from where they were: if this does not help,
+            # they must still come to the refocus and the stop.
             self.log("stuck_key", frame=sample[0], room=sample[1], movement=self._ordered, facing=sample[2][2])
             self.controller.resync()
-            self._applied = None
-            self._stage = 0
-            self._clear_window()
+            self._applied = Action()  # nothing is held now
+            self._held_attack = False
+            self.freed_keys = True
             return None
         if self._since is None:
             return None  # nothing requested since the gap
