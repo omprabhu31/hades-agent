@@ -311,6 +311,8 @@ _BOW_UNSEEN, _BOW_FAR = "unseen", 850.0  # out of view and not seen before: take
 _BOW_CLOSE = 200.0  # in sword range a swing staggers it instead
 _BOW_ACROSS = 0.8  # share of his speed across the line that is enough
 _BOW_ROOT = 0.25  # a swing, special or cast holds him about this long
+_BOW_SIDE = 60.0  # observed hit offsets reached 57 units in live139 and live140
+_BOW_IMPACT_LEAD = 0.04  # hits precede the bolt reaching the hero's centre
 # Longspear Shades (handoff 221): from the pose's start to the hit, in game
 # seconds. Sometimes the pose is held for longer: the hit then comes 0.05 s
 # (leap 0.31 s) after its end. A thrust keeps the facing it is drawn with and
@@ -1641,6 +1643,7 @@ class _Bow:
     los: bool | None
     shot: float | None = None  # when this arrow was seen to leave
     live: bool = False  # he has begun to cross its line
+    lane: tuple | None = None  # the place and facing seen when an elite let go
 
 
 @dataclass
@@ -3202,6 +3205,8 @@ class HeuristicPolicy:
         self._bow_move = 0
         self._bow_steps = 0, None  # decisions that heading was held but did not move him, and where he was
         self._bow_blocked: set = set()  # headings that did not move him
+        self._rapid_fire = False
+        self._bow_walk_score = self._bow_dash_score = None
         self._spears: dict = {}  # Longspear Shade's id -> _Spear
         self._leap_out = None  # the near way out of a leap he walks away from
         self._arrow_lines: list = []  # of the arrows let go or in flight at this decision
@@ -3220,7 +3225,7 @@ class HeuristicPolicy:
         self._wrath, self._pest_bombs = Wrath(), PestBombs()
         self._spin_chill = theseus_spin.Chill()
         self._shielded_until = -math.inf  # by a Call
-        self._launch_dash: int | None = None  # the heading of a dash through the launch of his spin, if he chose one
+        self._launch_dash: int | None = None  # a dash whose protection needs to outlast the press
         self._puddles, self._gas = Puddles(), GasClouds()
         self._puddle_side = 0, -math.inf  # which way round a puddle he walks, and when he last did
         self._mines_visit, self._mines_lit = None, {}  # id of a small mine: when it was seen to light
@@ -4347,6 +4352,7 @@ class HeuristicPolicy:
         self._previous_approach_pulse = self.approach_pulse and bool(self._previous_move)
         self._opening_cast = None
         self.approach_pulse = False
+        self._bow_walk_score = self._bow_dash_score = None
         self._ranged_walk_check = None
         self._ranged_magma_check = None
         # The stall check in _evade_ranged runs after this reset, so keep the
@@ -11022,6 +11028,10 @@ class HeuristicPolicy:
             return rank is not None and rank >= start
 
         self._ranged_walk_check = walk_clear
+        if room.get("name") == "C_MiniBoss02" and aligned and not terrain_unknown:
+            self._bow_walk_score = lambda move: walk_score(move) if move else start
+            self._bow_dash_score = dash_score
+
         def magma_crossing_clear(move):
             rank = walk_score(move, allow_magma=True)
             return rank is not None and rank >= start
@@ -12211,7 +12221,7 @@ class HeuristicPolicy:
             return tuple(a + (b - a) * part for a, b in zip(position, end))
         return bombs.strikes(now, way, 0.29) > 0
 
-    def _safe_dash(self, obs, position, rank) -> int:
+    def _safe_dash(self, obs, position, rank, *, allowed=None) -> int:
         """The first heading by `rank` whose dash and landing are safe, or 0."""
         hazards = nearest_units(obs.get("hero") or {}, [*(obs.get("traps") or ()), *(obs.get("breakables") or ())])
         fuses = _fuse_rows(hazards)
@@ -12225,8 +12235,8 @@ class HeuristicPolicy:
                 end = LavaView.end(position, move, self.config.dash_distance)
                 return bombs.strikes(now, lambda at: end, _BOMB_LANDED, (0.0, 0.29)), first(move)
         return next((move for move in sorted(range(1, AIM_SECTORS + 1), key=rank)
-                     if (move not in self._failed_moves and self._dash_clear(move - 1, landing)
-                         and not self._enters_shot(position, move, DASH)
+                     if (move not in self._failed_moves and (allowed is None or allowed(move))
+                         and self._dash_clear(move - 1, landing) and not self._enters_shot(position, move, DASH)
                          and not any(self._on_bolt_line(LavaView.end(position, move, self.config.dash_distance * part))
                                      for part in _LANDING_FRACTIONS)
                          and self._touchdown_step_safe(position, move, DASH)
@@ -12243,6 +12253,7 @@ class HeuristicPolicy:
         go, as far as he knows from where he last saw it. Whether a Shade out
         of view still has a row tells him nothing, so it is not used."""
         now, step, lines, let_down = self._game_now, self._decision_seconds, [], False
+        self._rapid_fire = False
         rows = {enemy["id"]: enemy for enemy in obs.get("enemies") or ()
                 if isinstance(enemy, dict) and enemy.get("name") in _BOW_SHADES and enemy.get("id") is not None
                 and unit_position(enemy) is not None}
@@ -12285,6 +12296,11 @@ class HeuristicPolicy:
                 if shot is not None and not drawn and early <= shot <= bow.late + 0.2:
                     bow.early = bow.late = bow.shot = shot  # seen: the clock follows it
             if shot is not None:
+                angle = enemy.get("angle")
+                if (arrows > 1 and bow is not None and not drawn and isinstance(angle, (int, float))
+                        and math.isfinite(angle) and fired <= step + 0.05
+                        and shot > self._bow_shots.get(ident, -math.inf) + 0.1):
+                    bow.lane = shot, origin, _facing_axes(angle)
                 self._bow_shots[ident] = shot
         if (obs.get("hero") or {}).get("targeted") is True:
             self._targeted_at = now
@@ -12321,11 +12337,15 @@ class HeuristicPolicy:
                 continue
             # Out of view it may stand anywhere. In view its reach counts, but
             # one step over the edge does not end a crossing.
-            near = (distance > 1 if ident not in view
-                    else 1 < distance <= _BOW_RANGE + 200 if bow.live else _BOW_CLOSE < distance <= _BOW_RANGE)
+            elite = self._bow_seen.get(ident, (None, None))[0] == "ShadeBowUnitElite"
+            armoured = elite and ident in view and (rows[ident].get("armorFrac") or 0) > 0
+            near = (1 < distance and (ident not in view
+                    or distance <= _BOW_RANGE + 200 and bow.live
+                    or distance <= _BOW_RANGE and (armoured or distance > _BOW_CLOSE)))
             # A key moves him about 0.05 s after the decision.
             if (waits or now + 0.05 + max(step, root) > bow.early - 0.05 + 1e-6 and now + 0.05 < bow.late + flight) and (
                     near and bow.los is not False):
+                self._rapid_fire |= elite
                 bow.live = True
                 lines.append(None if bow.origin is None else (
                     (bow.origin[0] - position[0]) / distance, (bow.origin[1] - position[1]) / distance))
@@ -12391,10 +12411,56 @@ class HeuristicPolicy:
                     and not self._ranged_walk and not self._hold_spawn_position
                     and not self._island_repositioning and not self.short_bank_pulse)
 
+    def _dash_across_bow(self, obs, position, movement, button, ranged_score):
+        """Use a clear dash if a seen elite arrow will reach him before this step gets out."""
+        if button == CALL or not self._rapid_fire or not self._protective_dash_ready or self._previous_button == DASH:
+            return 0
+        now = self._game_now
+        due = []
+        for bow in self._bows.values():
+            if bow.lane is None or bow.shot is None or bow.los is False:
+                continue
+            shot, origin, (along, side) = bow.lane
+            if abs(shot - bow.shot) > 0.1:
+                continue
+            distance, offset = _axis_offset(origin, along, side, position)
+            left = shot + _BOW_DELAY + distance / _BOW_SPEED - _BOW_IMPACT_LEAD - now
+            if not (0 < distance <= _BOW_RANGE and abs(offset) < _BOW_SIDE and _SPEAR_DASH[0] <= left <= _SPEAR_DASH[1]):
+                continue
+            if movement and button == IDLE:
+                dx, dy = combat_direction(movement - 1)
+                stride = _HERO_SPEED * min(self._held_decision_seconds, left - 0.05)
+                if abs(offset + stride * (dx * side[0] + dy * side[1])) >= _BOW_SIDE:
+                    continue
+            due.append((offset, side))
+        if not due:
+            return 0
+
+        def clearance(move, distance):
+            dx, dy = combat_direction(move - 1)
+            return min(abs(offset + distance * (dx * side[0] + dy * side[1])) for offset, side in due)
+
+        orbs = self._observe_splitters(obs, position)
+        landed = now + _SPEAR_DASHED
+        shortest = self.config.dash_distance * _LANDING_FRACTIONS[0]
+
+        def allowed(move):
+            if move in self._bow_blocked or clearance(move, shortest) < _BOW_SIDE:
+                return False
+            if ranged_score is not None:
+                score = self._bow_dash_score(move)
+                if score is None or score < ranged_score:
+                    return False
+            end = LavaView.end(position, move, self.config.dash_distance)
+            return not self._elysium_splitter.step_cost(end, end, landed, self._held_decision_seconds, orbs)
+
+        return self._safe_dash(obs, position, lambda move: -clearance(move, shortest), allowed=allowed)
+
     def _cross_bow_lines(self, obs, position, movement, button, check_walk):
         """Walk across a bow Shade's line while its arrow is let go and flies (handoff 220).
 
-        Emergencies, dashes and other dodges stay as they are."""
+        In the Soul Catcher fight a crossing can share a ranged guard's step
+        if it gives at least the same clearance from that guard's threats."""
         roots = button in (ATTACK, SPECIAL, CAST)
         self._arrow_lines = self._bow_lines(obs, position, _BOW_ROOT if roots else 0.0)
         lines = (self._arrow_lines + self._spear_lines(obs, position, _BOW_ROOT if roots else 0.0)
@@ -12412,9 +12478,16 @@ class HeuristicPolicy:
             self._bow_blocked.add(self._bow_move)  # a wall the map does not have
             self._bow_move = stuck = 0
         self._bow_steps = 0, None
-        if (button == DASH or self._emergency_move or self.reflex_movement and not self._plain_approach(movement)
-                or self._leaving_lava or self._brimstone_escape):
+        if button == DASH or self._emergency_move or self._leaving_lava or self._brimstone_escape:
             return movement, button
+        ranged_score = None
+        if self.reflex_movement and not self._plain_approach(movement):
+            if (not self._rapid_fire or not self._ranged_walk or self._bow_walk_score is None
+                    or self._crossing or self._stall_origin is not None or self._spawn_walks is not None):
+                return movement, button
+            ranged_score = self._bow_walk_score(movement)
+            if ranged_score is None:
+                return movement, button
 
         def across(move):
             ux, uy = combat_direction(move - 1)
@@ -12440,32 +12513,49 @@ class HeuristicPolicy:
             # `act` marks it as one once the guards after it have looked.
             self.approach_pulse = self._following_approach = self.reflex_movement = False
 
-        if (movement and not roots and across(movement) >= _BOW_ACROSS and not turns_back(movement)
-                and movement not in self._bow_blocked):
-            keep(movement)
-            return movement, button
-        hazards = nearest_units(obs.get("hero") or {}, [*(obs.get("traps") or ()), *(obs.get("breakables") or ())])
-        fuses = _fuse_rows(hazards)
-        reach = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds)
-        wish = self._bow_move or movement or self._previous_move
+        steady = (movement and not roots and across(movement) >= _BOW_ACROSS and not turns_back(movement)
+                  and movement not in self._bow_blocked)
+        walk = movement if steady else 0
+        if not walk:
+            hazards = nearest_units(obs.get("hero") or {}, [*(obs.get("traps") or ()), *(obs.get("breakables") or ())])
+            fuses = _fuse_rows(hazards)
+            reach = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds)
+            wish = self._bow_move or movement or self._previous_move
 
-        def rank(move):
-            turn = min((move - wish) % AIM_SECTORS, (wish - move) % AIM_SECTORS) if wish else 0
-            return turns_back(move), -min(across(move), _BOW_ACROSS), turn
+            def rank(move):
+                turn = min((move - wish) % AIM_SECTORS, (wish - move) % AIM_SECTORS) if wish else 0
+                return turns_back(move), -min(across(move), _BOW_ACROSS), turn
 
-        # Two lines may leave no heading that crosses both well: the best then.
-        for move in sorted((move for move in range(1, AIM_SECTORS + 1) if across(move) >= _BOW_ACROSS / 2), key=rank):
-            if ((check_walk is None or check_walk(move)) and (self._gap_veto is None or self._gap_veto(move))
-                    and move not in self._failed_moves | self._bow_blocked
-                    and not self._enters_shot(position, move)
-                    and not self._on_bolt_line(LavaView.end(position, move, reach))
-                    and self._touchdown_step_safe(position, move, IDLE)
-                    and self._dash_clears_pits(obs, position, move, reach=reach)
-                    and self._heading_clear(obs, position, move, reach, fuses, (), ())):
-                keep(move)
+            # Two lines may leave no heading that crosses both well: the best then.
+            for move in sorted((move for move in range(1, AIM_SECTORS + 1) if across(move) >= _BOW_ACROSS / 2), key=rank):
+                if ((check_walk is None or check_walk(move)) and (self._gap_veto is None or self._gap_veto(move))
+                        and move not in self._failed_moves | self._bow_blocked
+                        and (ranged_score is None or (score := self._bow_walk_score(move)) is not None
+                             and score >= ranged_score)
+                        and not self._enters_shot(position, move)
+                        and not self._on_bolt_line(LavaView.end(position, move, reach))
+                        and self._touchdown_step_safe(position, move, IDLE)
+                        and self._dash_clears_pits(obs, position, move, reach=reach)
+                        and self._heading_clear(obs, position, move, reach, fuses, (), ())):
+                    walk = move
+                    break
+        walk_button = IDLE if walk and not steady else button
+        dash = self._dash_across_bow(obs, position, walk or movement, walk_button, ranged_score)
+        if dash:
+            self._launch_dash = dash
+            self._bow_move = 0
+            self._skirt_trail.clear()
+            self._combat_approach.interrupt()
+            self.approach_pulse = self._following_approach = False
+            return dash, DASH
+        if walk:
+            if ranged_score is not None and (walk, walk_button) == (movement, button):
+                return movement, button
+            keep(walk)
+            if not steady:
                 self._skirt_trail.clear()
                 self._combat_approach.interrupt()
-                return move, IDLE
+            return walk, walk_button
         return movement, button
 
     def _heading_clear(self, obs, position, move, reach, fuses, rams, ranged) -> bool:

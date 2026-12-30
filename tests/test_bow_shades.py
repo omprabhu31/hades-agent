@@ -392,3 +392,63 @@ def test_an_orb_on_the_heading_of_a_crossing_turns_him(monkeypatch, planned):
     obs["splitShotEvents"] = [dict(kind="launch", x=210 * ux, y=210 * uy, age=0.05,
                                    bearing=math.degrees(math.atan2(uy, -ux)) % 360)]
     assert policy.act(obs)[0] not in (0, crossing)
+
+
+def test_armoured_elite_in_sword_range_is_still_dodged(monkeypatch):
+    policy = HeuristicPolicy(infer_stalls=False)
+    monkeypatch.setattr(policy, "_choose", lambda *_: (0, ATTACK, 0))
+    enemy = {**shade(x=150, fired=0.06), "armorFrac": 0.5}
+    move, button, _ = policy.act(scene((0, 0), enemy))
+    assert int(move) in (3, 7) and int(button) == IDLE
+
+
+@pytest.mark.parametrize("clear", [True, False])
+def test_crossing_keeps_the_soul_catcher_guards_clearance(monkeypatch, clear):
+    policy = HeuristicPolicy(infer_stalls=False)
+
+    def choose(*_):
+        policy.reflex_movement = policy._ranged_walk = True
+        policy._ranged_walk_check = lambda _: True
+        policy._bow_walk_score = lambda move: (1.0,) if move == 1 or clear and move == 7 else (0.5,)
+        policy._bow_dash_score = lambda _: None
+        return 1, IDLE, 0
+
+    monkeypatch.setattr(policy, "_choose", choose)
+    move, button, _ = policy.act(scene((0, 0), shade(x=700, fired=0.06), room="C_MiniBoss02"))
+    assert (int(move), int(button)) == (7 if clear else 1, IDLE)
+    assert policy.reflex_movement
+
+
+@pytest.mark.parametrize(("elite", "blocked", "expected"), [(True, False, DASH), (True, True, IDLE), (False, False, IDLE)])
+def test_dash_for_a_seen_elite_arrow_when_a_walk_is_too_slow(monkeypatch, elite, blocked, expected):
+    policy = HeuristicPolicy(infer_stalls=False)
+
+    def choose(*_):
+        return 0, IDLE, 0
+
+    monkeypatch.setattr(policy, "_choose", choose)
+    if blocked:
+        monkeypatch.setattr(policy, "_dash_clear", lambda *_: False)
+    move, button, _ = policy.act(scene((0, 0), shade(x=500, fired=0.04, elite=elite), room="C_MiniBoss02"))
+    assert int(move) in (3, 7)
+    assert int(button) == expected
+
+
+def test_marker_from_outside_the_picture_cannot_trigger_an_elite_arrow_dash():
+    policy = HeuristicPolicy(infer_stalls=False)
+    obs = scene((0, 0), shade(x=-400, fired=0.04), room="C_MiniBoss02")
+    # The hero is on the left of the picture. The Shade is beyond its edge.
+    obs["view"] = {"x": 600, "y": 0, "halfWidth": 900, "halfHeight": 500}
+    obs["hero"]["targeted"] = True
+    policy.act(obs)
+    obs["hero"]["targeted"] = False
+    for _ in range(12):
+        assert int(policy.act(obs)[1]) != DASH
+    assert policy._cue_view.lost_sight(1)
+
+
+def test_keeps_a_walk_that_will_clear_the_seen_arrow(monkeypatch):
+    policy = HeuristicPolicy(infer_stalls=False)
+    monkeypatch.setattr(policy, "_choose", lambda *_: (7, IDLE, 0))
+    move, button, _ = policy.act(scene((0, 55), shade(x=500, fired=0.04), room="C_MiniBoss02"))
+    assert (int(move), int(button)) == (7, IDLE)
