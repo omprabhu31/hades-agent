@@ -25,9 +25,14 @@ The overhead blow of Elysium's sword Shades (`ShadeSwordUnit`, `ShadeSwordUnitEl
 | live131 to live133 (found on) | 44 | 23 to 6 | 3 to 1 | 92 to 72 | 54 to 46 | 13 to 13 | 17 to 16 |
 | live134, live135 (checked on) | 79 | 41 to 4 | 11 to 2 | 152 to 123 | 127 to 90 | 39 to 35 | 63 to 62 |
 
-  So it costs about 0.8 swings and casts a launch and no dashes. Of five of the remaining hits looked at, four were by Shades out of the picture at the pose or the launch, which he may not know; in the fifth he cast on the line, which roots him in the model.
+  So in this model it costs about 0.8 swings and casts a launch and no dashes (in the reviewer's replay of the recorded looks the dashes rise from 34 to 83, because there he never gets off the line he is told to leave). Of five of the remaining hits looked at, four were by Shades out of the picture at the pose or the launch, which he may not know; in the fifth he cast on the line, which roots him in the model.
 - **Replay on the same looks** (`replay.py`, `cmp.py`): 664 of 17,278 decisions differ in the five sessions' visits with a sword Shade; none of 9,503 in live134's boss rooms. 625 have such a line at that moment; the other 39 come after one (a strafe that goes on the other way round). In 28 the Shade had left the picture after a launch he saw. Median decision 0.3 ms, 99th percentile 3 to 18 ms by session, as before.
 - **Tests**: six new in `tests/test_sword_shades.py`. Of the 29 cases with "overhead" in the name 28 fail on the old code; the other is a guard (a pose out of the picture changes nothing). Eleven files on Elysium's enemies: 465 passed. Pyflakes clean on the changed files. The full suite was not run.
+## Review (Claude session) and the lead's fixes
+- Fixed: beside the line, with only his way on closed, safe casts were dropped too. In the reviewer's model (live133, live134; 48 launches) casts go from 54 to 81 and the hits stay at 4 of 48.
+- Tried and left out: letting a hold beside the line give way to the walk across an arrow's line. In the reviewer's 15 cases the arrow hit 6 times with it and 5 without.
+- Tests now pin the wave's speed, gain, launch point, start and end.
+- Open, low: two Shades whose lines are 30 degrees apart can still catch him between them.
 ## Live check
 `runtime/analysis/372/extract.py LIVE`, then `launches.py LIVE` (launches and hits). Base 45 hits of 123.
 - After 50 launches: pass at 8 or fewer, revert at 17 or more; between them on to 100, then pass at 16 or fewer, else the lead decides.

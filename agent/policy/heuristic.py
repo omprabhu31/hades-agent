@@ -11578,6 +11578,9 @@ class HeuristicPolicy:
             # The ordinary lava guard still tries dry forward headings first.
             self._ranged_magma_check = magma_crossing_clear
             return None
+        if (preferred is not None and button == CAST and not exposed and not self._skull_soon
+                and all(isinstance(zone, _SlamZone) for zone in threats)):
+            return 0, CAST, preferred_aim  # only the way on is closed: he may cast from beside the line
         return 0, IDLE, preferred_aim
 
     def _adjacent_attack_clear(self, obs, position, row: UnitRow) -> bool:

@@ -6,7 +6,7 @@ import pytest
 from agent.env.actions import ATTACK, CAST, DASH, IDLE, SPECIAL
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
-from agent.policy.heuristic import _hero_half_width, _SlamZone
+from agent.policy.heuristic import _OVERHEAD, _hero_half_width, _SlamZone
 
 # As recorded: from the wind-up to the first swing, and on to the second.
 FIRST, NEXT, REACH = 0.52, 0.35, 330.0
@@ -368,3 +368,36 @@ def test_an_overhead_pose_out_of_the_picture_changes_nothing():
         policy, view = HeuristicPolicy(), {"x": 0, "y": 0, "halfWidth": 800, "halfHeight": 450}
         return [look(policy, *([overhead(tick / 10, x=1000.0)] if there else []), view=view) for tick in range(12)]
     assert run(True) == run(False)
+
+
+def test_the_overhead_wave_is_the_recorded_one():
+    """Front and tail at 115 + 250 t + 325 t^2, 30 either side; it leaves 0.50 s after the pose and runs 900 (372)."""
+    for age in (0.1, 0.3, 0.6, 1.0, 1.33):
+        middle = 250.0 * age + 325.0 * age * age
+        assert _OVERHEAD.wave.tail(age) == pytest.approx(middle - 30.0)
+        assert _OVERHEAD.wave.reaches(middle + 30.0) == pytest.approx(age)
+    assert (_OVERHEAD.charge, _OVERHEAD.barrel, _OVERHEAD.half_width) == (0.50, 115.0, 40.0)
+    assert _OVERHEAD.release >= 1.33 and _OVERHEAD.barrel + _OVERHEAD.along[1] >= 115.0 + 900.0
+
+
+def test_the_overhead_line_is_kept_until_its_wave_is_over():
+    policy, blocked = HeuristicPolicy(infer_stalls=False), []
+    for tick in range(22):
+        look(policy, overhead(tick / 10), at=(0.0, 200.0))
+        # Far out on the line, just inside its end.
+        blocked.append(any(zone.clearance((-500.0, 0.0), (-500.0, 0.0)) < 1 for zone in policy._lava_ranged))
+    assert all(blocked[8:18]) and not any(blocked[19:])
+
+
+def test_he_casts_from_beside_the_line_he_may_not_enter():
+    """The enemy he wants is across the line: his way there is closed, his cast is not."""
+    policy, at, seen = HeuristicPolicy(infer_stalls=False), (0.0, 80.0), []
+    target = {"id": 2, "name": "ShadeBowUnit", "x": 0.0, "y": -350.0, "angle": 0.0, "hpFrac": 0.3, "los": True}
+    for tick in range(15):
+        move, button, _ = map(int, policy.act({
+            "room": {"name": "C_Combat09", "depth": 31, "combat": True}, "hud": {}, "elapsed_frames": 2,
+            "enemies": [overhead(tick / 10, x=600.0), target],
+            "hero": {"x": at[0], "y": at[1], "angle": 90, "hp": 100, "castAmmo": 1}}))
+        seen.append((move, button))
+    held = [button for move, button in seen[9:14] if not move]
+    assert len(held) == 5 and held.count(CAST) >= 2
