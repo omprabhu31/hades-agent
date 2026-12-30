@@ -1090,3 +1090,4 @@
 - 2026-12-30 (lead): 380's first review (a fresh Claude session): merge after fixes; the cover ended after 18 s when the crystals were out of the picture. With the author.
 - 2026-12-30 (lead): 380 fixed after its first review (824a1af6). 358, 378, 379 and 380 merged together on a trial branch: 6,708 tests passed and one failed, a wall without a kind in a test's stand-in for the map; mended on 358 (18d584dd), and that file passes. 381 begun by a Claude session.
 - 2026-12-30 (lead): 381 built by a Claude session (cc42be2c): a bar at 0 taken as full, and turning room on both sides of each beam. First review (a fresh Claude session): merge after fixes, a dash across the beam he faces along; with the author.
+- 2026-12-30 (lead): second reviews by fresh Codex sessions of 358, 378, 379, 380 and 381: all merge after fixes; taken, merged. Hades' other blows are now timed right with his bar at 0. Suite 6,738 passed.

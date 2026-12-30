@@ -1445,3 +1445,14 @@ def test_a_beam_just_behind_him_where_the_gaps_are_narrow_still_calls_for_the_da
     # 9.3 degrees ahead of a beam's line, 360 units out: nearer to it than its width.
     _, (_, urgent) = beams_out((360.0, 0.0), side * 30.7)
     assert urgent
+
+
+@pytest.mark.parametrize("pose, wait", [("HadesBattleAttackRange_StartHold", 0.5), ("HadesBattleAttackArcOne_Start", 0.65)])
+def test_his_other_blows_come_faster_too_with_his_bar_at_nothing(pose, wait):
+    for hp in (0.3, 0.0):
+        watch = Watch()
+        watch(unit(hpFrac=0.02))
+        watch(unit(hpFrac=1.0))  # his second bar
+        watch(unit(hpFrac=hp, windup={"kind": "pose", "name": pose, "ago": 0.0}))
+        attack = watch.fights.attacks[1]
+        assert attack.launch - attack.began == pytest.approx(0.8 * wait)

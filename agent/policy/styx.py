@@ -200,8 +200,7 @@ class StyxFights:
         facing = math.radians(unit["angle"]) if unit.get("angle") is not None else axis
         if name == HADES and cue in _HADES:
             kind, wait = _HADES[cue]
-            # His bar can read 0 while he still fights: then too all eighteen come (handoff 381).
-            all_round = kind == "beam" and self._hp is not None and self._hp <= 0.5
+            all_round = kind == "beam" and self._half_gone
             if all_round:
                 wait = _BEAM_ALL_ROUND
             if kind == "spin" and now - self._arc_at < 1.2:
@@ -210,7 +209,7 @@ class StyxFights:
                 axis = facing
                 if now - self._combo_at < 0.8:
                     wait = _CHAINED_THRUST
-            if self._second and (all_round or (self._hp or 1.0) <= 0.5):
+            if self._second and self._half_gone:
                 wait *= _ENRAGED
             launch = began + wait
             if now - self._back < _BACK + 0.2 and began < self._back + 0.2:
@@ -227,9 +226,14 @@ class StyxFights:
             return _Attack("dart", name, began, began + wait, place, axis)
         return None
 
+    @property
+    def _half_gone(self) -> bool:
+        """Below half of his bar his blows come faster. It can read 0 while he still fights."""
+        return self._hp is not None and self._hp <= 0.5
+
     def _combo_from(self, thrown, facing, place, position):
         """The thrust that follows the second skull: 0.1 s, his turn to the hero, 0.1 s."""
-        wait = _HADES[_COMBO_CAST][1] * (_ENRAGED if self._second and (self._hp or 1.0) <= 0.5 else 1.0)
+        wait = _HADES[_COMBO_CAST][1] * (_ENRAGED if self._second and self._half_gone else 1.0)
         axis = _bearing(place, position)
         return _Attack("combo", HADES, thrown,
                        thrown + wait + abs(math.remainder(axis - facing, math.tau)) / _TURN, place, axis)
@@ -410,7 +414,7 @@ class StyxFights:
             # Gone from the picture before the first swing, he still strikes on time, twice.
             # The second swing keeps the line of the first.
             # Each lunges anew, so what is left of both lies between him and its end.
-            again = 0.15 + 0.2 * (_ENRAGED if (self._hp or 1.0) <= 0.5 else 1.0)
+            again = 0.15 + 0.2 * (_ENRAGED if self._half_gone else 1.0)
             since = attack.placed - attack.launch  # his place is from then
             first, second = _arc_way_left(since), _arc_way_left(since - again)
             return [_Blow(start + 0.03, self._zone(_ahead(place, axis, first), reach), 0.2),
