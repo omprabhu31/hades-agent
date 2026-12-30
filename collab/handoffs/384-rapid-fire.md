@@ -1,5 +1,5 @@
 # 384: Elite Bow Shades' rapid fire
-Status: IN REVIEW
+Status: DONE, reviewed by a fresh Claude and a fresh Codex session (merge after fixes); the rework rechecked by the Claude session (merge); live check open
 Owner: Codex
 ## Goal
 The rapid fire of elite Bow Shades (`ShadeBowRangedRapidFire`, `ShadeBowUnitElite`) hits him clearly less often.
