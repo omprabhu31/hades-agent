@@ -157,7 +157,7 @@ def in_picture(obs, x, y):
 
 def visible_characters(obs):
     """The rows of characters in the picture or with a drawn prompt."""
-    if characters.tracked_room(obs):
+    if characters.wide_room(obs) and (obs.get("room") or {}).get("name"):
         return characters.visible(obs)
     return [row for row in obs.get("npcs") or () if row.get("x") is not None and row.get("y") is not None
             and (row.get("usePrompt") or in_picture(obs, row["x"], row["y"]))]

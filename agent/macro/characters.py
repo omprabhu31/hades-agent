@@ -7,6 +7,12 @@ def tracked_room(obs):
             or (room.get("name") or "").startswith(("A_", "B_", "C_")))
 
 
+def wide_room(obs):
+    room = obs.get("room") or {}
+    return not (obs.get("house") or room.get("house")
+                or (room.get("name") or "").startswith(("D_", "E_", "Return")))
+
+
 def picture_box(obs):
     from agent.env.lightning import cue_box  # agent.env imports agent.macro
 
@@ -26,8 +32,14 @@ def visible(obs):
 
 
 def policy_rows(obs):
-    # House prompts and the dedicated Styx route have their own readers.
-    return visible(obs) if tracked_room(obs) else obs.get("npcs") or ()
+    if wide_room(obs):
+        return visible(obs)
+    room = obs.get("room") or {}
+    if obs.get("house") or room.get("house"):
+        return obs.get("npcs") or ()
+    from .styx import visible_characters
+
+    return visible_characters(obs)
 
 
 def clear_view(obs):
@@ -42,6 +54,7 @@ class Sightings:
     def __init__(self):
         self.visit = None
         self.places = {}
+        self.seen = False
 
     def observe(self, obs):
         room = obs.get("room") or {}
@@ -50,6 +63,7 @@ class Sightings:
             return []
         if visit != self.visit:
             self.places.clear()
+            self.seen = False
             self.visit = visit
         if not tracked_room(obs) or not clear_view(obs):
             return []
@@ -58,6 +72,7 @@ class Sightings:
         from agent.env.lightning import in_box
 
         drawn = visible(obs)
+        self.seen |= bool(drawn)
         present = {row["id"]: row for row in drawn}
         box = picture_box(obs)
         for npc_id, place in list(self.places.items()):

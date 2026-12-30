@@ -126,8 +126,9 @@ TALK_POINTS = 6
 # A character that moved this far since his ring was built gets a new one
 # (Codex review of a8c75b5: Thanatos walks or teleports after his contest).
 TALK_RING_MOVED = 100.0
-CHARACTER_SEARCH_LEG_S = 5.0
-CHARACTER_SEARCH_LEDGE_S = 12.0  # same allowance as the usual kitchen approach
+CHARACTER_SEARCH_LEG_S = 10.0
+CHARACTER_SEARCH_LEDGE_S = 24.0
+CHARACTER_SEARCH_FALLBACK_S = 2.0
 CHARACTER_SEARCH_STEP = 350.0  # separate looks around the room
 CHARACTER_LOOK_SPAN = (900.0, 550.0)  # coarse spacing for a combat chamber's viewpoints
 CHARACTER_SEARCH_RADIUS = 120.0
@@ -1029,22 +1030,25 @@ class Macro:
         finally:
             self.c.apply(Action())
 
-    def seek_conversation(self, x: float, y: float, timeout: float = 20.0) -> bool:
-        """Walk towards (x, y) tapping interact until a screen opens.
+    def seek_conversation(self, x: float, y: float, timeout: float = 20.0, *, until=None) -> bool:
+        """Follow the exit route until a screen opens or the caller stops the walk.
 
         Story rooms (A_Story01, Sisyphus) keep their exit locked until the
         hero talks to the character, and the bridge has no in-run NPC rows
         (live 2026-11-27: a run stood 240 s in A_Story01). The character
         stands between the entrance and the exit, so walking to the exit
         with interact pressed meets him; the run loop then reads the dialogue.
+        With a stop predicate the walk leaves interaction to the caller.
         """
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            if self.obs().get("screens"):
+            obs = self.obs()
+            if obs.get("screens") or (until is not None and until(obs)):
                 return True
-            self.walk_to(x, y, radius=150, timeout=0.6)
-            self.interact()
-            _wait(0.2)
+            self.walk_to(x, y, radius=150, timeout=min(0.6, deadline - time.monotonic()), until=until)
+            if until is None:
+                self.interact()
+                _wait(0.2)
             if self.obs().get("screens"):
                 return True
             hx, hy = self.hero_xy()
@@ -1052,8 +1056,8 @@ class Macro:
                 break
         return bool(self.obs().get("screens"))
 
-    def search_character(self, visited, deadline, npc_id=None):
-        """Look from one mapped place. Return False if there are no more places."""
+    def search_character(self, visited, refused, deadline, npc_id=None, remembered=()):
+        """Look from one viewpoint. False means the aligned map has no more places."""
         first = self.obs()
         visit = self._geometry_visit(first)
 
@@ -1071,13 +1075,22 @@ class Macro:
         here = self._obs_xy(first)
         if stop(first) or None in here or time.monotonic() >= deadline:
             return None
+        story = "Story" in visit[0]
         grid, mirror = self._geometry_view(first)
         if grid is None:
-            return False
+            if story:
+                door = min(first["doors"], key=lambda d: math.dist(here, (d["x"], d["y"])))
+                with self._input_stop(deadline):
+                    self.seek_conversation(door["x"], door["y"], until=stop,
+                                           timeout=min(CHARACTER_SEARCH_FALLBACK_S, deadline - time.monotonic()))
+            return None
         # Trail points are floor he has walked before. Entrances and exits
         # provide viewpoints where there is little or no prior coverage.
         points = {}
-        for trail in walkgraph.load_trails().get(visit[0]) or ():
+        # Trail archives hold world coordinates with no orientation metadata.
+        # Use the aligned map alone when the current room is mirrored.
+        trails = walkgraph.load_trails().get(visit[0], ()) if mirror is None else ()
+        for trail in trails:
             for x, y in trail:
                 bucket = (math.floor(x / CHARACTER_SEARCH_STEP), math.floor(y / CHARACTER_SEARCH_STEP))
                 points.setdefault(bucket, (x, y))
@@ -1088,7 +1101,6 @@ class Macro:
         entrances = {planner.transform(tuple(p), mirror) for p in grid.geometry.get("entrances", ())}
         if visit[0] in STORY_LEDGES:
             mapped.append(STORY_LEDGES[visit[0]][1])
-        story = "Story" in visit[0]
         if not story and grid.room_extent is not None:
             # Some chambers have few trails. Sample the map's open floor at
             # about one picture's spacing, leaving route checks to the walker.
@@ -1108,31 +1120,49 @@ class Macro:
             dy = (point[1] - seen[1]) / CHARACTER_LOOK_SPAN[1]
             return math.hypot(dx, dy) >= 1
 
-        goal = min((point for point in candidates if all(separate(point, seen) for seen in (here, *visited))),
-            key=lambda point: math.dist(point, here), default=None)
+        def available(point):
+            return point not in visited and refused.get(point, 0) < 2
+
+        nearby = (point for point in candidates if all(separate(point, p) for p in visited)
+                  and (separate(point, here) or refused.get(point) == 1
+                       and math.dist(point, here) > CHARACTER_SEARCH_RADIUS))
+        goal = min((point for point in remembered if available(point)
+                    and math.dist(point, here) > CHARACTER_SEARCH_RADIUS),
+                   key=lambda point: math.dist(point, here), default=None)
+        if goal is None:
+            goal = min(filter(available, nearby), key=lambda point: math.dist(point, here), default=None)
         if goal is None:
             return False
-        visited.add(goal)
         ledge = visit[0] in STORY_LEDGES and in_kitchen(*planner.transform(goal, mirror))
         limit = CHARACTER_SEARCH_LEDGE_S if ledge else CHARACTER_SEARCH_LEG_S
-        deadline = min(deadline, time.monotonic() + limit)
+        leg_end = min(deadline, time.monotonic() + limit)
 
-        with self._input_stop(deadline):
-            if ledge and not self.cross_story_ledge(*goal, timeout=deadline - time.monotonic(), until=stop):
-                return goal
-            reached = self._walk_geometry(*goal, CHARACTER_SEARCH_RADIUS, deadline, until=stop,
-                                          recover_off_floor=True)
-            current = self.obs()
-            if not reached and not stop(current):
-                if goal in entrances and math.dist(here, goal) <= 2 * CHARACTER_SEARCH_STEP:
-                    # Spawn marks can overlap collision shapes on the raster.
-                    # The normal guarded walker can step off the entry.
-                    self.walk_to(*goal, radius=CHARACTER_SEARCH_RADIUS, until=stop,
-                                 timeout=max(0.0, deadline - time.monotonic()))
-                elif visit[0] == "A_Story01" and self._escape_story_stall(
-                        self._obs_xy(current), goal, visit, deadline, stop):
-                    self._walk_geometry(*goal, CHARACTER_SEARCH_RADIUS, deadline, until=stop,
-                                        retry=True, recover_off_floor=True)
+        def walk(retry=False):
+            return self._walk_geometry(*goal, CHARACTER_SEARCH_RADIUS, leg_end, until=stop,
+                                       recover_off_floor=True, retry=retry, lava_walks=False, rescue_lava=False)
+
+        reached = False
+        with self._input_stop(leg_end):
+            if not ledge or self.cross_story_ledge(*goal, timeout=leg_end - time.monotonic(),
+                                                  until=stop, lava_walks=False):
+                reached = walk(retry=True)
+                current = self.obs()
+                if not reached and not stop(current):
+                    if goal in entrances and math.dist(here, goal) <= 2 * CHARACTER_SEARCH_STEP:
+                        reached = self.walk_to(*goal, radius=CHARACTER_SEARCH_RADIUS, until=stop,
+                                               timeout=max(0.0, leg_end - time.monotonic()))
+                    elif visit[0] == "A_Story01" and self._escape_story_stall(
+                            self._obs_xy(current), goal, visit, leg_end, stop):
+                        reached = walk(retry=True)
+        current = self.obs()
+        if not stop(current):
+            if reached and math.dist(self._obs_xy(current), goal) <= CHARACTER_SEARCH_RADIUS:
+                visited.add(goal)
+            else:
+                # A leg cut short by its time limit can be tried once more.
+                refused[goal] = refused.get(goal, 0) + (1 if time.monotonic() >= leg_end else 2)
+        if self._geometry_visit(current) == visit and (current.get("hero") or {}).get("lava"):
+            self.leave_lava()
         return goal
 
     def leave_lava(self, timeout: float = 4.0) -> bool:
@@ -1408,7 +1438,7 @@ class Macro:
                 return True
         return False
 
-    def cross_story_ledge(self, x, y, timeout=12.0, *, until=None) -> bool:
+    def cross_story_ledge(self, x, y, timeout=12.0, *, until=None, lava_walks=True) -> bool:
         """Dash over the low wall when (x, y) is on its other side.
 
         True once the hero is on the target's side, or at once when he
@@ -1444,7 +1474,8 @@ class Macro:
             left = deadline - time.monotonic()
             if left <= STORY_LEDGE_HOP_S or blocked(obs):
                 return False
-            self._walk_geometry(*start, 40, time.monotonic() + left, until=blocked, retry=True)
+            options = {} if lava_walks else {"lava_walks": False, "rescue_lava": False}
+            self._walk_geometry(*start, 40, time.monotonic() + left, until=blocked, retry=True, **options)
             x, y = self.hero_xy()  # missing on a load screen; `blocked` below ends the hop then
             if x is not None and y is not None and math.dist((x, y), start) <= STORY_LEDGE_APPROACH:
                 for corner in corners:
@@ -2391,11 +2422,11 @@ class Macro:
         _wait(0.45)
         return True
 
-    def _walk_geometry(self, *args, **options):
+    def _walk_geometry(self, *args, rescue_lava=True, **options):
         """`_planned_walk`, which does not end with him standing in lava: the
         callers go on to other walks and waits (handoff 300)."""
         reached = self._planned_walk(*args, **options)
-        if reached is False and (self.obs().get("hero") or {}).get("lava"):
+        if rescue_lava and reached is False and (self.obs().get("hero") or {}).get("lava"):
             self.leave_lava()
         return reached
 

@@ -1257,7 +1257,8 @@ def test_mod_tells_three_characters_by_their_looks_and_logs_the_rules_of_the_run
     assert dict(info.run) == {"godModeRaw": "nil"}  # unknown, which never counts as a milestone
 
 
-@pytest.mark.parametrize("room", ["D_Hub", "E_Story01", "A_Story01", "B_Story01", "C_Combat05"])
+@pytest.mark.parametrize("room", ["D_Hub", "E_Story01", "A_Story01", "B_Story01", "C_Combat05",
+                                 "CharonFight01", "RoomChallenge01", "RoomSecret01"])
 def test_mod_leaves_out_characters_beyond_the_picture(lua, room):
     lua.execute(f"""
     CurrentRun.CurrentRoom.Name = "{room}"

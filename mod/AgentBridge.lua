@@ -1598,8 +1598,6 @@ function Sections.runCharacters(obs, info, run)
   local room = (run or {}).CurrentRoom or {}
   local roomName = room.Name or ""
   local pictureOnly = roomName:match("^[DE]_") ~= nil or roomName:match("^Return") ~= nil
-  local widePicture = roomName:match("^[ABC]_") ~= nil
-    or room.RoomSetName == "Tartarus" or room.RoomSetName == "Asphodel" or room.RoomSetName == "Elysium"
   local checked, view = false, nil
   for id, unit in pairs(ActiveEnemies or {}) do
     if isRunCharacter(unit) and IsAlive({ Id = id }) and not unit.IsInvisible then
@@ -1608,7 +1606,7 @@ function Sections.runCharacters(obs, info, run)
       local row = houseObject(id)
       -- Match cue_box(None, view) in Python. During a camera move the
       -- picture is unknown, so only a drawn prompt can reveal the character.
-      if row and widePicture and not checked then
+      if row and not pictureOnly and not checked then
         local ok, picture = pcall(cameraView, run)
         if ok then view = picture end
         checked = true
@@ -1621,7 +1619,7 @@ function Sections.runCharacters(obs, info, run)
           and dy >= -math.min(450, high - 115) and dy <= high - 2 * high * (110 / 1080)
       end
       if row and (prompts[id] ~= nil or inWidePicture
-          or (not widePicture and (not pictureOnly or cueOnScreen(row.x, row.y)))) then
+          or (pictureOnly and cueOnScreen(row.x, row.y))) then
         row.usePrompt = prompts[id] ~= nil
         -- The gift line of the drawn prompt, as for the House characters.
         if row.usePrompt then row.giftPrompt = giftPrompt(unit) end

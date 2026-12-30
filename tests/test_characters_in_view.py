@@ -51,7 +51,8 @@ def test_search_looks_from_the_nearest_untried_mapped_points(monkeypatch):
     macro = driver.Macro.__new__(driver.Macro)
     monkeypatch.setattr(driver.time, "monotonic", lambda: 12)
     monkeypatch.setattr(walkgraph, "load_trails", lambda: {"C_Combat05": [[(1900, 0), (900, 0)]]})
-    macro.obs = lambda: scene(character(-3000))
+    current = [scene(character(-3000))]
+    macro.obs = lambda: current[0]
     macro._geometry_view = lambda _: (SimpleNamespace(geometry={}, anchors={}, room_extent=None), None)
     calls = []
 
@@ -64,14 +65,64 @@ def test_search_looks_from_the_nearest_untried_mapped_points(monkeypatch):
         unlocked["room"]["exitsUnlocked"] = True
         assert until(unlocked)
         assert until(scene(room="C_Story01"))
+        current[0] = {**current[0], "hero": {"x": x, "y": y}}
         return True
 
     macro._walk_geometry = walk
     visited = set()
-    assert macro.search_character(visited, 13) == (900, 0)
-    macro.obs = lambda: scene(character(3000))
-    assert macro.search_character(visited, 30) == (1900, 0)
-    assert calls == [((900, 0), 13), ((1900, 0), 17)]
+    refused = {}
+    assert macro.search_character(visited, refused, 13) == (900, 0)
+    current[0] = scene(character(3000))
+    assert macro.search_character(visited, refused, 30) == (1900, 0)
+    assert calls == [((900, 0), 13), ((1900, 0), 22)]
+
+
+def test_unaligned_story_falls_back_and_tries_the_map_again(monkeypatch):
+    macro = driver.Macro.__new__(driver.Macro)
+    monkeypatch.setattr(driver.time, "monotonic", lambda: 12)
+    current = [scene(room="A_Story01")]
+    macro.obs = lambda: current[0]
+    views = iter([(None, None), (SimpleNamespace(geometry={}, anchors={10: (2200, 0)}), None)])
+    macro._geometry_view = lambda _: next(views)
+    calls = []
+
+    def fallback(x, y, *, timeout, until):
+        assert until(scene(character(917), room="A_Story01"))
+        calls.append(((x, y), timeout))
+
+    macro.seek_conversation = fallback
+    def arrive(x, y, *args, **kwargs):
+        current[0] = {**current[0], "hero": {"x": x, "y": y}}
+        return True
+
+    macro._walk_geometry = arrive
+    visited, refused = set(), {}
+    assert macro.search_character(visited, refused, 40) is None
+    assert calls == [((2200, 0), 2)]
+    assert macro.search_character(visited, refused, 40) == (2200, 0)
+    assert visited == {(2200, 0)} and not refused
+
+
+def test_cut_short_viewpoint_gets_one_retry(monkeypatch):
+    macro = driver.Macro.__new__(driver.Macro)
+    now = [12]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: now[0])
+    macro.obs = lambda: scene()
+    macro._geometry_view = lambda _: (SimpleNamespace(geometry={}, anchors={10: (2200, 0)}, room_extent=None), None)
+    monkeypatch.setattr(walkgraph, "load_trails", lambda: {})
+
+    def timeout(x, y, radius, deadline, **kwargs):
+        assert kwargs["lava_walks"] is False
+        now[0] = deadline
+        return False
+
+    macro._walk_geometry = timeout
+    visited, refused = set(), {}
+    assert macro.search_character(visited, refused, 40) == (2200, 0)
+    assert not visited and refused == {(2200, 0): 1}
+    assert macro.search_character(visited, refused, 40) == (2200, 0)
+    assert not visited and refused == {(2200, 0): 2}
+    assert macro.search_character(visited, refused, 40) is False
 
 
 def test_talk_stops_when_the_remembered_place_comes_into_view_empty(monkeypatch):

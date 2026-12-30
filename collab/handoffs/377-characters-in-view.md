@@ -1,5 +1,5 @@
 # 377: Characters are known only where he sees them
-Status: IMPLEMENTED, offline checks passed, review and live confirmation open
+Status: REVIEW FIXES IMPLEMENTED, live confirmation open
 Owner: Codex
 ## Goal
 In Tartarus, Asphodel and Elysium the agent acts only on characters (story rooms, Thanatos after his contest) that a person could see or has seen, and still finds them and gets out of their rooms.
@@ -25,7 +25,7 @@ Tests that fail on the old code; `pyflakes scripts agent` clean; no use of an un
 - `mod/AgentBridge.lua` gates the first three regions' rows on the wide camera box or a drawn use prompt. An unknown camera admits only prompts. The bridge changes observation export only.
 - `agent/macro/characters.py` applies the same box to older bridge rows and remembers the last seen place per visit. Seeing that place empty drops it. Prompt and gift data are used on the frame where they are drawn.
 - `scripts/run_agent.py`, `agent/macro/driver.py` and `agent/macro/styx.py` use filtered rows for talk, gift and prompt guards. The runner can pursue a remembered place while the camera is elsewhere. A talk walk ends when the place is disproved or the character is seen elsewhere. The extra round from 374 still requires a character seen standing at his new place.
-- When the exit stays locked, the search walks to the nearest untried viewpoint from the aligned map or walked trails. A coarse sample of indoor floor gives combat rooms with sparse trails more coverage. Sisyphus' room uses the walkway from the recorded route, and Eurydice's room uses the existing ledge crossing. Movement uses the guarded walkers and stops on a sighting, reward, open exit, screen change, combat or room change. The input budget is eight viewpoints or 20 seconds per visit, capped by the room watchdog. A fought room without a sighting waits two seconds for its ordinary reward to appear before searching.
+- When the exit stays locked, the search walks to the nearest untried viewpoint from the aligned map or walked trails. A coarse sample of indoor floor gives combat rooms with sparse trails more coverage. Sisyphus' room uses the walkway from the recorded route, and Eurydice's room uses the existing ledge crossing. Movement uses the guarded walkers and stops on a sighting, reward, open exit, screen change, combat or room change.
 
 ### Recorded approaches
 
@@ -43,8 +43,23 @@ The nearest old candidate in A_Story01 was 1,262.2–1,468.7 units away. In seve
 ### Replay and checks
 
 - All 30 candidates became eligible for a visible or remembered approach on the original camera paths, and the original recordings show all 26 exits lighting. This checks eligibility against the observed trajectories.
-- A separate search model used the current waypoint selector and planner against those starting poses, with simulated movement at the base walk pace and camera centres approximated from nearby recorded poses. It found the story character in 16/16 visits. Time before handing off to the approach was 2.27 s in A_Story01, 7.95–8.00 s in B_Story01 and 3.64–3.65 s in C_Story01. It found Thanatos in all 8 modelled out-of-picture relocations in 0.18–10.53 s. These times are search delays before the approach. Some of that movement replaces the old walk, so the change in room-exit time remains unmeasured.
+- The original 16/16 story and 8/8 relocation results used 540 units/s. The review reran the waypoint search at slower paces with the revised budget. The model uses starting and camera poses from the old run. It ends at first sight and leaves out dialogue and the exit. Some search movement replaces the old approach walk, so the change in room-exit time remains unmeasured.
+
+| Simulated pace (units/s) | Story sightings | Time before story sighting | Relocation sightings | Time before relocation sighting |
+| ---: | ---: | ---: | ---: | ---: |
+| 540 | 16/16 | 2.27–8.00 s | 8/8 | 0.68–10.53 s |
+| 280 | 16/16 | 4.37–15.42 s | 8/8 | 1.32–20.31 s |
+| 230 | 16/16 | 5.33–18.77 s | 8/8 | 1.61–24.73 s |
+
 - The model uses simplified movement, especially the entrance fallback and dash. It omits live input settles and does not establish a new clear from the resulting poses. The traces and scripts are in `runtime/analysis/377/`.
 - The targeted `pytest -q` selection over character, story, Thanatos, bridge and interruption tests passed 57 tests. `pytest -q tests/test_off_floor_start.py tests/test_blocking_pickups.py` passed 73. `python -m pyflakes scripts agent` and `git diff --check` passed. The wide-picture Lua regression fails against the old bridge when the camera starts moving.
 - The first cut assumed a fixed order for room fields and had to be replaced. The first search model with entrances, exits and trails alone missed the Tartarus story room and six Asphodel relocations. The known walkway and coarse floor viewpoints closed those gaps in the model. Early targeted tests exposed missing camera setup in the gift fixture and an accidentally visible combat frame in the unseen-character fixture. Both fixtures were corrected before the passing run.
 - The lead's full suite, independent review and live checks remain open. The live game, saves and installed mod were untouched.
+
+### Review fixes
+
+- Search now gets 90 seconds per visit, with 36 seconds reserved before the room watchdog for talk. It counts 12 reached viewpoints separately from 24 refusal units. A rejected route spends two units and a timed-out leg spends one, allowing one retry. A remembered place is a search destination, so those walks leave the twelve talk attempts available when the character is next drawn. Patroclus still receives at most one Nectar before talking.
+- A fought room searches only if a character was seen during that visit. An unknown map orientation leaves the search active. In story rooms it uses short walks towards the exit until the map aligns or a character is drawn, then uses the ordinary talk, gift and prompt guards.
+- Search plans disallow walking across lava. The search releases its leg deadline before any rescue from lava. The bridge and Python filter unprefixed run rooms as well. House readers and the existing Styx and surface visibility rules are preserved. The trail builder stores raw world positions without orientation metadata, so mirrored searches use the aligned map without those trails.
+- Install the bridge and Python changes together for the live check.
+- Reran `search.py` at 540, 280 and 230 units/s and aggregated the results with `review-summary.py`. The focused `pytest -q` selection passed 69 tests, the off-floor and blocking-pickup tests passed 73, and `python -m pyflakes scripts agent` passed. In-memory mutations of the time limit, reached and refused limits, watchdog reserve and settle delay each failed the corresponding regression check. The focused run initially caught the prior five-second deadline in the test fixture. Updating that assertion to the revised ten-second deadline resolved it.
