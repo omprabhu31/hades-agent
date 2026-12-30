@@ -268,6 +268,18 @@ def test_a_known_place_out_of_reach_does_not_hold_him_for_good(monkeypatch):
     assert "LightSpawner" in known[known.index(SEARCH_NAME):]  # it does not move: he tries it again
 
 
+def test_keeping_away_on_purpose_is_no_failure_to_get_there_but_not_for_ever():
+    def given_up(limit):
+        view = LastSeen()
+        seen(view, [enemy(7, 500, 0)])
+        for tenth in range(1, 1000):
+            if names(seen(view, [enemy(7, 500, 0)], (-2000, 0))) == [SEARCH_NAME]:
+                return tenth / 10
+            view.wait(limit)
+    assert given_up(0) == pytest.approx(18, abs=0.5)
+    assert given_up(45) == pytest.approx(45 + 18, abs=0.5)
+
+
 def test_a_search_spends_none_of_the_enemies_route_searches(monkeypatch):
     place = world(monkeypatch, "B_Test", 5000, 2000, (300, 1000), [enemy(1, 4700, 1000)], lava=CHANNEL)
     place.step()
