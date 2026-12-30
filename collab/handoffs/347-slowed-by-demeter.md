@@ -1,5 +1,5 @@
 # 347: Theseus' spin with Demeter as his god
-Status: DONE, first review worked in, for review (not merged)
+Status: DONE, merged 30 December 2026
 Owner: Claude
 
 ## Goal

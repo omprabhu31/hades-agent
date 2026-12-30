@@ -1,6 +1,6 @@
 # 350: where the bolts of Alecto's lunge start
 
-Status: DONE, for review (not merged)
+Status: DONE, merged 30 December 2026
 Owner: analysis by a Claude session (349, `runtime/analysis/349/report.md`), change by the lead
 
 ## Goal
