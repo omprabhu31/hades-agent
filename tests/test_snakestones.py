@@ -6,7 +6,7 @@ import pytest
 from agent.env.actions import ATTACK, DASH, IDLE
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
-from agent.policy.snakestones import FUSE, TURN, WARM, Fans
+from agent.policy.snakestones import FUSE, SLOWED, TURN, WARM, Fans
 
 
 def crystal(x=0, y=0, ident=1, name="HeavyRangedForked", **more):
@@ -450,9 +450,9 @@ def test_poison_alone_opens_no_wall_and_does_not_hide_a_beam(monkeypatch):
 def test_a_beam_that_did_nothing_a_moment_ago_is_not_blamed():
     """live121, D_Mini03: behind two real pillars, and burnt by another crystal."""
     fans, now = fired(), 10.0 + WARM
-    fans.spare(now, (600, 0))
+    fans.spare(now, (600, 0), clear)
     assert not fans.pierced(now + 0.1, (600, 0), walled) and not fans.fans[1].pierces
-    fans.spare(now + 0.2, (600, 150))  # not on him then
+    fans.spare(now + 0.2, (600, 150), clear)  # not on him then
     assert fans.pierced(now + 0.2, (600, 0), walled)
 
 
@@ -552,3 +552,151 @@ def test_only_a_crystal_that_shows_for_certain_is_blamed(monkeypatch, y, blamed)
         obs["elapsed_frames"] = 2
         policy.act(obs)
     assert bool(policy._fans.fans) is blamed
+
+
+def over(now=13.0, hero=(600, 0), **more):
+    """A fan he saw fired at 10.0 whose usual time is over at `now`."""
+    fans = fired(**more)
+    for step in range(1, round((now - 10.0) * 10) + 1):
+        watch(fans, 10.0 + step / 10, hero, crystal(**more))
+    assert not fans.fans
+    return fans
+
+
+def test_a_burn_after_its_time_shows_that_a_fan_is_slowed():
+    fans = over()
+    assert not fans.lingers(13.0, (600, 250), clear)  # no beam lay there
+    assert not fans.lingers(13.0, (600, 0), walled)
+    assert not fans.burns(13.0, still, 1.0, clear)
+    assert fans.lingers(13.0, (600, 0), clear)
+    assert fans.on_him(13.0, (600, 0), clear) and fans.burns(13.0, still, 1.0, clear) == 10
+    assert not fans.lingers(13.0, (600, 0), clear)  # explained now
+    watch(fans, 13.5, (600, 0), crystal())
+    assert fans.fans
+    watch(fans, 10.0 + SLOWED + 0.1, (600, 0), crystal())
+    assert not fans.fans and not fans.lingers(10.0 + SLOWED + 0.1, (600, 0), clear)
+
+
+def test_what_ends_a_fan_ends_a_slowed_one_too():
+    fans = over()
+    watch(fans, 13.1, (600, 0), fell=True)  # the crystal is gone
+    assert not fans.lingers(13.1, (600, 0), clear)
+    fans = over()
+    watch(fans, 13.1, (600, 0), crystal(), visit=2)
+    assert not fans.lingers(13.1, (600, 0), clear)
+    fans = over()
+    watch(fans, 13.1, (600, 0), crystal(firedAgo=0.0))  # the next one, not warm yet
+    assert not fans.lingers(13.1, (600, 0), clear) and fans.fans[1].fuse == FUSE
+
+
+def test_a_guessed_fan_is_not_taken_up_again():
+    fans = Fans()
+    watch(fans, 9.9, (600, 0), crystal())
+    watch(fans, 10.0, (600, 0), crystal(), lost={1})
+    fans.burnt(10.0, (600, 0), clear)
+    assert fans.fans[1].felt
+    for step in range(1, 25):
+        watch(fans, 10.0 + step / 10, (600, 0), crystal(), lost={1})
+    assert not fans.fans and not fans.lingers(12.4, (600, 0), clear)
+
+
+@pytest.mark.parametrize("traits,goes", [([{"name": "DemeterWeaponTrait", "god": "Demeter"}], True), ([], False)])
+def test_he_leaves_a_slowed_beam_at_the_first_burn(monkeypatch, traits, goes):
+    policy, hp, moves = policy_with_intent(monkeypatch), 200, []
+    for step in range(33):
+        obs = scene(step / 10, hero=(800, 0))
+        obs["enemies"][0].pop("firedAgo", None)
+        if step <= 25:
+            obs["enemies"][0]["firedAgo"] = step / 10
+        hp -= 2 if step >= 28 else 0
+        obs["hero"].update(hp=hp, traits=traits)
+        obs["elapsed_frames"] = 2
+        moves.append(int(policy.act(obs)[0]))
+    assert bool(policy._fans.fans) is goes and any(moves[28:]) is goes
+
+
+def test_a_fan_past_its_time_that_does_no_harm_is_over():
+    """live130, D_Mini06: it had lain on him for a second when another crystal burnt him."""
+    fans = over()
+    for _ in range(3):
+        fans.spare(13.0, (600, 0), clear, 0.1)
+    fans.spare(13.0, (600, 0), clear)  # he could not have been hurt
+    fans.spare(13.0, (600, 0), walled, 0.1)  # nor behind a wall
+    fans.spare(13.0, (600, 250), clear, 0.1)  # nor beside it
+    assert fans.lingers(13.0, (600, 0), clear)
+    for _ in range(3):
+        fans.spare(13.0, (600, 0), clear, 0.1)
+    fans.hurt((600, 0), clear)  # it does burn: count anew
+    for _ in range(3):
+        fans.spare(13.0, (600, 0), clear, 0.1)
+    assert fans.fans
+    fans.spare(13.0, (600, 0), clear, 0.1)
+    assert not fans.fans
+    fans = over()
+    for _ in range(3):
+        fans.spare(13.0, (600, 0), clear, 0.1)
+    fans.hurt((600, 0), clear)  # by whatever it was
+    fans.spare(13.0, (600, 0), clear, 0.1)
+    assert fans._ended
+    for _ in range(3):
+        fans.spare(13.0, (600, 0), clear, 0.1)
+    assert not fans.lingers(13.0, (600, 0), clear)
+
+
+def test_a_fan_in_its_usual_time_is_not_over_because_it_does_no_harm():
+    fans = fired()
+    for _ in range(9):
+        fans.spare(10.0 + WARM, (600, 0), clear, 0.1)
+    assert fans.fans
+
+
+def test_a_fan_past_its_time_goes_on_turning_and_with_its_crystal():
+    fans = over()
+    for step in range(1, 9):
+        watch(fans, 13.0 + step / 10, (600, 150), crystal())
+    assert fans.lingers(13.8, (600, 150), clear)
+    fans = over()
+    watch(fans, 13.1, (600, 0), crystal(y=300))  # thrown there by his cast
+    assert not fans.lingers(13.1, (600, 0), clear) and fans.lingers(13.1, (600, 300), clear)
+
+
+def test_of_two_slowed_fans_the_nearer_is_blamed():
+    fans, pair = Fans(), lambda **more: (crystal(ident=1, **more), crystal(x=300, ident=2, **more))
+    watch(fans, 10.0, (600, 0), *pair(firedAgo=0.0))
+    for step in range(1, 28):
+        watch(fans, 10.0 + step / 10, (600, 0), *pair())
+    assert not fans.fans and fans.lingers(12.7, (600, 0), clear) and set(fans.fans) == {2}
+
+
+def test_a_guess_replaces_the_fan_that_is_over():
+    fans = over()
+    watch(fans, 13.1, (600, 0), crystal(), lost={1})
+    fans.burnt(13.1, (600, 0), clear)
+    assert fans.fans[1].felt and not fans.lingers(13.1, (600, 0), clear)
+
+
+@pytest.mark.parametrize("change, frames, dash, call, quiet", [
+    (0, 2, None, False, 0.1),
+    (-2, 2, None, False, 0.0),  # a burn: from the start
+    (30, 2, None, False, 0.05),  # healed: a burn may be hidden in it
+    (None, 2, None, False, 0.05),  # his health was not to be read
+    (0, 20, None, False, 0.05),  # too long since the last decision
+    (0, 2, 0.1, False, 0.05), (0, 2, 0.4, False, 0.1),  # dashed so long ago: safe, over
+    (0, 2, 0.0, True, 0.05)])
+def test_only_time_in_which_it_could_have_burnt_him_counts_against_a_fan(monkeypatch, change, frames, dash, call, quiet):
+    policy = policy_with_intent(monkeypatch)
+    for step in range(28):
+        obs = scene(step / 10)
+        if step > 25:
+            obs["enemies"][0].pop("firedAgo")
+        obs["elapsed_frames"] = 2
+        policy.act(obs)
+    fan, = (*policy._fans._ended.values(), *policy._fans.fans.values())
+    fan.quiet, at = 0.05, policy._game_now
+    monkeypatch.setattr(policy, "_game_now", at + frames * 0.025)
+    if dash:
+        policy._dash_at, policy._dash_from = at - dash, (0, 0)
+    monkeypatch.setattr(policy, "_call_protected", call)
+    obs["hero"]["hp"] = None if change is None else 200 + change
+    policy._feel_fan(obs, obs["hero"], (600, 0))
+    assert fan.quiet == pytest.approx(quiet)

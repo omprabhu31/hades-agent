@@ -12631,9 +12631,16 @@ class HeuristicPolicy:
                 for place, clear, scale in self._lying_poison(0.0))
             # One loss is enough where a beam he saw fired lies, but for a wall of
             # the map. Poison takes one at a time: more than two are not its doing.
-            pierced = (loss or lost >= _FAN_OVER_POISON) and self._fans.pierced(now, position, wall)
-        if not lost:
-            self._fans.spare(now, position)
+            pierced = (loss or lost >= _FAN_OVER_POISON) and (
+                self._fans.pierced(now, position, wall)
+                or self._marks_chilled and self._fans.lingers(now, position, wall))
+        if lost > 0:
+            self._fans.hurt(position, wall)
+        elif not lost:  # health gained can hide a burn
+            known = hp and last is not None and visit == _room_visit(obs) and 0 < now - then <= _FAN_GAP
+            safe = self._call_protected or (None not in (self._dash_at, self._dash_from)
+                                            and 0 <= then - self._dash_at < _DASH_SHIELD)
+            self._fans.spare(now, position, wall, now - then if known and not safe else 0.0)
         loss = loss and not pierced  # explained: it says nothing about a fan he did not see
         self._fan_hp = _room_visit(obs), hp, now, poisoned, loss
         if loss and burnt:
@@ -12666,7 +12673,7 @@ class HeuristicPolicy:
         dodging = self.reflex_movement and bool(movement) and not self._plain_approach(movement)
         now, fans, stride = self._game_now, self._fans, self._brimstone_stride()
         wall, visit = self._fan_wall(obs), _room_visit(obs)
-        until = min(_FAN_AHEAD, max(fan.launch for fan in fans.fans.values()) + snakestones.FUSE - now)
+        until = min(_FAN_AHEAD, max(fan.launch + fan.fuse for fan in fans.fans.values()) - now)
 
         poison = [_PuddleZone(place, clear, y_scale=scale) for place, clear, scale in self._lying_poison(0.0)]
         inside = any(zone.clearance(position, position) < 1 for zone in poison)

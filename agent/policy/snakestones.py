@@ -15,11 +15,14 @@ Launches he saw count: crystals whose `firedAgo` has passed `CueView`. One out
 of view stays where he last saw it. A fan from a crystal he was not looking at
 gives itself away when it burns him (`burnt`, handoff 299). So does a beam that
 gets past what the map gives as a wall (`pierced`, handoff 320).
+
+Demeter's Chill slows a crystal and its beams with it: they burn on after their
+usual time (`lingers`, handoff 360).
 """
 
 import math
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from agent.policy.brimstones import FUSE, WARM
 
@@ -30,6 +33,10 @@ REACH = 1330.0  # Range 1300 and a barrel of 30
 HALF = 50.0  # half a beam's width with his body
 TICK = 0.1  # seconds between two burns of one fan
 _SPARED = 0.15  # one decision
+# The longest a fan is taken to last: ten stacks of 4% (DemeterSlow, PlayerProjectiles.sjson).
+# With MaximumChillBonusSlow it can be a little longer still.
+SLOWED = FUSE / 0.6
+_HARMLESS = 0.35  # seconds on him without a loss that show that a fan past its time is over
 _SAME = 0.25  # two readings of one launch differ by less; a crystal fires every 3.9 s
 
 
@@ -46,6 +53,8 @@ class Fan:
     felt: bool = False  # not seen fired: what is known of it is a guess
     pierces: bool = False  # it burnt him past what the map gives as a wall
     spared: float = -math.inf  # when it last lay on him, walls apart, and he lost nothing
+    fuse: float = FUSE  # how long it lasts
+    quiet: float = 0.0  # seconds past its usual time that it lay on him and he lost nothing
 
     def stop(self, wall):
         return _nothing_stops if self.pierces else wall
@@ -55,6 +64,7 @@ class Fans:
     def __init__(self) -> None:
         self._visit = None
         self.fans: dict = {}  # crystal id: Fan
+        self._ended: dict = {}  # the same of those he saw fired whose usual time is over
         self._trail: deque = deque()  # (game time, the hero's place)
         self._places: dict = {}  # crystal id: where he last saw it, and its kind
         self._away: dict = {}  # its id: when its cues last could not be read
@@ -66,6 +76,7 @@ class Fans:
         if visit != self._visit or self._trail and now < self._trail[-1][0]:
             self._visit = visit
             self.fans.clear()
+            self._ended.clear()
             self._trail.clear()
             self._places.clear()
             self._away.clear()
@@ -108,13 +119,20 @@ class Fans:
                 fan.place = place
             if age is None or age > FUSE or fan is not None and not fan.felt and abs(now - age - fan.launch) < _SAME:
                 continue
+            self._ended.pop(ident, None)
             launch, target = now - age, self._hero_at(now - age)
             aim = _bearing(place, target)
             self.fans[ident] = Fan(launch, launch, place, _beams(aim, _gap(place, target), enemy["name"]))
         for ident, fan in list(self.fans.items()):
-            if now - fan.launch > FUSE or struck(ident, fan.place):
+            if now - fan.launch > fan.fuse or struck(ident, fan.place):
                 del self.fans[ident]
-                continue
+                if fan.fuse == FUSE and not fan.felt:
+                    self._ended[ident] = fan
+        for ident, fan in list(self._ended.items()):
+            fan.place = self._places.get(ident, (fan.place,))[0]
+            if now - fan.launch > SLOWED or struck(ident, fan.place):
+                del self._ended[ident]
+        for fan in (*self.fans.values(), *self._ended.values()):
             while fan.turned < now:
                 when = min(now, fan.turned + TICK / 2)
                 _turn(fan.beams, fan.place, self._hero_at(when), when - fan.turned)
@@ -130,10 +148,29 @@ class Fans:
         return [fan for fan in self.fans.values() if not fan.felt and now - fan.launch >= WARM - TICK
                 and any(_touches(fan.place, beam, hero, _nothing_stops) for beam in fan.beams)]
 
-    def spare(self, now, hero) -> None:
-        """He has lost no health since the last decision: whatever lies on him is stopped."""
+    def spare(self, now, hero, wall, seconds=0.0) -> None:
+        """He has lost no health since the last decision: whatever lies on him is stopped.
+        A fan past its usual time turns after him and would lie on him for good:
+        after a while without harm it is over. `seconds`: how long he could have
+        been hurt since the last decision."""
         for fan in self._over_him(now, hero):
             fan.spared = now
+        for fans in (self._ended, self.fans):
+            for ident, fan in list(fans.items()):
+                if now - fan.launch > FUSE and self._on(fan, hero, wall):
+                    fan.quiet += seconds
+                    if fan.quiet >= _HARMLESS:
+                        del fans[ident]
+
+    def hurt(self, hero, wall) -> None:
+        """He has lost health: what lies on him may be what does it."""
+        for fan in (*self.fans.values(), *self._ended.values()):
+            if self._on(fan, hero, wall):
+                fan.quiet = 0.0
+
+    @staticmethod
+    def _on(fan, hero, wall) -> bool:
+        return any(_touches(fan.place, beam, hero, fan.stop(wall)) for beam in fan.beams)
 
     def pierced(self, now, hero, wall) -> bool:
         """He loses health where only a wall of the map keeps a burning beam he knows
@@ -147,6 +184,16 @@ class Fans:
             min(through, key=lambda fan: math.dist(fan.place, hero)).pierces = True
         return bool(through)
 
+    def lingers(self, now, hero, wall) -> bool:
+        """He loses health where a fan lay whose usual time is over: its crystal is
+        slowed, and it burns on. For how long is not known: the longest is taken.
+        Only for a hero whose boons slow (handoff 360). Whether there was one."""
+        on_him = [ident for ident, fan in self._ended.items() if self._on(fan, hero, wall)]
+        if on_him:
+            ident = min(on_him, key=lambda ident: math.dist(self._ended[ident].place, hero))
+            self.fans[ident] = replace(self._ended.pop(ident), fuse=SLOWED, quiet=0.0)
+        return bool(on_him)
+
     def burnt(self, now, hero, wall) -> None:
         """He loses health from one decision to the next, as in a beam, off every
         beam he knows. A crystal out of view within the time of a fan can have
@@ -159,6 +206,7 @@ class Fans:
                     and _touches(place, toward, hero, wall)):
                 gap = max(0.0, _gap(place, hero) - TURN * (WARM + TICK))
                 self.fans[ident] = Fan(now - WARM - TICK, now, place, _beams(toward, gap, name), felt=True)
+                self._ended.pop(ident, None)
                 return
 
     def burns(self, now, way, until, wall, shielded=(math.inf, math.inf)) -> int:
@@ -167,7 +215,7 @@ class Fans:
         count = 0
         for fan in self.fans.values():
             age, beams, stop = now - fan.launch, list(fan.beams), fan.stop(wall)
-            for step in range(1, math.ceil(min(until, FUSE - age) / TICK) + 1):
+            for step in range(1, math.ceil(min(until, fan.fuse - age) / TICK) + 1):
                 at = step * TICK
                 point = way(at)
                 _turn(beams, fan.place, point, TICK)
