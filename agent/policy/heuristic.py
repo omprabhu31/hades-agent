@@ -12634,8 +12634,12 @@ class HeuristicPolicy:
             pierced = (loss or lost >= _FAN_OVER_POISON) and (
                 self._fans.pierced(now, position, wall)
                 or self._marks_chilled and self._fans.lingers(now, position, wall))
-        if not lost:
-            self._fans.spare(now, position)
+        if lost > 0:
+            self._fans.hurt(position, wall)
+        else:
+            known = hp and last is not None and visit == _room_visit(obs) and 0 < now - then <= _FAN_GAP
+            safe = self._call_protected or self._dash_at is not None and 0 <= then - self._dash_at < _DASH_SHIELD
+            self._fans.spare(now, position, wall, now - then if known and not safe else 0.0)
         loss = loss and not pierced  # explained: it says nothing about a fan he did not see
         self._fan_hp = _room_visit(obs), hp, now, poisoned, loss
         if loss and burnt:
