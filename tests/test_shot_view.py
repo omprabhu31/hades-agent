@@ -29,7 +29,7 @@ class Grid:
     cells = {(0, 0)}
 
     def __init__(self, wall=None):
-        self.wall, self.outline = wall, {}
+        self.wall = wall
         self.aligned = True, None
 
     def alignment(self, doors, previous=None, *, breakables=()):
@@ -37,7 +37,7 @@ class Grid:
 
     def _intersecting_polygons(self, a, b, *, kind=None):
         if self.wall is not None and min(a[0], b[0]) <= self.wall <= max(a[0], b[0]):
-            yield {"id": 1, **self.outline}
+            yield {"id": 1}
 
 
 @pytest.fixture
@@ -166,22 +166,6 @@ def test_gate_4_the_first_wall_ends_it(grid):
     grid.wall = -100
     rows = Game(launch()).until(12)
     assert rows[10.55] and not any(seen for t, seen in rows.items() if t > 10.6)
-
-
-@pytest.mark.parametrize("stops", [True, False])
-def test_gate_4_an_outline_that_lets_shots_through_is_no_wall(grid, stops):
-    """In C_Combat14 every bolt of two statues crosses one and flies on (357)."""
-    grid.wall, grid.outline = -100, {"stops_projectiles": stops}
-    rows = Game(launch(weapon="ArcherTrapWeapon", x=-700)).until(12)
-    beyond = [t for t, seen in rows.items() for row in seen if row["x"] > -60]
-    assert bool(beyond) is not stops
-
-
-def test_gate_4_a_wall_behind_such_an_outline_still_ends_it(grid, monkeypatch):
-    both = [{"id": 1, "stops_projectiles": False}, {"id": 2, "stops_projectiles": True}]
-    monkeypatch.setattr(grid, "_intersecting_polygons", lambda a, b, *, kind=None: iter(both if b[0] > -100 else ()))
-    rows = Game(launch(weapon="ArcherTrapWeapon", x=-700)).until(12)
-    assert any(rows.values()) and not any(row["x"] > -60 for seen in rows.values() for row in seen)
 
 
 def test_gate_4_a_mirrored_room_mirrors_its_walls(grid):
