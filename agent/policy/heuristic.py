@@ -27,6 +27,7 @@ from agent.env.observations import (
 from agent.policy import alecto_saws
 from agent.policy import bomb_bursts
 from agent.policy import brimstones
+from agent.policy import bull_sweep
 from agent.policy import lava_ways
 from agent.policy import petrify_shots
 from agent.policy import snakestones
@@ -2022,8 +2023,9 @@ _BULL_GAP = 0.3  # not seen for longer, his rush, throw or walk is not followed 
 # Not seen for longer, he may have leapt: 0.41 s of wind-up and 0.26 s in the air,
 # never under 0.66 s in 285 recorded leaps (handoff 341). A shorter gap can hide
 # the wind-up, but then he is still seen in the air. The bridge tells of that only
-# in the stadium: in the mini-boss' room it stays at _BULL_GAP.
-_BULL_UNSEEN = 0.6
+# in the stadium: in the mini-boss' room a gap may not hide the wind-up, whose pose
+# gives way to the flight's 0.354 s after its start at the earliest (322 leaps, 353).
+_BULL_UNSEEN = {_STADIUM: 0.6, "C_MiniBoss01": 0.34}
 _BULL_LEAPT = 5.0  # the pair after a leap began 1.6 to 4.3 s after it: later the count is of an old combo
 _BULL_COMBO = 6.0  # no combo lasts longer
 _BULL_HITS = 0.2
@@ -2145,7 +2147,22 @@ class _BullPair:
     late: bool = False  # it ran already when he came into view: since when is not known
     unsure: bool = False  # a leap may have gone unseen: which of the two pairs it is shows only later
     axis: float | None = None  # the line he keeps from the first swing on
+    facing: float | None = None  # the same line, as he is drawn just before that swing
+    seen: float = 0.0  # when he was at `origin`
     left: float = math.inf  # until the next swing, at this decision
+
+
+@dataclass(frozen=True)
+class _BullSweep(_RangedZone):
+    """The places where what is left of Asterius' pair meets a hero who stays there
+    (handoff 353). While a dash still carries him, `drift` is the rest of its way."""
+    swings: bull_sweep.Swings | None = None
+    drift: tuple[float, float] = (0.0, 0.0)
+    cover: tuple[float, float] | None = None
+
+    def clearance(self, start, end):
+        place = end[0] + self.drift[0], end[1] + self.drift[1]
+        return self.swings.miss(lambda at: place, self.cover) / bull_sweep.ENOUGH
 
 
 @dataclass
@@ -3011,6 +3028,8 @@ class HeuristicPolicy:
         self._stadium_bull: tuple[int, str, float] | None = None
         self._bull_pair: _BullPair | None = None
         self._mark_due = False  # this decision's dash goes through a mark or a bomb coming down
+        self._bull_sweep: _BullSweep | None = None  # what is left of his pair, once its line is known
+        self._bull_zone: _RangedZone | None = None  # where he should not be for its sake at this decision
         self._bull_near = self._bull_due = False  # in reach of his next swing; and only a dash helps now
         self._rush: _Rush | None = None
         self._bull_at = None  # when and where he was last in the picture
@@ -3079,6 +3098,7 @@ class HeuristicPolicy:
         self._dash_wait = 0
         self._blade_near = False
         self._dash_from = self._game_place = None  # where he pressed it, and where he is
+        self._dash_move = 0  # its heading, as sent
         self._dash_at: float | None = None  # game time of the decision that set _dash_wait
         self._previous_move = 0
         self._opening_cast: tuple | None = None  # this decision's plain approach walk and its cast aim
@@ -3365,7 +3385,7 @@ class HeuristicPolicy:
             self._hydra_waves.clear()
             self._hydra_waves_gone.clear()
             self._stadium_spear = self._stadium_bull = None
-            self._bull_pair = self._bull_leaps = self._bull_pose = None
+            self._bull_pair = self._bull_leaps = self._bull_pose = self._bull_sweep = None
             self._bull_leapt = self._bull_flew = -math.inf
             self._rush = self._throw = self._bull_at = self._theseus_at = None
             self._bull_runs, self._dash_through = 0, False
@@ -7412,9 +7432,13 @@ class HeuristicPolicy:
             return [], False, None
         zones, urgent, walk_spear = [], False, None
         pair, due = self._bull_swings(position, targets)
+        self._bull_zone = pair
         if pair is not None:
             zones.append(pair)
             self._bull_near = pair.clearance(position, position) < 1
+            if self._bull_sweep is not None and self._bull_sweep is not pair:
+                zones.append(self._bull_sweep)
+                self._bull_near |= self._bull_sweep.clearance(position, position) < 1
             urgent = self._bull_due = due and self._bull_near
         spins, self._spin_due = self._spin_zones(position, targets)
         zones.extend(spins)
@@ -7761,14 +7785,16 @@ class HeuristicPolicy:
     def _bull_swings(self, position, targets):
         """The reach of Asterius' two swings, from the wind-up until the second
         has hit, and whether only a dash can still meet the next one."""
-        now, pair = self._game_now, self._bull_pair
+        now, pair, self._bull_sweep = self._game_now, self._bull_pair, None
+        if self._previous_button == DASH:
+            self._dash_move = self._previous_move
         bull = next((row[3] for row in targets if row[3].get("name") == "Minotaur"
                      and not self._cue_view.lost_sight(row[3].get("id"))), None)
         if bull is not None:
             pose, fired = bull.get("windup") or {}, bull.get("firedAgo")
             cue, began = pose.get("name"), now - (pose.get("ago") or 0.0)
             last, gap = self._bull_watched
-            unseen = _BULL_UNSEEN if self._frame_room[0] == _STADIUM else _BULL_GAP
+            unseen = _BULL_UNSEEN.get(self._frame_room[0], _BULL_GAP)
             self._bull_watched = now, now if -math.inf < last < now - unseen else gap
             if cue == _BULL_CRESCENT:
                 self._bull_leaps = None  # that combo ends here
@@ -7799,7 +7825,7 @@ class HeuristicPolicy:
                         pair.strikes, pair.unsure = _BULL_PAIR, True
                     self._bull_leaps = None if short else 0
             if pair is not None:
-                pair.origin = unit_position(bull)
+                pair.origin, pair.seen = unit_position(bull), now
                 if cue == _BULL_SWING:
                     pair.began = began  # by the pose's own clock
                     pair.posed = max(pair.posed, now - pair.began)
@@ -7808,6 +7834,9 @@ class HeuristicPolicy:
                 if shot is not None and shot >= pair.began + (0.0 if pair.late else 0.2) and pair.axis is None:
                     self._bull_swung(pair, shot)
                     pair.axis = math.radians(bull.get("angle") or 0)
+                elif (pair.axis is None and not pair.late and bull.get("angle") is not None
+                        and 0 <= pair.began + pair.strikes[0] - now <= bull_sweep.SETTLED):
+                    pair.facing = math.radians(bull["angle"])
         elif pair is not None and self._fell(pair.origin, _BULL_LUNGE + 45):
             pair = None  # he fell before the hero's eyes
         if pair is not None and now > pair.began + pair.strikes[1] + _BULL_HITS:
@@ -7822,6 +7851,12 @@ class HeuristicPolicy:
         pair.left = left = first if first > _BULL_DASH[0] else second
         due = _BULL_DASH[0] <= left <= latest
         axis = pair.axis
+        since = self._since_dash()
+        carried = since < bull_sweep.DASH_LAG + bull_sweep.DASH_SECONDS
+        if axis is not None or pair.facing is not None and since < now - pair.began and since <= bull_sweep.COVER[1]:
+            self._bull_sweep = self._sweep_zone(pair, since)
+            if axis is None or carried:
+                return self._bull_sweep, False  # the dash carries him; what counts is where he goes from there
         if axis is None:  # he still turns to the hero
             if pair.unsure and now - pair.began <= _BULL_LATE_PAIR[0] + 0.1:
                 return _RangedZone(pair.origin, _BULL_CLEAR), False  # no dash before it is known
@@ -7840,6 +7875,29 @@ class HeuristicPolicy:
         ahead = _BULL_LUNGE * lunges if left > 0 else _BULL_LUNGE * (1 - min(1.0, -left / _BULL_HITS))
         return _RangedZone(pair.origin, _BULL_REACH, ((math.sin(axis), math.cos(axis)),),
                            near=_BULL_REACH - _BULL_BEHIND, forward_reach=ahead), due
+
+    def _since_dash(self) -> float:
+        return self._game_now - self._dash_at if self._dash_at is not None and self._dash_from is not None else math.inf
+
+    def _bull_swings_left(self, pair, clear=None):
+        """What is left of the pair, as `bull_sweep` reckons it, or None while his line is not known."""
+        now, axis = self._game_now, pair.facing if pair.axis is None else pair.axis
+        if axis is None:
+            return None
+        lefts = tuple(pair.began + at - now for at in pair.strikes)
+        origin, ago = pair.origin, now - pair.seen
+        if ago > 0:  # out of view: he lunges on from where he was seen
+            origin = bull_sweep.Swings(origin, axis, tuple(left + ago for left in lefts), clear).place(ago)
+        return bull_sweep.Swings(origin, axis, lefts, clear)
+
+    def _sweep_zone(self, pair, since):
+        drift, cover = (0.0, 0.0), None
+        if since <= bull_sweep.COVER[1]:
+            cover = tuple(at - since for at in bull_sweep.COVER)
+            if self._dash_move:
+                way, landed = bull_sweep.dashed((0.0, 0.0), self._dash_move, since)
+                drift = way(landed)
+        return _BullSweep(pair.origin, bull_sweep.ENOUGH, swings=self._bull_swings_left(pair), drift=drift, cover=cover)
 
     def _in_sight(self, targets, name):
         if not self._cue_view.pictured:
@@ -10757,6 +10815,42 @@ class HeuristicPolicy:
                 options.append((space >= 1, round(space, 2), free, math.cos((move - 1 - away) * SECTOR_ANGLE), move))
             return max(options)[-1] if options else None
 
+        def bull_plan(way):
+            """Asterius' pair as `way`, a dash or a walk of `bull_sweep`, answers it, if nothing else
+            is on the hero: whether to follow it, and the heading (handoff 353)."""
+            pair, sweep = self._bull_pair, self._bull_sweep
+            own = [zone for zone in threats if zone is sweep or zone is self._bull_zone]
+            others = [(zone, gap) for zone, gap in zip(threats, initial) if not any(zone is one for one in own)]
+            if (self._frame_room[0] not in _BULL_ROOMS or not own or pair is None or any(gap < 1 for _, gap in others)
+                    or self._shot_zones or self._lightning_drawn):
+                return False, 0
+            clear = floor_clear if aligned and not terrain_unknown else None
+            swings = self._bull_swings_left(pair, clear)
+            if swings is None:
+                return False, 0
+            before = tuple(sorted(min(1.0, gap) for _, gap in others))
+
+            def walks(move):
+                return move in moves and (rank := walk_score(move, pairs=others)) is not None and rank >= before
+
+            def dashes(move):
+                if dash_score(move) is None:
+                    return False
+                ends = [endpoint(move, self.config.dash_distance * part) for part in _LANDING_FRACTIONS]
+                return all(zone.clearance(end, end) >= 1 for zone, _ in others for end in ends)
+
+            if way is bull_sweep.dash:
+                free, move = way(position, swings, clear, allowed=dashes)
+                return free > 0, move
+            since = self._since_dash()
+            place, wait, cover = (lambda at: position), 0.0, None
+            if since <= bull_sweep.COVER[1]:
+                cover = tuple(at - since for at in bull_sweep.COVER)
+                if self._dash_move:
+                    place, wait = bull_sweep.dashed(position, self._dash_move, since, clear)
+            free, move = way(place, swings, clear, wait=wait, cover=cover, allowed=walks)
+            return free > 0, move
+
         def through_launch_open(spin):
             """Whether a dash through the launch of `spin` can be had at all."""
             return (spin_alone and self._spin_chill.known and not self._spin.late and not self._spin.ran
@@ -10826,6 +10920,11 @@ class HeuristicPolicy:
             if close_to is None and (move := spin_dash()) is not None:
                 self.reflex_movement = self._ranged_walk = True
                 return move, DASH, aim
+            if close_to is None and self._bull_due:
+                found, move = bull_plan(bull_sweep.dash)
+                if found:
+                    self.reflex_movement = self._ranged_walk = True
+                    return move, DASH, aim
             candidates = []
             for move in moves:
                 rank = dash_score(move)
@@ -10972,6 +11071,12 @@ class HeuristicPolicy:
                 # It may lead past him, which the zone of the wind-up alone would refuse.
                 self._ranged_walk_check = lambda choice: choice == move or walk_clear(choice)
                 return move, IDLE, aim
+            if self._bull_sweep is not None:
+                found, way_out = bull_plan(bull_sweep.walk)
+                if found:
+                    self.reflex_movement = self._ranged_walk = True
+                    self._ranged_walk_check = lambda choice: choice == way_out or walk_clear(choice)
+                    return way_out, IDLE, aim
             if clear:
                 move = max(clear, key=lambda move: heading_rank(move, clear[move]))
                 if bomber is not None and len(threats) == 1:
