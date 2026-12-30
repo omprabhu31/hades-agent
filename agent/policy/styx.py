@@ -91,7 +91,8 @@ class _Attack:
     fired: bool = False
     all_round: bool = False
     held: bool = False  # the pose lasts longer than it should: only the launch tells when
-    placed: float = -math.inf  # when `place` was last drawn after the wind-up; of his beams, when `axis` was last known
+    placed: float = -math.inf  # when `place` was last drawn after the wind-up
+    turned: float = -math.inf  # his beams: when `axis` was last drawn or reckoned
     guess: bool = False  # back out of hiding, no pose seen yet: it may be any of his blows
 
 
@@ -295,9 +296,9 @@ class StyxFights:
             elif known.kind == "combo":
                 self._combo_at = now
             elif known.kind == "beam" and known.fired and unit.get("angle") is not None:
-                known.axis = math.radians(unit["angle"])
+                known.axis, known.turned = math.radians(unit["angle"]), now
         for ident, attack in list(self.attacks.items()):
-            if attack.kind == "beam" and attack.fired and ident not in seen:
+            if attack.kind == "beam" and attack.fired and attack.turned < now:
                 self._turn_beams(attack, now, position)
             # What has been thrown flies on without him.
             gone = (ident not in seen and not (attack.fired and attack.kind in ("cast", "dart"))
@@ -313,11 +314,12 @@ class StyxFights:
 
     @staticmethod
     def _turn_beams(attack, now, position) -> None:
-        """His beams cross the picture also when he is out of it, and go on turning after the hero (handoff 375)."""
+        """With his facing not drawn. His beams cross the picture also when he is out of it, and go on turning
+        after the hero (handoff 375)."""
         off = math.remainder(_bearing(attack.place, position) - attack.axis, math.tau)
-        turn = (_BEAM_TURN_ALL if attack.all_round else _BEAM_TURN) * (now - attack.placed)
+        turn = (_BEAM_TURN_ALL if attack.all_round else _BEAM_TURN) * max(0.0, now - max(attack.turned, attack.launch))
         attack.axis += math.copysign(min(abs(off), turn), off)
-        attack.placed = now
+        attack.turned = now
 
     @staticmethod
     def _lasts(attack) -> float:
