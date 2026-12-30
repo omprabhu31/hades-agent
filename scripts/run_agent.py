@@ -755,6 +755,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
         macro._character_sightings = sightings
         search_places = set()
         search_refused = {}
+        search_over = None  # the places remembered when no viewpoint was left
         search_left = CHARACTER_SEARCH_S
         rec.start_capture()  # one capture for the whole run, before the House exit (review)
         budget_room = None  # the room being finished after the episode or time budget was used
@@ -915,6 +916,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     visit_fought = False
                     search_places.clear()
                     search_refused.clear()
+                    search_over = None
                     search_left = CHARACTER_SEARCH_S
                     failed_doors = 0
                     first_door_refusal = None
@@ -1659,12 +1661,15 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                               and now - stall_since < CHARACTER_LOCK_SETTLE_S)
                         if (not waiting_for_reward and now < end and len(search_places) < CHARACTER_SEARCH_TRIES
                                 and sum(search_refused.values()) < CHARACTER_SEARCH_REFUSALS
+                                and sightings.places != search_over
                                 and o.get("pickupsComplete") is not False):
                             places = [(n["x"], n["y"]) for n in npcs]
                             goal = macro.search_character(search_places, search_refused, end, npc_id=sought_id,
                                                           remembered=places)
                             spent = time.monotonic() - now
-                            search_left = 0 if goal is False else search_left - spent
+                            search_left -= spent
+                            if goal is False:  # until he is seen somewhere else
+                                search_over = dict(sightings.places)
                             if goal:
                                 _run_log(rec, "stalls", event="character_search", room=room.get("name"),
                                          depth=room.get("depth"), goal=goal, seconds=spent)

@@ -1,5 +1,5 @@
 # 377: Characters are known only where he sees them
-Status: REVIEW FIXES IMPLEMENTED, live confirmation open
+Status: REVIEWED (two Claude sessions and a fresh Codex session; all findings taken); live check open
 Owner: Codex
 ## Goal
 In Tartarus, Asphodel and Elysium the agent acts only on characters (story rooms, Thanatos after his contest) that a person could see or has seen, and still finds them and gets out of their rooms.
@@ -63,3 +63,9 @@ The nearest old candidate in A_Story01 was 1,262.2–1,468.7 units away. In seve
 - Search plans disallow walking across lava. The search releases its leg deadline before any rescue from lava. The bridge and Python filter unprefixed run rooms as well. House readers and the existing Styx and surface visibility rules are preserved. The trail builder stores raw world positions without orientation metadata, so mirrored searches use the aligned map without those trails.
 - Install the bridge and Python changes together for the live check.
 - Reran `search.py` at 540, 280 and 230 units/s and aggregated the results with `review-summary.py`. The focused `pytest -q` selection passed 69 tests, the off-floor and blocking-pickup tests passed 73, and `python -m pyflakes scripts agent` passed. In-memory mutations of the time limit, reached and refused limits, watchdog reserve and settle delay each failed the corresponding regression check. The focused run initially caught the prior five-second deadline in the test fixture. Updating that assertion to the revised ten-second deadline resolved it.
+
+### After the second review (lead)
+
+Verdict: merge, with small findings. Taken by the lead, tested, not reviewed again: a leg that ends within the last 0.75 s of its limit (no dash fits in any more) counts as cut short; without an aligned map he goes to where he last saw the character, in fought rooms too; when no viewpoint is left the search ends only until the character is seen somewhere else. Tests for these, for the way out of the lava after a leg, and for a new room.
+
+Live check: every story room and every contest with Thanatos of the next session is looked at (`stalls.jsonl`: `character_search`, `talk_renewed`): the time to the first sight, and whether he left the room. Revert if two of them end in the room watchdog or in `talk_give_up`. The mod and Python must be installed together.

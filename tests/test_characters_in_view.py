@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import pytest
+
 from agent.macro import characters, driver, walkgraph
 
 
@@ -103,7 +105,8 @@ def test_unaligned_story_falls_back_and_tries_the_map_again(monkeypatch):
     assert visited == {(2200, 0)} and not refused
 
 
-def test_cut_short_viewpoint_gets_one_retry(monkeypatch):
+@pytest.mark.parametrize("early", [0, 0.7])  # no dash fits in the last 0.75 s
+def test_cut_short_viewpoint_gets_one_retry(monkeypatch, early):
     macro = driver.Macro.__new__(driver.Macro)
     now = [12]
     monkeypatch.setattr(driver.time, "monotonic", lambda: now[0])
@@ -113,7 +116,7 @@ def test_cut_short_viewpoint_gets_one_retry(monkeypatch):
 
     def timeout(x, y, radius, deadline, **kwargs):
         assert kwargs["lava_walks"] is False
-        now[0] = deadline
+        now[0] = deadline - early
         return False
 
     macro._walk_geometry = timeout
@@ -141,3 +144,39 @@ def test_talk_stops_when_the_remembered_place_comes_into_view_empty(monkeypatch)
     macro._walk_geometry = walk
     assert not macro.talk_to(1, 3000, 0)
     assert goals == [(3000, 0)]
+
+
+def test_without_a_map_he_goes_to_where_he_last_saw_the_character():
+    macro, walks = driver.Macro.__new__(driver.Macro), []
+    macro.obs = lambda: scene(character(4000))
+    macro._geometry_view = lambda _: (None, None)
+    macro.seek_conversation = lambda x, y, **kwargs: walks.append((x, y))
+    end = driver.time.monotonic() + 30
+    assert macro.search_character(set(), {}, end, remembered=[(3000, 0), (1500, 0)]) is None
+    assert walks == [(1500, 0)]
+    macro.search_character(set(), {}, end)  # a fought room, nobody remembered
+    assert walks == [(1500, 0)]
+
+
+def test_a_search_that_ends_in_lava_leaves_it(monkeypatch):
+    macro, frame, left = driver.Macro.__new__(driver.Macro), [scene()], []
+    macro.obs = lambda: frame[0]
+    macro._geometry_view = lambda _: (SimpleNamespace(geometry={}, anchors={10: (2200, 0)}, room_extent=None), None)
+    monkeypatch.setattr(walkgraph, "load_trails", lambda: {})
+
+    def walk(*args, **kwargs):
+        frame[0] = {**frame[0], "hero": {"x": 500, "y": 0, "lava": True}}
+        return False
+
+    macro._walk_geometry = walk
+    macro.leave_lava = lambda: left.append(getattr(macro, "_input_deadline", None))
+    macro.search_character(set(), {}, driver.time.monotonic() + 30)
+    assert len(left) == 1
+
+
+def test_a_new_room_forgets_that_somebody_was_seen():
+    memory = characters.Sightings()
+    memory.observe(scene(character(917)))
+    assert memory.seen
+    memory.observe(scene(room="C_Combat06"))
+    assert not memory.seen and not memory.places

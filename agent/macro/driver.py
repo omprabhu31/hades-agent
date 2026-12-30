@@ -1078,10 +1078,12 @@ class Macro:
         story = "Story" in visit[0]
         grid, mirror = self._geometry_view(first)
         if grid is None:
-            if story:
-                door = min(first["doors"], key=lambda d: math.dist(here, (d["x"], d["y"])))
+            # Without a map: to where he was last seen, else in a story room to a door.
+            towards = [*remembered] or [(d["x"], d["y"]) for d in first["doors"] if story]
+            if towards:
+                x, y = min(towards, key=lambda point: math.dist(here, point))
                 with self._input_stop(deadline):
-                    self.seek_conversation(door["x"], door["y"], until=stop,
+                    self.seek_conversation(x, y, until=stop,
                                            timeout=min(CHARACTER_SEARCH_FALLBACK_S, deadline - time.monotonic()))
             return None
         # Trail points are floor he has walked before. Entrances and exits
@@ -1159,8 +1161,10 @@ class Macro:
             if reached and math.dist(self._obs_xy(current), goal) <= CHARACTER_SEARCH_RADIUS:
                 visited.add(goal)
             else:
-                # A leg cut short by its time limit can be tried once more.
-                refused[goal] = refused.get(goal, 0) + (1 if time.monotonic() >= leg_end else 2)
+                # A leg cut short by its time limit can be tried once more. The
+                # walkers stop before it when no dash fits in any more.
+                cut = time.monotonic() >= leg_end - STORY_LEDGE_HOP_S
+                refused[goal] = refused.get(goal, 0) + (1 if cut else 2)
         if self._geometry_visit(current) == visit and (current.get("hero") or {}).get("lava"):
             self.leave_lava()
         return goal

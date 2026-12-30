@@ -3584,6 +3584,23 @@ def test_hidden_thanatos_is_searched_for_before_the_second_round(monkeypatch, tm
     assert events == [8228] * 12 + ["search"] * 3 + [7404] * 12
 
 
+def test_no_viewpoint_left_ends_the_search_until_he_is_seen_elsewhere(monkeypatch, tmp_path):
+    import scripts.run_agent as ra
+
+    monkeypatch.setattr(ra, "CHARACTER_LOCK_SETTLE_S", 0)
+    original, relocated = _thanatos_room(), _thanatos_room()
+    relocated["npcs"][0]["x"] -= 824
+    hidden = {**original, "view": {**original["view"], "x": 6000}}
+    lost = {**relocated, "view": {**relocated["view"], "x": 5000}}
+    scenes = [_thanatos_room(combat=True), *([hidden] * 4), relocated, *([lost] * 4)]
+    events = []
+    _run_loop_on(monkeypatch, tmp_path, list(enumerate(scenes, 1)), rec=_fight_rec(tmp_path, []), env=_FightEnv(),
+                 episode_fn=_fight, macro={"search_character": lambda *a, **k: events.append("search") or False,
+                                           "talk_to": lambda npc_id, x, y, **kw: events.append(round(x)),
+                                           "hero_xy": lambda: (0.0, 0.0)})
+    assert events == ["search", 7404, "search"]
+
+
 def _thanatos_after_the_cap(monkeypatch, tmp_path, stands, view=None, others=()):
     """The places where he was approached, and what was logged; `stands`: how far he has moved, and for how many looks."""
     import json
