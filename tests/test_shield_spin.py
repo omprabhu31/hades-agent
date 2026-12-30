@@ -7,7 +7,7 @@ from agent.env.actions import ATTACK, DASH, IDLE
 from agent.env.navigation import combat_direction
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
-from agent.policy.heuristic import _RangedZone
+from agent.policy.heuristic import _RangedZone, _ShieldSpinZone
 
 
 @pytest.fixture(autouse=True)
@@ -202,17 +202,83 @@ def test_he_walks_out_of_the_punch_and_keeps_the_dash_for_the_spin():
     assert x < -200
 
 
-def test_with_a_wall_in_the_way_out_he_dashes_through_the_blow(monkeypatch):
-    # live114 26691: near the edge, so that he counts on a walk the wall stops.
+@pytest.mark.parametrize("offset", range(10))
+def test_with_a_wall_in_the_way_out_he_dashes_through_the_blow(monkeypatch, offset):
+    # live114 26691: near the edge, so that he counts on a walk the wall stops. Whenever his
+    # decisions fall, one dash covers a blow: both of them if it can, else the first.
     grid = planner.RoomGrid({"anchors": {"1": (0, 0)}, "gap_polygons": [], "blocking_polygons": [
         {"vertices": [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]}  # a pocket open towards the Shade
         for x, y, w, h in ((-460, -400, 160, 800), (-300, -400, 220, 310), (-300, 90, 220, 310))]})
     monkeypatch.setattr(planner, "load", lambda _name: grid)
-    policy = HeuristicPolicy(infer_stalls=False)
-    for tick in range(8):  # up to 0.76: 0.15 and 0.25 s before the blows
-        clock = tick / 10 + 0.06
+    policy, dash = HeuristicPolicy(infer_stalls=False), None
+    for tick in range(9):
+        clock = tick / 10 + offset / 100
         _, button, _ = act(policy, shade(clock, x=400), at=(-240, 0) if clock > 0.55 else (0, 0))
-    assert button == DASH
+        if button == DASH and dash is None:
+            dash = clock
+    covered = [0.055 <= blow - dash <= 0.235 for blow in (0.91, 1.01)]
+    assert covered[0] and (covered[1] or offset not in (0, 1, 2, 3, 9))
+
+
+@pytest.mark.parametrize("left, covered", [(0.05, False), (0.07, True), (0.22, True), (0.25, False)])
+def test_a_dash_covers_only_the_blows_that_fall_in_it(left, covered):
+    # Of 19 blows 0.24 to 0.28 s after a dash was ordered 12 hit (handoff 361).
+    zone = _ShieldSpinZone((0, 0), 410, left=left)
+    assert zone.protected is covered
+    assert (zone.landing_clearance((10, 0), (20, 0)) >= 1) is covered
+
+
+@pytest.mark.parametrize("x, name, away", [
+    (460, "ShadeShieldUnitElite", True), (540, "ShadeShieldUnitElite", True), (600, "ShadeShieldUnitElite", False),
+    (460, "ShadeShieldUnit", False)])
+def test_he_does_not_turn_back_into_an_elite_punch_that_still_reaches_him(x, name, away):
+    # Elites hit him with 18 of 40 punches from 420 to 500 away, ordinary ones with 0 of 11 (handoff 361).
+    policy = HeuristicPolicy(infer_stalls=False)
+    for clock in (0.0, 0.1, 0.2):
+        move, button, _ = act(policy, shade(clock, x=x, name=name))
+        assert button == IDLE and move and (combat_direction(move - 1)[0] < 0) is away
+
+
+def test_a_punch_drawn_far_off_does_not_drive_him_into_a_spin_close_by():
+    def run(*other):
+        policy = HeuristicPolicy(infer_stalls=False)
+        return [act(policy, shade(tick / 10 + 0.04, x=300), *(row(tick / 10 + 0.04) for row in other))[:2]
+                for tick in range(5, 9)]
+
+    def far(clock):
+        return shade(max(0.0, clock - 0.45), ident=2, x=-480, angle=0)
+    assert DASH in [button for _, button in run(far)]
+
+
+def test_a_punch_drawn_far_off_does_not_take_the_dash_from_a_swing_close_by():
+    def dashes(*far):
+        policy, sent = HeuristicPolicy(infer_stalls=False), []
+        for tick in range(9):
+            clock = tick / 10
+            sword = {"id": 5, "name": "ShadeSwordUnit", "x": 200.0, "y": 0.0, "angle": 180.0, "hpFrac": 0.9, "los": True}
+            sword |= ({"windup": {"name": "ShadeSword_PreAttack", "ago": clock}} if clock < 0.52
+                      else {"firedAgo": round(clock - (0.87 if clock >= 0.87 else 0.52), 2)})
+            sent.append(act(policy, sword, *(shade(max(0.0, clock - 0.05), ident=9, x=x, angle=0) for x in far))[1])
+        return sent.index(DASH) if DASH in sent else None
+    assert dashes() is not None and dashes(-480) == dashes()
+
+
+def test_a_spin_far_off_does_not_turn_him_back_into_a_punch():
+    policy = HeuristicPolicy(infer_stalls=False)
+    for tick in range(4, 10):
+        clock = tick / 10
+        move, *_ = act(policy, shade(clock, x=1000, angle=0), shade(max(0.0, clock - 0.5), ident=2, x=450))
+    assert move and combat_direction(move - 1)[0] < 0
+
+
+def test_a_step_that_takes_him_out_in_time_is_not_replaced_by_the_dash():
+    policy = HeuristicPolicy(infer_stalls=False)
+    for clock in (0.0, 0.1, 0.2, 0.3, 0.4, 0.5):
+        act(policy, shade(clock))
+    for clock in (0.6, 0.7):
+        act(policy, shade(clock), at=(-195, 0))
+    move, button, _ = act(policy, shade(0.8), at=(-165, 0))  # 15 units inside, 0.11 s before the blow
+    assert button == IDLE and combat_direction(move - 1)[0] < 0
 
 
 def test_he_backs_off_from_a_shade_that_winds_up_out_of_reach():
