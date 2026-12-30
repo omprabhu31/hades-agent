@@ -1,0 +1,49 @@
+# 373: rows for the Gorgons' petrifying shots, and a dodge for them
+Status: DONE (not reviewed, not live)
+Owner: Claude (implementation subagent)
+## Goal
+Ordinary Gorgons (`FreezeShotUnit` and its elite) turn him to stone less often, without fewer swings or casts.
+## Facts
+- `FreezeShotWeapon`: 227 HP in live128 to live136, 2 HP a hit. The stone lasts a median 0.56 s (58 times in live123 to live136), and others hit him meanwhile. He had no sign of the shots.
+- 410 units/s, turns 130 degrees/s, 2.2 s, muzzle 70 out (`EnemyProjectiles.sjson`, `EnemyWeapons.sjson`). A sprite of its own, a dark gem with a magenta glow. The turning circle is about 181 units, and he walks faster than it flies.
+## The check (gate 5: 50 deaths, 20 not on him, median at most 40, 90th percentile at most 80)
+`score2.py`, `table.py`, `after.py` in `runtime/analysis/373/`. The model is the one already in `scripts/shot_probe_report.py`; nothing in the flight was fitted. Error in units:
+
+| Sessions | Boon of Demeter | Deaths | Not on him | Median | 90th pct | Up to 2.0 s: deaths, not on him, 90th pct |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| live128 to live136 | no | 102 | 30 | 4 | **251** | 81, **10**, 8 |
+| live128 to live136 | yes | 53 | **11** | 4 | 18 | 44, **7**, 15 |
+| live109 to live136 | no | 298 | 87 | 5 | 26 | 237, 33, 8 |
+| live109 to live136 | yes | 85 | 26 | 5 | 11 | 70, **16**, 8 |
+
+- **live128 to live136 alone do not pass**: the bold figures miss a limit. So live109 to live127 were added, as 200 did for the elite Dracons. All sessions together pass, with and without a boon. With both a boon of hers and the 2 s limit only 16 deaths are not on him, so that pass rests on flights of all ages.
+- **The far misses**: nine shots of one burst in live128 ended 600 to 1,041 units off. He used his Call and they flew through him. Of the 37 shots (no boon) whose path had come within 60 units of him earlier, the 90th percentile was 874; of the other 261 it was 9. So a shot whose path comes within 45 units of him is now dropped for good (`touch`). Hits are logged at 21 to 46 units (5th to 95th percentile). This rule was found on the sessions of the check, and it only takes rows away. No row from 2.0 s on, the darts' limit.
+- **With both rules**, shots that still had a row when they ended: 186 without a boon (median 5, 90th percentile 7, worst 64) and 57 with (5, 8, 47). No row after a recorded death. Most of these ended on him: 14 and 14 did not.
+- **Clips** (`clip.py`; the middle of each flight, up to 24 shots a visit, counted by eye by the author): the gem is within about 15 pixels of the point in 23 of 24 (live118, room 18), about 21 of 24 (live132, room 105) and about 16 of 24 (live136, room 19, with a boon; most others are behind flashes). At the same place 2 s later almost none. The clock match is clear in live118 (0.81 against 0.27), weaker in live136 (0.66, 0.44) and weak in live132 (0.59, 0.51). live128's was too weak (0.49, 0.40) and was not looked at.
+- One shot was logged with a slowing boon, 122 units off; those still hide all rows.
+## Change
+- `agent/env/shot_view.py`: `GORGONS`, kind `petrify`, in the allow-list and in `CHECKED_WITH_CHILL`; `touch`. No gate changed. The Megagorgon's volleys stay out.
+- `agent/policy/heuristic.py`: `_see_hydra_darts` takes the kind with its own speed and turn. The darts' dash across and sidestep (196, 200) with all their guards apply, but only where he would otherwise step or stand: a swing or cast already chosen goes first. `check_dodge` moved up unchanged, so that both places can use it.
+- `tests/test_gorgon_rows.py`, `tests/test_shot_view.py`.
+## Verification
+**Replay** (`replay.py`, `cmp.py`): 10,583 recorded looks of the visits with these shots in live111 to live136, 929 with a row. 296 decisions change: 199 to another step or stand, 91 to a dash, 3 from a dash, 3 others. Swings 940 and 940, casts 328 and 327, specials 272 and 272, dashes 276 and 364. 67 of the changes come at looks with no row, after an earlier dodge changed his state. Without such a row the new code is not reached.
+
+**What-if** (`sim.py`, `total.py c`; 15 sessions). His place is played on from the policy's own actions from 0.5 s before each burst. The shots leave when and where they did.
+
+| | Hits | Stone, s | Swings | Casts | Dashes | In lava, s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| recorded | 285 | | | | | |
+| old | 268 | 86.2 | 171 | 141 | 94 | 10.5 |
+| new | 169 | 50.3 | 182 | 151 | 196 | 11.2 |
+| new, dash alone | 200 | 61.3 | 194 | 152 | 193 | |
+
+450 launches; some count in two windows. Fewer hits in 13 of 15 sessions, the same in live113 (4), one more in live135 (1 to 2). Lava rises in live109 (0 to 1.1 s) and falls in live118 (2.4 to 2.1 s). A dodge that also replaced swings and casts took hits from 242 to 125 over 13 sessions (without live109 and live111), but casts fell from 125 to 108, so it was dropped.
+
+**What it leaves out:** the other enemies stay on their recorded paths, never react and never hit him. Health, cast stones and enemy health are as recorded. A shot leaves with its recorded facing. The stone is always 0.56 s. No lava damage. Twice as many dashes leave the dash spent more often when something else attacks: the model cannot price that.
+
+**Tests**: 258 passed (rows and darts), 555 (Hydra, Megagorgon, waves, probe), 315 (other Asphodel and combat files); pyflakes clean. `tests/test_gorgon_rows.py` does not load on the old code (no `GORGONS`). The full suite was not run: a game was running.
+## Live check
+Base rate: 271 hits of 396 launches (68%) in live109 to live136; 115 of 161 (71%) in live128 to live136. After 40 launches (`score2.py` on the session's cut, `after.py`): pass at 50% or less, revert at 68% or more. Revert also if he enters lava more often a minute in these rooms, or if fights there get longer by a quarter.
+## Open
+- 48 of the 270 recorded hits had a row for less than 0.3 s before, or none.
+- Not reviewed. Reviewers should look at the added sessions of the check, and at `touch`.

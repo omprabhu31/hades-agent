@@ -1,4 +1,4 @@
-"""Enemy shots drawn on screen, as rows for the policy (handoffs 163, 168, 174, 196, 199, 200, 290 and 327).
+"""Enemy shots drawn on screen, as rows for the policy (handoffs 163, 168, 174, 196, 199, 200, 290, 327, 373).
 
 No script call returns a live shot's position, so it is calculated from the
 launch in the logging-only `info.probe163`. The launch itself is hidden
@@ -71,6 +71,7 @@ class Weapon:
     turn: float = 0.0              # it follows the hero, turning this many degrees a second
     trusted: float = math.inf      # its place was right in the live check up to this age only
     box: tuple[float, float] = BOX  # gate 1 for this weapon
+    touch: float = 0.0             # once this near him it has hit, or its way on is not known
     floor: bool = False            # the fan lies on the tilted floor, and its shots start slower up and down it
 
     @property
@@ -131,6 +132,13 @@ BONE_DART = "bone_dart"
 BURROWERS = {name: Weapon(85, 550, 1600, 2.9, (0,), BONE_DART, projectile="RangedBurrowerWeapon", turn=90,
                           trusted=2.0)
              for name in ("RangedBurrowerWeapon", "RangedBurrowerWeaponElite")}
+# The Gorgons' petrifying shot (handoff 373): a dark gem of its own, PetrifyShot,
+# slower than a dart and quicker to turn. Those whose path came within reach of him
+# and flew on (he was dashing, or his Call made him immune) ended up to 1,041 units
+# off, so such a shot is not followed any further. The age limit is the darts'.
+# The Megagorgon's volleys are other weapons, not checked, and are left out.
+PETRIFY = "petrify"
+GORGONS = {"FreezeShotWeapon": Weapon(70, 410, 3000, 2.2, (0,), PETRIFY, turn=130, trusted=2.0, touch=45)}
 # Elysium's ballista bolt (handoff 199). It has no range or fuse to speak of and
 # ends at the first thing it meets; the longest logged flight took 7.75 s.
 BALLISTA = "ballista"
@@ -149,8 +157,8 @@ ROARS = {"HydraRoar": Weapon(0, 300, 1600, 8.5, (0, -10, 10), ROAR, 0.08, 450, a
 # The allow-list: only these give rows. All passed the live check: the bolts in
 # live096, the waves on 82 held-out launches of live097 and live098 (handoff 173),
 # the darts and the ballista as in their handoffs (196, 199, 200), the saw blades as
-# in 290, the Hydra's waves as in 327.
-WEAPONS = {**BOLTS, **WAVES, **DARTS, **BURROWERS, **TRAPS, **ROARS}
+# in 290, the Hydra's waves as in 327, the Gorgons' shots as in 373.
+WEAPONS = {**BOLTS, **WAVES, **DARTS, **BURROWERS, **GORGONS, **TRAPS, **ROARS}
 # Boons that change a shot's speed, or its shooter's clock, as Frenzy does, by an
 # amount that was not checked live. The first two slow the shots themselves
 # (Powers.lua:753, TraitData.lua). The others set ElapsedTimeMultiplier on
@@ -165,7 +173,8 @@ SLOWING_TRAITS = {
 # With any other boon of Demeter only these weapons give rows: her Chill slows the
 # enemy, not a shot that has left, but each has to pass a live check with such a
 # boon first (handoffs 282 and 303; user, 2026-12-27). The first three did in live124,
-# the ballista and the Hydra's darts and Roars in live130 and live133 (357).
+# the ballista and the Hydra's darts and Roars in live130 and live133 (357), the
+# Gorgons' shots in live127, live130, live135 and live136 (373).
 CHILLING_GOD = "Demeter"
 # Hers too, though neither their name nor the tray's god says so: the boon tray
 # gives no god or another's (TraitData.lua).
@@ -175,7 +184,7 @@ CHILLING_TRAITS = {
     "JoltDurationTrait", "BlizzardOrbTrait", "IceStrikeArrayTrait", "StationaryRiftTrait",
 }
 CHECKED_WITH_CHILL = {"SpreadShotWeapon", "LightRangedWeapon", "RangedBurrowerWeapon",
-                      "ArcherTrapWeapon", "HydraDart", "HydraRoar"}
+                      "ArcherTrapWeapon", "HydraDart", "HydraRoar", "FreezeShotWeapon"}
 # The bridge sends each launch, death and deflection in three snapshots.
 MAX_FRAME_STEP = 3
 # At most this many deaths fit in a snapshot (SNAP_CAP in AgentBridge.lua).
@@ -261,6 +270,7 @@ class Shot:
     visible: bool = False         # whether it has a row now
     path: list[tuple[float, float, float]] = field(default_factory=list)  # flown so far, if it follows him
     checked: int = 0  # steps of the path already checked for walls
+    touched: bool = False  # it has been as near him as `touch` of its weapon
 
     @property
     def start(self) -> float:
@@ -289,6 +299,7 @@ class Shot:
             time, x, y = (time + step, x + self.model.speed * step * math.cos(angle),
                           y - self.model.speed * step * math.sin(angle))
             self.path.append((time, x, y))
+            self.touched |= math.dist((x, y), hero) < self.model.touch
         return True
 
     def at(self, now: float) -> tuple[float, float]:
@@ -571,6 +582,9 @@ class ShotView:
                 continue
             if now - shot.leaves >= shot.model.trusted:
                 self._drop([shot], "unchecked age")
+                continue
+            if shot.touched:
+                self._drop([shot], "touched")
                 continue
             point = shot.at(now)
             if hits_wall is None:

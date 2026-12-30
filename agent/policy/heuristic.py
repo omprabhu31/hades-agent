@@ -1302,6 +1302,8 @@ _HYDRA_DART_ROW = "dart"
 # A Dracon's dart flies the same way: 550 units/s, turning 90 degrees/s (handoff 200).
 # It touched him at 23 to 61 units in 121 logged hits.
 _BONE_DART_ROW = "bone_dart"
+# A Gorgon's petrifying shot: slower, and it turns faster (handoff 373).
+_PETRIFY_ROW = "petrify"
 _HYDRA_DART_ROUNDING = 18.0
 _HYDRA_DART_SAME = 120.0
 _HYDRA_DART_SAME_TURN = math.radians(45)
@@ -1397,6 +1399,8 @@ class _DartKind:
 # but the fan's lasts 1.3 s instead of 1.6. The fan is not in any log yet.
 _HYDRA_AIMED = _DartKind(1.6, 3.0, 550.0, math.radians(90), 2.9)
 _HYDRA_FAN = _DartKind(1.3, 2.0, 1200.0, math.radians(110), 1.7)
+_GORGON_SHOT = _DartKind(0.0, 0.0, 410.0, math.radians(130), 2.2)  # FreezeShotWeapon
+_DRAWN_DARTS = {_HYDRA_DART_ROW: _HYDRA_AIMED, _BONE_DART_ROW: _HYDRA_AIMED, _PETRIFY_ROW: _GORGON_SHOT}
 _HYDRA_FAN_HEALTH = 0.66
 # A Lavamaker spits from the same pose: up to 2.7 s of lobs at most 0.3 s apart
 # (HydraLavaSpit*). They are no darts, and no slam.
@@ -9381,16 +9385,18 @@ class HeuristicPolicy:
 
         Most of those that hit came from a head out of view, so there was no cue
         to follow them from (handoff 195). A row replaces the followed dart.
-        The Dracons' darts come here too: they are dodged in the same way."""
+        The Dracons' darts and the Gorgons' shots come here too: they are
+        dodged in the same way."""
         rows, before, self._hydra_drawn = obs.get("shots"), self._hydra_drawn, []
         for row in rows if isinstance(rows, list) else ():
-            if not isinstance(row, dict) or row.get("kind") not in (_HYDRA_DART_ROW, _BONE_DART_ROW):
+            if not isinstance(row, dict) or row.get("kind") not in tuple(_DRAWN_DARTS):
                 continue
+            kind = _DRAWN_DARTS[row["kind"]]
             values = [row.get(key) for key in ("x", "y", "direction")]
             if all(isinstance(value, (int, float)) and not isinstance(value, bool) and abs(value) < 1e6
                    for value in values):  # also false for nan
                 x, y, direction = values
-                self._hydra_drawn.append(_HydraDart(x, y, math.radians(direction), self._game_now, _HYDRA_AIMED))
+                self._hydra_drawn.append(_HydraDart(x, y, math.radians(direction), self._game_now, kind))
         for row in self._hydra_drawn:
             # Each row is one of the followed darts at most, and never a fan's. A
             # dart that has replaced one already does not take another.
@@ -13872,26 +13878,30 @@ class HeuristicPolicy:
         if dodge is not None:
             self.reflex_movement = self._emergency_move = True
             return dodge
-        if (self._hydra_heads or self._hydra_drawn) and position is not None and not unmapped_lava:  # a puddle comes first
-            def check_dodge(action):
-                """Also not into what only a later step looks at, or none does (reviews of 200).
 
-                In a Wave-Maker's lane no step passes, so the escape from it decides."""
-                move, button, _ = action
-                if not move:
-                    return check_reflex(action)
-                dash = button == DASH
-                stride = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._held_decision_seconds)
-                ends = [LavaView.end(position, move, self.config.dash_distance * fraction)
-                        for fraction in _LANDING_FRACTIONS] if dash else [
-                            LavaView.end(position, move, stride * part) for part in (0.5, 1.0)]
-                beams = self.estimate_brimstone(obs, position)
-                blocked = (any(lane.clearance(position, ends[-1]) < 1 for lane in self._wave_lanes)
-                           or any(_brimstone_hits(beam, end) for beam in beams for end in ends)
-                           or not dash and (not _beam_step_clear(position, ends[-1], walkgraph.trap_zones(obs), fuses)
-                                            or not _lands_clear(position, ends[-1], _landing_rows(hazards))))
-                return action if blocked else check_reflex(action)
+        def check_dodge(action):
+            """Also not into what only a later step looks at, or none does (reviews of 200).
 
+            In a Wave-Maker's lane no step passes, so the escape from it decides."""
+            move, button, _ = action
+            if not move:
+                return check_reflex(action)
+            dash = button == DASH
+            stride = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._held_decision_seconds)
+            ends = [LavaView.end(position, move, self.config.dash_distance * fraction)
+                    for fraction in _LANDING_FRACTIONS] if dash else [
+                        LavaView.end(position, move, stride * part) for part in (0.5, 1.0)]
+            beams = self.estimate_brimstone(obs, position)
+            blocked = (any(lane.clearance(position, ends[-1]) < 1 for lane in self._wave_lanes)
+                       or any(_brimstone_hits(beam, end) for beam in beams for end in ends)
+                       or not dash and (not _beam_step_clear(position, ends[-1], walkgraph.trap_zones(obs), fuses)
+                                        or not _lands_clear(position, ends[-1], _landing_rows(hazards))))
+            return action if blocked else check_reflex(action)
+
+        # A Gorgon's shot costs 2 HP and half a second of stone: it waits for the swing or cast below.
+        stoning = bool(self._hydra_drawn) and all(dart.kind is _GORGON_SHOT for dart in self._hydra_drawn)
+        if ((self._hydra_heads or self._hydra_drawn and not stoning)
+                and position is not None and not unmapped_lava):  # a puddle comes first
             hold = (self._hydra_hug(position, facing, targets, goals, fuses, check_dodge)
                     or self._hydra_dart_dash(obs, position, facing, goals, hazards, check_dodge)
                     or self._hydra_dart_sidestep(obs, position, facing, goals, check_dodge))
@@ -13946,6 +13956,15 @@ class HeuristicPolicy:
                 self._strafe_side, self._strafe_steps, self._strafe_move = strafe
                 dodge = self._alecto_saw_walk(dodge, obs, position, targets, fuses, threats=ranged)
                 return self._witch_bolt_step(dodge, obs, position, targets, fuses, dodging=True)
+        if stoning and preferred[1] == IDLE and self._pool_step is None and position is not None and not unmapped_lava:
+            dodge = (self._hydra_dart_dash(obs, position, facing, goals, hazards, check_dodge)
+                     or self._hydra_dart_sidestep(obs, position, facing, goals, check_dodge))
+            if dodge is not None:
+                self._spawn_walks = None
+                self._island_repositioning = False
+                self._following_approach = self.approach_pulse = self._strafed = False
+                self._strafe_side, self._strafe_steps, self._strafe_move = strafe
+                return dodge
         if self._wave_lanes or self._wave_commitment is not None:
             wave_dodge = self._wave_sidestep(obs, position, preferred, drawn, fuses)
             if position is not None and any(
