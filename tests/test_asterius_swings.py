@@ -257,7 +257,7 @@ def test_a_short_pair_known_only_by_its_launch_ends_the_combo():
 
 
 @pytest.mark.parametrize("room, frames, unsure", [
-    ("C_Boss01", 9, False), ("C_MiniBoss01", 9, True), ("C_MiniBoss01", 7, False)])
+    ("C_Boss01", 9, False), ("C_MiniBoss01", 7, True), ("C_MiniBoss01", 6, False)])
 def test_where_no_flight_is_told_only_a_gap_too_short_for_the_wind_up_hides_no_leap(room, frames, unsure):
     policy = HeuristicPolicy(infer_stalls=False)
     for tick in range(16):
