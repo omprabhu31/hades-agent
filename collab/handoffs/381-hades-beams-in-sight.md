@@ -1,6 +1,6 @@
 # 381: Hades' turning beams with him in sight
-Status: OPEN (waits for Codex)
-Owner: Codex (analysis, patch), Claude lead
+Status: IN PROGRESS
+Owner: Claude (a session: analysis, patch), Claude lead
 ## Goal
 Hades' turning beams hit him clearly less often while Hades is in the picture.
 ## Context
