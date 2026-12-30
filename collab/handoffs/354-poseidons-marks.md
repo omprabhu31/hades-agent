@@ -1,6 +1,6 @@
 # 354: out of the marks of Poseidon as Theseus' god
 
-Status: DONE, both reviews worked in (not merged)
+Status: DONE, merged 30 December 2026
 Owner: a Claude session
 
 ## Goal
