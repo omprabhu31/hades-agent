@@ -1080,3 +1080,4 @@
 - 2026-12-30 (lead): 377 opened (Codex): in the first three regions the mod gives a character's place also when he is out of the picture, against hard rule 5.
 - 2026-12-30 (lead): live138 done: 34 of 34 fights, Hades beaten a seventh time (7 wins in 11 fights). 374 and 375 pushed; the suite: 6,608 passed, 10 skipped, 1 xfailed. 377 (Codex) built and reviewed twice, its fixes in a second review. README notes that all results up to live138 were played with characters' places known while out of the picture.
 - 2026-12-30 (lead): 377 merged after a second review (a Claude session: merge); its small findings taken and tested by the lead. The suite: 6,636 passed, 10 skipped, 1 xfailed. The user's free hand for live sessions ended at 10:00.
+- 2026-12-30 (user): live139 may start at once; 358 allowed: an estimated shot may go on past outlines that never stop shots, a short list of kinds, each checked against recorded shots. Entered in `AGENTS.md`.
