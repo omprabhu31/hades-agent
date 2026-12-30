@@ -164,7 +164,7 @@ class Fans:
 
     def hurt(self, hero, wall) -> None:
         """He has lost health: what lies on him may be what does it."""
-        for fan in self.fans.values():
+        for fan in (*self.fans.values(), *self._ended.values()):
             if self._on(fan, hero, wall):
                 fan.quiet = 0.0
 

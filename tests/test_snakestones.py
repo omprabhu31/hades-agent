@@ -633,7 +633,12 @@ def test_a_fan_past_its_time_that_does_no_harm_is_over():
     fans.spare(13.0, (600, 0), clear, 0.1)
     assert not fans.fans
     fans = over()
-    for _ in range(4):
+    for _ in range(3):
+        fans.spare(13.0, (600, 0), clear, 0.1)
+    fans.hurt((600, 0), clear)  # by whatever it was
+    fans.spare(13.0, (600, 0), clear, 0.1)
+    assert fans._ended
+    for _ in range(3):
         fans.spare(13.0, (600, 0), clear, 0.1)
     assert not fans.lingers(13.0, (600, 0), clear)
 
@@ -668,3 +673,30 @@ def test_a_guess_replaces_the_fan_that_is_over():
     watch(fans, 13.1, (600, 0), crystal(), lost={1})
     fans.burnt(13.1, (600, 0), clear)
     assert fans.fans[1].felt and not fans.lingers(13.1, (600, 0), clear)
+
+
+@pytest.mark.parametrize("change, frames, dash, call, quiet", [
+    (0, 2, None, False, 0.1),
+    (-2, 2, None, False, 0.0),  # a burn: from the start
+    (30, 2, None, False, 0.05),  # healed: a burn may be hidden in it
+    (None, 2, None, False, 0.05),  # his health was not to be read
+    (0, 20, None, False, 0.05),  # too long since the last decision
+    (0, 2, 0.1, False, 0.05), (0, 2, 0.4, False, 0.1),  # dashed so long ago: safe, over
+    (0, 2, 0.0, True, 0.05)])
+def test_only_time_in_which_it_could_have_burnt_him_counts_against_a_fan(monkeypatch, change, frames, dash, call, quiet):
+    policy = policy_with_intent(monkeypatch)
+    for step in range(28):
+        obs = scene(step / 10)
+        if step > 25:
+            obs["enemies"][0].pop("firedAgo")
+        obs["elapsed_frames"] = 2
+        policy.act(obs)
+    fan, = (*policy._fans._ended.values(), *policy._fans.fans.values())
+    fan.quiet, at = 0.05, policy._game_now
+    monkeypatch.setattr(policy, "_game_now", at + frames * 0.025)
+    if dash:
+        policy._dash_at, policy._dash_from = at - dash, (0, 0)
+    monkeypatch.setattr(policy, "_call_protected", call)
+    obs["hero"]["hp"] = None if change is None else 200 + change
+    policy._feel_fan(obs, obs["hero"], (600, 0))
+    assert fan.quiet == pytest.approx(quiet)
