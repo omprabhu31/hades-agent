@@ -8,7 +8,7 @@ from agent.env.actions import ATTACK, DASH
 from agent.env.navigation import combat_direction
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
-from agent.policy.heuristic import _hero_half_width, _slam_reaches
+from agent.policy.heuristic import _SLAM_WAVE, _hero_half_width
 
 CUE = "ShadeShield_PreSlam"
 
@@ -36,8 +36,8 @@ def front(age):
 
 @pytest.mark.parametrize("distance", [300, 450, 600, 900])
 def test_when_the_wave_reaches_him(distance):
-    assert front(_slam_reaches(distance)) + 60 == pytest.approx(distance)
-    assert _slam_reaches(100) == 0
+    assert front(_SLAM_WAVE.reaches(distance)) + 60 == pytest.approx(distance)
+    assert _SLAM_WAVE.reaches(100) == 0
 
 
 @pytest.mark.parametrize("name", ["ShadeShieldUnit", "ShadeShieldUnitElite"])

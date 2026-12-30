@@ -3,9 +3,10 @@ import math
 
 import pytest
 
-from agent.env.actions import ATTACK, DASH, IDLE, SPECIAL
+from agent.env.actions import ATTACK, CAST, DASH, IDLE, SPECIAL
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
+from agent.policy.heuristic import _hero_half_width, _SlamZone
 
 # As recorded: from the wind-up to the first swing, and on to the second.
 FIRST, NEXT, REACH = 0.52, 0.35, 330.0
@@ -283,3 +284,87 @@ def test_a_pose_still_drawn_late_is_still_the_wind_up(others):
         action = act(policy, *crowd)
     assert action[1] not in (ATTACK, SPECIAL)
     assert zones(policy, *crowd)[0]
+
+
+OVERHEAD = "ShadeSword_AttackSwordOverHeadPreAttack"
+
+
+def overhead(age, x=500.0, y=0.0, angle=180.0, name="ShadeSwordUnit"):
+    """A sword Shade `age` seconds after its overhead pose starts: drawn for 0.50 s, then its wave leaves."""
+    row = {"id": 1, "name": name, "x": x, "y": y, "angle": angle, "hpFrac": 1.0, "los": True}
+    return row | ({"windup": {"kind": "pose", "name": OVERHEAD, "ago": age}} if age < 0.5 else {"firedAgo": age - 0.5})
+
+
+def look(policy, *enemies, at=(0.0, 0.0), view=None):
+    obs = {"room": {"name": "C_Combat09", "depth": 31, "combat": True}, "hud": {}, "enemies": list(enemies),
+           "hero": {"x": at[0], "y": at[1], "angle": 0, "hp": 100}, "elapsed_frames": 2}
+    return tuple(map(int, policy.act(obs | ({"view": view} if view else {}))))
+
+
+@pytest.mark.parametrize("name, x, angle", [
+    ("ShadeSwordUnit", 400.0, 180.0), ("ShadeSwordUnit", 550.0, 180.0), ("ShadeSwordUnit", 700.0, 180.0),
+    ("ShadeSwordUnitElite", 400.0, 180.0), ("ShadeSwordUnitElite", 550.0, 180.0),
+    ("ShadeSwordUnitElite", 400.0, 0.0)])  # with its back to him: the elite's second wave
+@pytest.mark.parametrize("offset", [0.0, 0.03, 0.06, 0.09])
+def test_the_overhead_blows_wave_does_not_meet_him(name, x, angle, offset):
+    policy, at = HeuristicPolicy(), (0.0, 0.0)
+    for tick in range(17):
+        age = offset + tick / 10
+        move, button, _ = look(policy, overhead(age, x=x, angle=angle, name=name), at=at)
+        dx, dy = combat_direction(move - 1) if move and button not in (ATTACK, CAST) else (0.0, 0.0)
+        reach = policy.config.dash_distance if button == DASH else 54.0
+        for part in range(6):
+            since, k = age + part / 60 - 0.5, part / 6
+            point = at[0] + dx * reach * k, at[1] + dy * reach * k
+            if button == DASH or not 0 <= since <= 1.33:
+                continue
+            # The second wave of an elite leaves from the same point, 115 ahead of it.
+            middle = (115 if angle else -115) + 250 * since + 325 * since * since
+            assert not (abs(x - point[0] - middle) < 30 + _hero_half_width((1, 0))
+                        and abs(point[1]) < 40 + _hero_half_width((0, 1))), (age, point)
+        at = at[0] + dx * reach, at[1] + dy * reach
+
+
+def test_the_overhead_line_waits_while_a_swing_still_fits():
+    """Its wave takes 1.5 s from the start of the pose to 700 away: no need to leave a fight at once."""
+    policy = HeuristicPolicy(infer_stalls=False)
+    shown = []
+    for tick in range(12):
+        look(policy, overhead(tick / 10, x=700.0))
+        shown.append(any(isinstance(zone, _SlamZone) for zone in policy._lava_ranged))
+    assert not any(shown[:6]) and all(shown[-3:])
+
+
+def test_behind_the_overhead_wave_its_line_is_free():
+    policy, free = HeuristicPolicy(infer_stalls=False), []
+    for tick in range(15):
+        look(policy, overhead(tick / 10, x=300.0), at=(0.0, 150.0))
+        free.append(all(zone.clearance((0.0, 0.0), (0.0, 0.0)) >= 1 for zone in policy._lava_ranged))
+    assert not free[7] and all(free[12:])  # its tail passes 300 out about 0.5 s after the blow
+
+
+@pytest.mark.parametrize("name, waves", [("ShadeSwordUnit", [True, False]), ("ShadeSwordUnitElite", [True, True])])
+def test_only_the_elite_sends_a_wave_backwards(name, waves):
+    policy = HeuristicPolicy()
+    look(policy, overhead(0.1, angle=150.0, name=name), at=(0.0, 400.0))
+    zone = policy._lout_lunges[1, name].zone
+    dx, dy = 400 * math.cos(math.radians(150)), -400 * math.sin(math.radians(150))
+    ends = [(500 + dx, dy), (500 - dx, -dy)]
+    assert [zone.clearance(end, end) < 1 for end in ends] == waves
+
+
+@pytest.mark.parametrize("gone", [[], [overhead(0.6, x=1400.0)]], ids=["no row", "out of the picture"])
+def test_an_overhead_blow_that_he_did_not_see_leaves_no_wave(gone):
+    """Hard rule 5: the pose alone is no launch."""
+    view = {"x": 0, "y": 0, "halfWidth": 800, "halfHeight": 450}
+    policy = HeuristicPolicy()
+    for tick, enemies in enumerate(([overhead(0.3)], [overhead(0.45)], gone, gone)):
+        look(policy, *enemies, view=view)
+        assert bool(policy._lout_lunges) is (tick < 2)
+
+
+def test_an_overhead_pose_out_of_the_picture_changes_nothing():
+    def run(there):
+        policy, view = HeuristicPolicy(), {"x": 0, "y": 0, "halfWidth": 800, "halfHeight": 450}
+        return [look(policy, *([overhead(tick / 10, x=1000.0)] if there else []), view=view) for tick in range(12)]
+    assert run(True) == run(False)
