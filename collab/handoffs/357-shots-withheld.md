@@ -8,7 +8,7 @@ The policy gets the estimated shots that the gates of 163 allow, and no longer l
 - **6 under a boon of Demeter:** the ballista was not in `CHECKED_WITH_CHILL` (303). Three more came under `SlowProjectileTrait`, which stays out (user, 2026-12-27).
 - **4 in C_Combat14:** gate 4 ended the bolt at an outline (`_Impassable_OvalUnitsOnly`) that stops units, not shots. The map says so (`stops_projectiles`: false, from the game's `StopsProjectiles`), but the filter did not look at it. 199 had seen two such hits and put them down to a wall.
 ## Changes (`agent/env/shot_view.py`)
-1. An outline that the game's data marks as letting shots through is no wall for a shot. Gate 4 is otherwise unchanged. This holds for every weapon with rows.
+1. An outline that the game's data marks as letting shots through is no wall for a shot. Gate 4 is otherwise unchanged. This holds for every weapon with rows. For Elysium's spear statues (`PhalanxTrap`) the mark is our own assumption (272), and no joined shot of the two sessions crossed one.
 2. `CHECKED_WITH_CHILL` takes in the ballista, the Hydra's dart and her side heads' Roar. They pass the test of 303 (at least 15 shots with a boon of hers; median and 90th percentile no more than 15 units above those without one).
 ## Evidence
 **Outlines** (`through.py`, live132 and live133): of 347 shots that crossed such an outline and were joined to their end, 333 ended more than 60 units beyond it. Most were Spreaders' bolts in Asphodel (`ChallengeSwitchBase`, `AsphodelTerrainTomb04`).
@@ -31,3 +31,8 @@ The policy gets the estimated shots that the gates of 163 allow, and no longer l
 - **Ballista, with a boon of hers or in C_Combat14:** base 10 hits in the five sessions above. Hits per visit to a room with ballistas that fire, all visits: base 17 in 25. After 20 visits pass at 7 or fewer, revert at 17 or more.
 - **Hydra with a boon of hers:** hits by dart and Roar a fight, against fights without one.
 - **Guard:** rows after a shot's end stay at 0 (`warn.py`).
+- **Statues:** count shots that cross a `PhalanxTrap` (`through.py`), and whether they end there.
+## Open
+`planner.shot_stopped` (ballista lanes in the wind-up, Splitter orbs) still takes such outlines for walls. With the flag none of 2,500 replayed decisions changed (the Claude review). A separate change.
+## Reviews
+- **Claude** (`f9a708d1`, code and effect on the policy): merge. In four replayed fights 169 of 6,294 decisions change, swings 637 to 636, dashes 109 to 132, decision times within noise, no row after a shot's end. All seven ballista hits of C_Combat13 (live130) and C_Combat14 (live132) came within 0.8 s after changed decisions. Its remark on the statues is taken in. A replay does not show whether the hits are avoided.

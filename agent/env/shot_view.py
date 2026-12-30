@@ -541,7 +541,8 @@ class ShotView:
         aligned, mirror = self._alignment
         if not aligned:
             return None
-        # What the game's data marks as letting shots through is no wall to them (357).
+        # What the map marks as letting shots through is no wall to them (357): from the
+        # game's data, but for Elysium's spear statues an assumption (272).
         return lambda start, end: any(item.get("stops_projectiles", True) for item in grid._intersecting_polygons(
             planner.transform(start, mirror), planner.transform(end, mirror), kind="wall"))
 
