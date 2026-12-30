@@ -1262,3 +1262,48 @@ def test_back_in_view_with_the_second_swing_there_is_no_third():
         watch(unit(at=(0.0, 0.0)), at=(700.0, 0.0), hidden=(1,), box=edge)
     watch(unit(at=(210.0, 0.0), firedAgo=0.02, angle=0.0), at=(700.0, 0.0), box=edge)
     assert watch.fights.attacks[1].launch == launch and watch.fights.attacks[1].fired
+
+
+def beams_from_out_of_sight(hp, stay, seconds=2.9, launch=1.2):
+    """Hades fires his beams in view, 600 units off, and is then outside the picture. For each look from then on: seconds since
+    the launch, whether he is out of sight, the policy's axis, the true one, and the units to the nearest true beam.
+    `stay`: the hero does not move."""
+    policy, turn = HeuristicPolicy(infer_stalls=False), 22.5 if hp <= 0.5 else 30.0
+    apart, wait = (20.0, launch) if hp <= 0.5 else (30.0, 2.0)
+    place, (x, y), facing, dash, rows = (0.0, -600.0), (0.0, 0.0), 246.0, 0, []
+    for tick in range(round((wait + seconds) / STEP)):
+        clock = tick * STEP
+        fired = clock - wait
+        if fired < 0:
+            hades = unit(at=place, angle=facing, pose="HadesBattleCastBeam_Start", ago=clock, hpFrac=hp)
+        else:
+            off = math.remainder(math.degrees(math.atan2(place[1] - y, x - place[0])) - facing, 360)
+            facing += math.copysign(min(abs(off), turn * STEP), off)
+            hades = unit(at=place, angle=facing, firedAgo=round(fired, 2), hpFrac=hp)
+        # From 0.3 s after the launch on the picture lies lower, and Hades is above it.
+        middle = y if fired > 0.25 else y - 300
+        move, button, _ = act(policy, hades, at=(x, y), view={"x": x, "y": middle, "halfWidth": 1200, "halfHeight": 680})
+        attack = next((a for a in policy._styx.attacks.values() if a.kind == "beam"), None)
+        if fired > 0.35:
+            off = math.remainder(math.degrees(math.atan2(place[1] - y, x - place[0])) - facing, apart)
+            rows.append((fired, policy._cue_view.lost_sight(1), math.degrees(attack.axis), facing,
+                         math.dist(place, (x, y)) * abs(math.sin(math.radians(off)))))
+        if move and not stay:
+            ux, uy = combat_direction(move - 1)
+            reach = 150.0 if button == DASH or dash else 54.0
+            dash = button == DASH
+            x, y = x + ux * reach, y + uy * reach
+    return rows
+
+
+@pytest.mark.parametrize("hp", [0.2, 0.9])
+def test_beams_turn_on_while_hades_is_out_of_the_picture(hp):
+    """live136: they swept 24 degrees on to him while the policy kept them where it had last seen Hades (handoff 375)."""
+    rows = beams_from_out_of_sight(hp, stay=True)
+    assert all(lost for _, lost, *_ in rows)
+    assert max(abs(math.remainder(axis - true, 360)) for _, _, axis, true, _ in rows) < 3
+
+
+def test_he_does_not_stand_in_beams_whose_caster_is_out_of_the_picture():
+    rows = beams_from_out_of_sight(0.2, stay=False)
+    assert sum(gap < 24 for fired, *_, gap in rows if fired > 0.8) <= 2

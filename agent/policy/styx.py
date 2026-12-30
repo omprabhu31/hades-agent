@@ -57,6 +57,7 @@ _TURN = math.radians(1500)  # a second, between the throws and the thrust of his
 _BEAM_FIRES = 3.1
 _BEAM_WIDTH = 24.0 + HERO
 _BEAM_LEAD = 0.3  # seconds of his turning to keep ahead of
+_BEAM_TURN, _BEAM_TURN_ALL = math.radians(30), math.radians(22.5)  # a second, after the hero: three beams, eighteen
 _BESIDE = 420.0  # from so near a dash leads out of the fan of three
 _FAR = 520.0  # where the gaps between eighteen beams are wide enough to walk in
 _MERGED = 340.0  # so near him eighteen beams leave no gap
@@ -90,7 +91,7 @@ class _Attack:
     fired: bool = False
     all_round: bool = False
     held: bool = False  # the pose lasts longer than it should: only the launch tells when
-    placed: float = -math.inf  # when `place` was last drawn after the wind-up
+    placed: float = -math.inf  # when `place` was last drawn after the wind-up; of his beams, when `axis` was last known
     guess: bool = False  # back out of hiding, no pose seen yet: it may be any of his blows
 
 
@@ -296,6 +297,8 @@ class StyxFights:
             elif known.kind == "beam" and known.fired and unit.get("angle") is not None:
                 known.axis = math.radians(unit["angle"])
         for ident, attack in list(self.attacks.items()):
+            if attack.kind == "beam" and attack.fired and ident not in seen:
+                self._turn_beams(attack, now, position)
             # What has been thrown flies on without him.
             gone = (ident not in seen and not (attack.fired and attack.kind in ("cast", "dart"))
                     and (attack.held or self._missed(attack.place, box)))
@@ -307,6 +310,14 @@ class StyxFights:
                 self._arc_at = now
             elif pose == _COMBO_CAST:
                 self._combo_at = now
+
+    @staticmethod
+    def _turn_beams(attack, now, position) -> None:
+        """His beams cross the picture also when he is out of it, and go on turning after the hero (handoff 375)."""
+        off = math.remainder(_bearing(attack.place, position) - attack.axis, math.tau)
+        turn = (_BEAM_TURN_ALL if attack.all_round else _BEAM_TURN) * (now - attack.placed)
+        attack.axis += math.copysign(min(abs(off), turn), off)
+        attack.placed = now
 
     @staticmethod
     def _lasts(attack) -> float:
@@ -419,13 +430,13 @@ class StyxFights:
         off = abs(math.remainder(towards - axis, math.tau))
         if not attack.all_round and (distance <= _BESIDE or off > math.radians(30)):
             # Out of the whole fan, to his side: he needs seconds to turn there.
-            sweep = distance * math.radians(30) * _BEAM_LEAD
+            sweep = distance * _BEAM_TURN * _BEAM_LEAD
             zone = self._zone(attack.place, _BEAM_WIDTH + sweep, ((math.sin(axis), math.cos(axis)),),
                               spread=math.tan(math.radians(30)), forward_reach=2300.0, near=_BEAM_WIDTH + sweep)
         else:
             spokes, apart = (range(18), 20.0) if attack.all_round else ((-1, 0, 1), 30.0)
             axes = [axis + math.radians(spoke * apart) for spoke in spokes]
-            sweep = distance * math.radians(22.5 if attack.all_round else 30.0) * step
+            sweep = distance * (_BEAM_TURN_ALL if attack.all_round else _BEAM_TURN) * step
             # Room for the turning only as far as the gap allows; never less than the beam itself.
             width = max(_BEAM_WIDTH, min(_BEAM_WIDTH + sweep, 0.95 * distance * math.sin(math.radians(apart / 2))))
             zone = self._zone(attack.place, width, tuple((math.sin(on), math.cos(on)) for on in axes),
