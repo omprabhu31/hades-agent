@@ -100,3 +100,9 @@ So 2 to 5 spins of 23 are saved, not 7 as the first version claimed. The first v
 - Open: a wrong recognition stays while he dashes through every launch (small harm); he may dash while Asterius winds up a charge that is not due yet; the dash does not heed the gods' ground marks, which the policy does not receive yet (needed in `allowed()` before those kinds are opened).
 - The margin at 0.9 is thin: strikes hit at 410 and 417 and missed from 444 on, and 0.9 means 423.
 - Not checked: whether a dash keeps the launch's cold off, which only live dashes can show.
+
+## Late review of the first version (Codex, of `b5fc56ee`, arrived 30 December after the merge)
+Its verdict was "fix first". Read against the merged code by the lead, nothing run; no code changed.
+1. *A launch only reckoned can make Demeter known.* Still so at first, if a small loss falls within 0.2 s after it. A launch seen, unshielded and without a dash over it, that costs nothing takes it back, as does another visit or 5 s without a look. Small harm, left.
+2. *A dash ordered at the start of its window misses a launch at 0.62 s.* Known, see point 5 of the first review: a shorter window had more hits in the model (134 against 124).
+3. *Attacks that fall due while the dash recharges.* Partly answered: the dash is refused if it leads into the pair's attacks as 345 checks them, or into another zone or mark. An Asterius charge not due yet is still not looked at (Open).
