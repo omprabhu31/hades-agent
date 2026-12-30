@@ -2192,6 +2192,7 @@ class _Spin:
     late: bool = False  # it ran already when he came into view: `began` is only the latest start
     drawn: bool = True  # the last decision saw the wind-up
     ran: bool = False  # the wind-up has run its time in his sight, the launch has not shown yet
+    told: bool = False  # `began` is reckoned back from a launch that was seen
     axis: float | None = None  # the line of his lunge, once he has launched
     seen: tuple[float, tuple[float, float]] | None = None  # when and where he was last seen in the lunge
     stopped: bool = False
@@ -3122,6 +3123,9 @@ class HeuristicPolicy:
         self._fans = snakestones.Fans()
         self._fan_hp = None, None, -math.inf, True, False  # visit, health, time, poisoned, a loss as from a beam
         self._wrath, self._pest_bombs = Wrath(), PestBombs()
+        self._spin_chill = theseus_spin.Chill()
+        self._shielded_until = -math.inf  # by a Call
+        self._launch_dash: int | None = None  # the heading of a dash through the launch of his spin, if he chose one
         self._puddles, self._gas = Puddles(), GasClouds()
         self._puddle_side = 0, -math.inf  # which way round a puddle he walks, and when he last did
         self._mines_visit, self._mines_lit = None, {}  # id of a small mine: when it was seen to light
@@ -4614,7 +4618,7 @@ class HeuristicPolicy:
             self._dash_wait = self.config.dash_cooldown_steps
             self._dash_at, self._dash_from = self._game_now, self._game_place
             self._dash_through = (self._rush_due or self._styx_due or self._spin_due or self._bull_due
-                                  or self._mark_due or movement and self._dash_meets_bomb(raw_obs, position, movement))
+                                  or self._mark_due or movement and movement == self._launch_dash or movement and self._dash_meets_bomb(raw_obs, position, movement))
             if self._throw_due and self._throw is not None:
                 self._throw.spent, self._throw.stands = True, None
             self._reset_skirt()  # a dash bypasses the trap filter and moves him far: start afresh (review 028)
@@ -4635,6 +4639,7 @@ class HeuristicPolicy:
         if self._call_room != self._frame_room or (obs.get("room") or {}).get("combat") is False:
             self._call, self._call_room = None, self._frame_room
             self._boss_bars, self._call_gained, self._call_gauge = {}, 0.0, None
+            self._shielded_until = -math.inf
         self._observe_bosses(obs, hud, bars)
         if self._call is not None:
             self._follow_call(self._call, obs, hud)
@@ -4676,6 +4681,8 @@ class HeuristicPolicy:
             return
         left = min(press.began + press.duration - now, press.duration * (1 - spent / press.cost))
         self._call_protected = press.trait in _SHIELD_CALLS and left > _CALL_SHIELD_MARGIN
+        if self._call_protected:
+            self._shielded_until = now + left
 
     def _observe_bosses(self, obs, hud, bars):
         """The bosses' bars and the pips gained in this fight, both as drawn."""
@@ -7411,6 +7418,12 @@ class HeuristicPolicy:
             urgent = self._bull_due = due and self._bull_near
         spins, self._spin_due = self._spin_zones(position, targets)
         zones.extend(spins)
+        if self._frame_room[0] == _STADIUM:
+            self._launch_dash = None
+            launch = self._spin.began + _SPIN_LAUNCH if self._spin is not None and self._spin.seen is not None else None
+            self._spin_chill.observe(_room_visit(obs), self._game_now, visible_hud(obs).get("hp"), launch,
+                                     self._dash_at if self._dash_at is not None else -math.inf,
+                                     launch is not None and self._spin.told and launch > self._shielded_until)
         urgent |= self._spin_due
         if spins and self._spin.axis is None:
             walk_spear = spins[0]  # a hit meanwhile must not spend the dash
@@ -7461,14 +7474,15 @@ class HeuristicPolicy:
             return zone
         return replace(zone, normals=(((zone.origin[1] - position[1]) / gap, (position[0] - zone.origin[0]) / gap),))
 
-    def _dash_off_the_pair(self, obs, position):
+    def _dash_off_the_pair(self, obs, position, *, spin=True):
         """Whether a dash keeps clear of all that Theseus and Asterius do, and
         of both bodies (handoff 345). For a dash that is not meant for them.
 
         Such a dash is gone when their blow comes. So it must end outside of
         everything drawn, also of what he stands in now, and may not lead
-        through anything he is clear of."""
-        now, zones = self._game_now, list(self._stadium_zones)
+        through anything he is clear of. Without `spin` Theseus' spin does not count."""
+        now, zones = self._game_now, [zone for zone in self._stadium_zones
+                                      if spin or not isinstance(zone, (_SpinWindup, _SpinStrike))]
         # What `_stadium_threats` leaves out because he fights on or walks for now.
         if self._bull_pair is not None and self._bull_pair.axis is None:
             zones.append(_RangedZone(self._bull_pair.origin, _BULL_CLEAR))  # he still turns to the hero
@@ -7689,7 +7703,7 @@ class HeuristicPolicy:
         elif spin is not None and spin.axis is None and him is not None:
             launched = fired is not None and now - fired > spin.began + (-0.02 if spin.late else _SPIN_BROKEN)
             if launched:
-                spin.began, spin.ran = now - fired - _SPIN_LAUNCH, False
+                spin.began, spin.ran, spin.told = now - fired - _SPIN_LAUNCH, False, True
             elif spin.drawn and (spin.late or now - spin.began < _SPIN_BROKEN):
                 spin = None  # broken off before his eyes
             elif spin.drawn or spin.ran:
@@ -10743,6 +10757,13 @@ class HeuristicPolicy:
                 options.append((space >= 1, round(space, 2), free, math.cos((move - 1 - away) * SECTOR_ANGLE), move))
             return max(options)[-1] if options else None
 
+        def through_launch_open(spin):
+            """Whether a dash through the launch of `spin` can be had at all."""
+            return (spin_alone and self._spin_chill.known and not self._spin.late and not self._spin.ran
+                    and not replan and self._protective_dash_ready and self._previous_button != DASH
+                    and not landings and not landing_fuses
+                    and all(gap >= 1 for zone, gap in zip(threats, initial) if zone is not spin))
+
         def spin_walk(chosen):
             """During its wind-up: another walk than `chosen`, if only that one
             leads to where a dash gets him out of the second strike."""
@@ -10751,6 +10772,12 @@ class HeuristicPolicy:
                 return None
 
             after = partial(theseus_spin.after_walk, position, spin.origin, left=spin.left, clear=floor_clear)
+            chill, early = self._spin_chill, spin.left - theseus_spin.EARLY
+            if early >= theseus_spin.THROUGH[0] and through_launch_open(spin):
+                through = partial(theseus_spin.through_walk, position, spin.origin, left=early, clear=floor_clear,
+                                  cold=chill.left(self._game_now), share=chill.dash)
+                if any(through(move, best=theseus_spin.OUT) > theseus_spin.OUT for move in moves):
+                    after = through  # towards a dash through the launch (handoff 347)
             best, better = after(chosen) if chosen else 0.0, None
             others = [(zone, gap) for zone, gap in zip(threats, initial) if zone is not spin]
             if any(gap < 1 for _, gap in others):
@@ -10768,6 +10795,30 @@ class HeuristicPolicy:
                 if gain > best + _SPIN_BETTER:
                     best, better = gain, move
             return better
+
+        def dash_through_launch():
+            """With Demeter as his god: the dash whose protection keeps the
+            launch's cold off, if it leads out of both strikes (handoff 347)."""
+            spin = next((zone for zone in threats if isinstance(zone, _SpinWindup)), None)
+            if spin is None or not through_launch_open(spin):
+                return None  # the dash held back (`reserve_dash`) is held for this
+            left = spin.left - theseus_spin.EARLY
+            if not theseus_spin.THROUGH[0] <= left <= theseus_spin.THROUGH[1]:
+                return None
+            length = self._spin_chill.length(self._game_now)
+            off_the_pair = self._dash_off_the_pair(obs, position, spin=False)
+
+            def allowed(move):
+                end = theseus_spin.reach(position, move, length, floor_clear)
+                return (no_gap(move, length) and _beam_step_clear(position, end, zones, fuses) and off_the_pair(move)
+                        and all(zone.clearance(end, end) >= 1 for zone in threats if zone is not spin))
+
+            free, move = theseus_spin.through(position, spin.origin, left, floor_clear, length, allowed=allowed)
+            if free < theseus_spin.OUT:
+                return None
+            self._launch_dash = move
+            self.reflex_movement = self._ranged_walk = True
+            return move, DASH, aim
 
         def escape_dash(*, prefer_away=False, allow_equal=False, close_to=None, require_in_range=False):
             if reserve_dash or not self._protective_dash_ready or self._previous_button == DASH:
@@ -10847,6 +10898,8 @@ class HeuristicPolicy:
                                     if isinstance(zone, _BombZone) and gap < 1) < _BURST_SWING
         await_blast = False
         if preferred is None:
+            if (dash := dash_through_launch()) is not None:
+                return dash
             if bombed:
                 found, await_blast = burst_dodge()
                 if found is not None:
