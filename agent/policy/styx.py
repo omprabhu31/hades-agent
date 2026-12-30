@@ -429,7 +429,7 @@ class StyxFights:
             if attack.all_round and left < 0.9:
                 return [self._zone(attack.place, _FAR)], False
             return [], False
-        axis = attack.axis if attack.fired else towards
+        axis, facing = attack.axis if attack.fired else towards, []
         off = abs(math.remainder(towards - axis, math.tau))
         if not attack.all_round and (distance <= _BESIDE or off > math.radians(30)):
             # Out of the whole fan, to his side: he needs seconds to turn there.
@@ -441,23 +441,29 @@ class StyxFights:
             spokes, apart = (range(18), 20.0) if attack.all_round else ((-1, 0, 1), 30.0)
             rate = _BEAM_TURN_ALL if attack.all_round else _BEAM_TURN
 
+            def room(angle):
+                """Beside a beam, for so much turning, as far as the gap allows; never less than the beam itself."""
+                return max(_BEAM_WIDTH, min(_BEAM_WIDTH + distance * angle,
+                                            0.95 * distance * math.sin(math.radians(apart / 2))))
+
             def swept(seconds):
                 """What the beams sweep from now on. They turn after him, so all of it lies on one side of each,
                 and the way out leads round with them, not straight outwards (handoff 381)."""
                 turn = min(off, rate * seconds)
                 middle = axis + math.copysign(turn / 2, math.remainder(towards - axis, math.tau))
                 axes = [middle + math.radians(spoke * apart) for spoke in spokes]
-                # Room for the turning only as far as the gap allows; never less than the beam itself.
-                width = max(_BEAM_WIDTH, min(_BEAM_WIDTH + distance * turn / 2,
-                                             0.95 * distance * math.sin(math.radians(apart / 2))))
-                return self._zone(attack.place, width, tuple((math.sin(on), math.cos(on)) for on in axes),
+                return self._zone(attack.place, room(turn / 2), tuple((math.sin(on), math.cos(on)) for on in axes),
                                   forward_reach=2300.0)
 
             # He walks in good time; the dash is for a beam that is there before his next step.
             zone = swept(max(step, _BEAM_LEAD))
             urgent = swept(step).clearance(position, position) < 1
+            # Once he has crossed the beam Hades faces along, they all turn back after him: that one needs its
+            # room on both sides, or a dash through it lands where it is a moment later.
+            facing = [self._zone(attack.place, room(rate * step), ((math.sin(axis), math.cos(axis)),),
+                                 forward_reach=2300.0)]
         merged = [self._zone(attack.place, _MERGED)] if attack.all_round else []
-        return [zone, *merged], urgent
+        return [zone, *facing, *merged], urgent
 
     def _ring_ways(self, position, now, step, open_ways, dash_ready_in=lambda seconds: True):
         """The rings on their way to him, and whether to dash now.
