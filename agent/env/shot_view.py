@@ -9,8 +9,9 @@ hard rule 5 (2026-12-22), behind the six gates of handoff 163 section 3:
 2. No row, count or other sign of a shot before it has been there for `DELAY`.
 3. A row is kind, position to 25 units, direction to 10 degrees and time since
    it was first shown. Nothing about the shooter, launch, volley or time left.
-4. A shot goes for good at the first wall, at its recorded death, at a
-   deflection, at the end of its range or fuse and on a room change.
+4. A shot goes for good at the first blocking wall, at its recorded death,
+   at a deflection, at the end of its range or fuse and on a room change.
+   The wall check skips only the checked outline kinds.
 5. Only the weapons in `WEAPONS`, which passed the live check, and not in the
    states in which their speed was not checked.
 6. The launch stays in `info`. Only `rows()` goes to the policy.
@@ -41,6 +42,9 @@ POSITION_STEP = 25
 FLOOR = 0.65          # how flat the tilted floor is drawn (ProjectileAngleOffsetScaleY of the Hydra's Roars)
 SLANT = 0.35          # and how much shorter a length straight up or down it
 DIRECTION_STEP = 10
+# Gate 4, handoff 358. The game marks this outline as unit-only, and recorded
+# shots pass it. Other map marks can depend on the state of a room object.
+_CHECKED_SHOT_OUTLINES = frozenset({"_Impassable_OvalUnitsOnly"})
 # The Witch and the Spreader draw the same sprite (EnemyProjectileIn with
 # EnemyProjectileLight, EnemyProjectiles.sjson), so a player can't tell them apart.
 BOLT, WAVE = "bolt", "wave"
@@ -563,8 +567,10 @@ class ShotView:
         aligned, mirror = self._alignment
         if not aligned:
             return None
-        return lambda start, end: any(grid._intersecting_polygons(
-            planner.transform(start, mirror), planner.transform(end, mirror), kind="wall"))
+        return lambda start, end: any(
+            item.get("kind") not in _CHECKED_SHOT_OUTLINES
+            for item in grid._intersecting_polygons(
+                planner.transform(start, mirror), planner.transform(end, mirror), kind="wall"))
 
     def _advance(self, obs, hero, room, now, hidden=False) -> None:
         boxes = {half: cue_box(hero, obs.get("view"), self._view, half=half)
