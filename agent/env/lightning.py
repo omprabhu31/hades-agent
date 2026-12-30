@@ -28,8 +28,9 @@ A row reaches the policy only when two gates say its ring is on screen
 
 The rings of the Hydra's falling rocks pass the same two gates (handoff 205),
 and so do the markers of the armoured Pest's bombs in the Temple of Styx
-(handoff 306). The passive marks of Theseus' god stay in the logging ledger
-until the visibility age and centre are established for each kind (342).
+(handoff 306). So do Poseidon's marks when he is Theseus'
+god (handoff 354). Those of the other gods stay in the logging ledger until the
+visibility age and centre are established for each kind (342).
 
 Only kind, centre and age pass. Rows failing either gate, other kinds and rows
 past the fuse never reach the policy.
@@ -64,7 +65,11 @@ VISIBLE_AGE = {
     # live117 and live123 aligned on the camera's motion, plus 0.07 s of
     # alignment uncertainty.
     "GrenadierWeapon": 0.20,
-    # Handoff 342: add each passive kind here once its draw age and centre
+    # Poseidon as Theseus' god (handoff 354): the ring is clear by 0.18 s in clips of
+    # live114 and live130 and by 0.14 s in live133's, plus 0.12 s of alignment
+    # uncertainty. All 136 strikes of live133 came down at the published centre.
+    "TheseusPoseidonUpgradePassive": 0.30,
+    # Handoff 342: add each other passive kind here once its draw age and centre
     # have both been measured against the recording and the bridge rows.
 }
 FUSE = 0.75  # HarpyLightning Fuse, Game/Projectiles/EnemyProjectiles.sjson

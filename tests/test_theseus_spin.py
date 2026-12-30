@@ -6,6 +6,7 @@ import pytest
 from agent.env.actions import ATTACK, DASH, IDLE
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy, heuristic, theseus_spin
+from agent.policy.god_marks import GodMarks
 
 # As measured in live086 and live101, apart from the policy's own numbers.
 LAUNCH, BLOWS, LUNGE, SPEED = 0.6, (0.2, 0.4), 390.0, 1350.0
@@ -289,6 +290,20 @@ def launched(policy, start, axis, clock=0.70):
     for tick in range(6):
         evaded(policy, tick / 10, start, axis)
     return evaded(policy, clock, start, axis)[:2]
+
+
+def test_of_two_ways_out_of_the_spin_the_dash_takes_the_one_without_a_mark(monkeypatch):
+    start, axis = (0.0, 200.0), math.pi / 2
+
+    def dash(*marks):
+        policy, seen = on_floor(monkeypatch), GodMarks()
+        seen.observe(0, 0.0, [{"kind": "TheseusPoseidonUpgradePassive", "x": x, "y": y, "age": 0.4} for x, y in marks])
+        policy._marks = seen.around(0.0, (0.0, 0.0), 540.0, 300.0) if marks else None
+        return launched(policy, start, axis)
+    plain, button = dash()
+    dx, dy = combat_direction(plain - 1)
+    other = dash((350 * dx, 350 * dy))
+    assert button == other[1] == DASH and other[0] not in (0, plain)
 
 
 def test_the_dash_ends_outside_the_second_strike(monkeypatch):
@@ -632,6 +647,15 @@ def test_it_does_not_land_in_another_attack_or_beside_asterius(monkeypatch):
         monkeypatch.setattr(policy, "_dash_off_the_pair",
                             lambda obs, position, **options: judge(obs | {"enemies": [bull]}, position, **options))
     assert of_demeter(monkeypatch, EAST, (0.4,), prepare=bull_there)[0] != plain
+
+
+def test_it_does_not_lead_into_a_mark_of_his_god(monkeypatch):
+    plain = of_demeter(monkeypatch, EAST, (0.4,))[0]
+
+    def mark_there(policy):
+        monkeypatch.setattr(policy, "_marks_after_dash", lambda position, move: move == plain[0])
+        monkeypatch.setattr(policy, "_see_god_marks", lambda *args: None)
+    assert of_demeter(monkeypatch, EAST, (0.4,), prepare=mark_there)[0] != plain
 
 
 def test_he_walks_to_where_a_dash_through_the_launch_gets_out(monkeypatch):

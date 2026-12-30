@@ -213,6 +213,17 @@ def _chills(trait) -> bool:
     return god == CHILLING_GOD or isinstance(name, str) and (CHILLING_GOD in name or name in CHILLING_TRAITS)
 
 
+def chilled(traits) -> bool:
+    """Whether a boon on the tray lets the hero chill his enemies (Demeter's)."""
+    return any(map(_chills, traits or ()))
+
+
+def unmeasured_slow(traits) -> bool:
+    """Whether a boon on the tray slows Theseus or his marks by an amount that was not
+    measured. The second slowdown of a full Chill was, at Epic, in live130 (handoff 354)."""
+    return any(_slows(trait) and _table(trait).get("name") != "MaximumChillBonusSlow" for trait in traits or ())
+
+
 def _event_key(kind: str, row: dict) -> tuple[str, str]:
     """The same event in each snapshot that repeats it, whatever its fields hold."""
     return kind, repr(sorted(row.items(), key=lambda item: str(item[0])))
