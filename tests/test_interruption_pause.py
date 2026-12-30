@@ -355,6 +355,23 @@ def test_windows_that_take_no_keys_do_not_pause_the_run(monkeypatch, window):
     backend.window_bounds()
 
 
+def test_the_focus_is_not_pulled_from_under_a_prompt(monkeypatch):
+    """The watchdog's refocus and the menu tools go through focus_game."""
+    from agent.input import quartz
+
+    quartz_with_windows(monkeypatch, [{"kCGWindowOwnerName": "UserNotificationCenter", "kCGWindowLayer": 8}])
+    activated = []
+    app = SimpleNamespace(activateWithOptions_=activated.append)
+    monkeypatch.setattr("AppKit.NSRunningApplication", SimpleNamespace(
+        runningApplicationWithProcessIdentifier_=lambda pid: app))
+    monkeypatch.setattr("AppKit.NSWorkspace", SimpleNamespace(sharedWorkspace=lambda: SimpleNamespace(
+        frontmostApplication=lambda: SimpleNamespace(processIdentifier=lambda: 7))))
+    monkeypatch.setattr(quartz, "_find_game_window", lambda on_screen_only=True: {"kCGWindowOwnerPID": 7})
+    with pytest.raises(InputOverride, match="macOS prompt"):
+        quartz.focus_game(force=True)
+    assert activated == []
+
+
 def test_the_pause_lasts_until_the_prompt_is_answered(rig, monkeypatch):
     monkeypatch.setattr(run_agent, "open_system_prompt",
                         lambda: "UserNotificationCenter" if rig.clock.now < 0.9 else None)

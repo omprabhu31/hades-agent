@@ -26,6 +26,7 @@ class SystemPromptOpen(InputOverride):
 # answered it (handoff 382). Notification banners belong to another process,
 # take no keys and are left out.
 PROMPT_OWNERS = frozenset({"UserNotificationCenter", "SecurityAgent", "CoreServicesUIAgent"})
+PROMPT_MESSAGE = "A macOS prompt is open over Hades ({}); it needs a person's answer."
 PROMPT_CHECK_S = 0.1  # a look at the window list takes about 0.4 ms
 
 
@@ -102,9 +103,16 @@ def focus_game(force: bool = False, *, check_stop=None) -> tuple[int, Bounds]:
         front = workspace.frontmostApplication()
         return front is not None and front.processIdentifier() == pid
 
+    def check_prompt():
+        """Never pull the focus from under a prompt that waits for the user."""
+        owner = open_system_prompt()
+        if owner is not None:
+            raise SystemPromptOpen(PROMPT_MESSAGE.format(owner))
+
     if force or not is_front():
         if check_stop is not None:
             check_stop()
+        check_prompt()
         app.activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
         for _ in range(4):
             if check_stop is not None:
@@ -116,6 +124,7 @@ def focus_game(force: bool = False, *, check_stop=None) -> tuple[int, Bounds]:
         import subprocess
         if check_stop is not None:
             check_stop()
+        check_prompt()
         command = ["osascript", "-e", f'tell application "System Events" to set frontmost of '
                    f'(first process whose unix id is {int(pid)}) to true']
         with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as process:
@@ -199,7 +208,7 @@ class QuartzBackend:
             return
         owner = open_system_prompt()
         if owner is not None:
-            raise SystemPromptOpen(f"A macOS prompt is open over Hades ({owner}); it needs a person's answer.")
+            raise SystemPromptOpen(PROMPT_MESSAGE.format(owner))
         self._prompt_checked = now
 
     def cursor_position(self) -> Point:
