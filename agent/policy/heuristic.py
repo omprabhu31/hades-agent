@@ -9400,12 +9400,14 @@ class HeuristicPolicy:
         for row in self._hydra_drawn:
             # Each row is one of the followed darts at most, and never a fan's. A
             # dart that has replaced one already does not take another.
-            old = min((dart for dart in before if dart.known), default=None,
+            old = min((dart for dart in before if dart.known and dart.kind is row.kind), default=None,
                       key=lambda dart: self._hydra_row_gap(dart, row))
             if old is not None and self._hydra_row_gap(old, row) <= _HYDRA_DART_SAME:
                 before.remove(old)
                 row.known = True
                 continue
+            if row.kind is _GORGON_SHOT:
+                continue  # never one of the Hydra's, which were followed from her pose
             same = min((dart for dart in self._hydra_darts if dart.kind is _HYDRA_AIMED
                         and abs(math.remainder(dart.heading - row.heading, math.tau)) <= _HYDRA_DART_SAME_TURN),
                        default=None, key=lambda dart: math.dist((dart.x, dart.y), (row.x, row.y)))

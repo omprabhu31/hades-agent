@@ -7,7 +7,7 @@ from agent.env.actions import ATTACK, CAST, DASH, IDLE
 from agent.env.shot_view import GORGONS, WEAPONS
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
-from agent.policy.heuristic import _GORGON_SHOT
+from agent.policy.heuristic import _GORGON_SHOT, _HYDRA_AIMED, _HydraDart
 from scripts import shot_probe_report as report
 from tests.test_shot_view import Game, Grid, death, launch
 
@@ -158,3 +158,11 @@ def test_the_step_aside_heeds_a_lava_contact():
     policy = warm()
     act(policy, row(-125, 0, 0))
     assert policy._guard_lava_reentry
+
+
+def test_a_gorgons_shot_never_replaces_a_dart_of_the_hydra():
+    policy = warm()
+    followed = _HydraDart(-100, 0, 0, policy._game_now, _HYDRA_AIMED)
+    policy._hydra_darts = [followed]
+    policy._see_hydra_darts({"shots": [row(-125, 0, 0)]})
+    assert policy._hydra_darts == [followed]
