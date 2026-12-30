@@ -1,5 +1,5 @@
 # 378: The spear Shades' thrusts
-Status: DONE, not reviewed; live check open
+Status: REVIEWED once, fixes in (not reviewed again); live check open
 Owner: Claude (subagent)
 ## Goal
 Fewer hits by the thrusts of Elysium's spear Shades (ordinary and elite), without a slower fight.
@@ -38,9 +38,9 @@ Together 57 of 756 thrusts (7.5%), 724 HP. 221 had 31 of 234 before its rule and
 - **He walked back in.** Once beside the lane the ordinary approach took him into it again just before the launch.
 ### 3. The change (`agent/policy/heuristic.py`, only rooms `C_`)
 - `_spear_next`: after an elite's first or second thrust that he saw go off, the next pose is the next thrust, for 3 s. Dropped by a leap, or once the Shade is out of view.
-- A new facing (over 2 degrees) while the pose is drawn starts the thrust's clock again.
-- The first thrust has the lane of the others (95 either side). With no dash he walks out by the near side; he does not dash if his step takes him out in time.
-- Beside the lane he takes no ordinary step back into it in the last 0.3 s (with a dash ready 0.07 s plus a decision). Dodges, emergencies and the walk across an arrow's line go on.
+- A new facing (over 2 degrees) while the pose is drawn starts the thrust's clock again, from halfway between his last look at it and this one. Once a pose has turned and is held beyond its length, the launch is due at any moment.
+- The first thrust has the lane of the others (95 either side). With no dash he walks out by the near side.
+- Beside the lane he takes no ordinary step back into it in the last 0.3 s. Dodges, emergencies and the walk across an arrow's line go on.
 - Hard rule 5: only the drawn pose, facing and place, and thrusts he saw. Nothing is remembered of the chain of a Shade that left the picture.
 ### 4. Evidence
 - **What-if** (`sim.py`, `sum.py`): from the pose on, his place is played on from the policy's own actions; later thrusts aim at his played place when they set their facing, as they do in the game (`aim.py`: median error 1.7 to 2.4 degrees); all else as recorded. No walls, no hits by other attacks. The old policy is hit more in it than in the game (131 against 57), so read old against new, not HP.
@@ -48,25 +48,33 @@ Together 57 of 756 thrusts (7.5%), 724 HP. 221 had 31 of 234 before its rule and
 | | Single | First | Second | Third | Together | Swings | Casts | Dashes | Looks inside another drawn danger |
 |---|---|---|---|---|---|---|---|---|---|
 | live128 to live138, old | 40 of 254 | 36 of 184 | 15 of 163 | 40 of 155 | 131 of 756 | 306 | 102 | 461 | 115 |
-| new | 25 | 16 | 14 | 24 | 79 | 342 | 130 | 374 | 91 |
-| live124 to live127 (not looked at before), old | 10 of 72 | 7 of 60 | 8 of 50 | 8 of 47 | 33 of 229 | 215 | 34 | 129 | 9 |
-| new | 7 | 5 | 3 | 5 | 20 | 236 | 48 | 107 | 17 |
+| new | 23 | 15 | 13 | 28 | 79 | 334 | 133 | 380 | 95 |
+| live124 to live127, old | 10 of 72 | 7 of 60 | 8 of 50 | 8 of 47 | 33 of 229 | 215 | 34 | 129 | 9 |
+| new | 7 | 5 | 3 | 5 | 20 | 236 | 48 | 109 | 17 |
 
   So 40% fewer hits on both, with about a tenth more swings and fewer dashes. The second thrust hardly gains on the first set.
+- **How far live124 to live127 were held out**: the rule was found on the other ten. On first use these four gave 33 to 22; one change came after that (the guard against walking back), which gave 20, and the review's fixes left it at 20. live125 and live127 were also in the ablations below, so only the 33 to 22 is a clean test.
 - **Each part counts** (seven sessions, before the guard against walking back; old 122, all parts 86): without the chain 100, without the turn 99, without the lane 95.
-- **If the model is off** (lane 15 wider either side, a dash protecting from 0.05 to 0.29 s instead of 0.02 to 0.24; seven sessions, before the last fix): 131 to 92 of 741.
-- **Outside that model**, on the recorded looks (`state.py`, `cmp.py`; live128, live133, live135, live136): in the last 0.25 s before a launch the wrong thrust was expected in 84 of 960 looks, now in 11 of 962; the hit was expected over 0.1 s off in 133, now in 54. 1,100 of 15,045 decisions differ, 1,046 of them with a spear's attack held; dashes 571 to 517, swings 1,102 to 1,134. Median decision 0.3 ms as before. (Run before the last fix, the exception for an arrow's line.)
-- **Tests**: 13 new in `tests/test_longspears.py` (41 passed); 7 of them fail on the old code, the others are guards. Another 19 files on Elysium's enemies, calls and walks passed, each run by itself (all after the last fix). Pyflakes clean on both changed files. **The full suite was not run.**
+- **If the model is off** (lane 15 wider either side, a dash protecting from 0.05 to 0.29 s instead of 0.02 to 0.24; seven sessions, before the review's fixes): 131 to 92 of 741.
+- **Outside that model**, on the recorded looks (`state.py`, `cmp.py`; live128, live133, live135, live136): in the last 0.25 s before a launch the wrong thrust was expected in 84 of 960 looks, now in 11 of 962; the hit was expected over 0.1 s off in 133, now in 40. 1,086 of 15,045 decisions differ, 1,035 of them with a spear's attack held; dashes 571 to 523, swings 1,102 to 1,133. Median decision 0.3 ms as before.
+- **Tests**: 16 new in `tests/test_longspears.py` (44 passed); 9 of them fail on the code before 378, the others are guards. Another 19 files on Elysium's enemies, calls and walks passed, each run by itself, after the review's fixes. Pyflakes clean on both changed files. **The full suite was not run.**
 ### 5. Live check
 `extract.py LIVE`, `base.py LIVE`: thrusts by weapon, launches and hits. Base 57 of 756.
-- After 150 launches (about two sessions): pass at 5 hits or fewer, revert at 13 or more; between them on to 300, then pass at 14 or fewer, revert at 24 or more, else the lead decides.
-- If nothing had changed, a pass would come by chance with 0.03 at either count, and a revert with 0.34 and 0.41. If the hits fall as in the model (to 4.5%), a pass comes with 0.32 and 0.61, a wrong revert with 0.02 and 0.01.
-- Watch third thrusts by themselves: base 18 of 155.
-- Guard: revert if visits with spear Shades get longer by a quarter (base: median 36 s from first to last sight, 50 visits, `fight.py`) without fewer HP lost.
+- **At 150 launches** (about two sessions) only a revert: at 13 hits or more. No pass yet.
+- **At 300 launches**: pass at 14 or fewer, revert at 24 or more. Between them keep it only if third thrusts hit below their base of 18 in 155 and the guard holds, else revert.
+- **Guard**: visits with spear Shades no longer by a quarter than the base (median 36 s from first to last sight, 50 visits, `fight.py`), unless fewer HP are lost.
+- **Chances of the whole plan** (exact binomial): unchanged at 7.5%: pass 0.032, revert 0.497, undecided 0.472. With 40% fewer hits: 0.617, 0.022, 0.361. (With a pass at 5 or fewer already at 150, as first written: 0.049, 0.496, 0.455 and 0.647, 0.022, 0.331, the reviewer's numbers.)
+- Hits vary more between sessions than a binomial (chi-squared 13.4 on 9 over the ten sessions, so about 1.5 times the variance), so the real chances of a wrong verdict are larger than these.
+- **Demeter's Chill is read separately** (see Open): give launches and hits with and without a boon of hers.
 ### 6. Open
 - A dash spent on something else just before the pose stays the commonest cause that is left; he then only walks.
 - Two or more spears at once share one dash and one way out (the near side of the last one looked at).
 - Skipped decisions (0.33 s between two looks in two hits of live128) can miss the dash's moment.
 - The leap costs as much as any of the four thrusts (35 of 222, 294 HP) and is untouched; 221's mark for it was 0.10.
 - In the model he stands in other drawn dangers more often on live124 to live127 (17 looks against 9), less on the others (91 against 115).
+- **Demeter's Chill** stretches the poses, and the rule's clock does not know it. Without a turn, first thrusts came 0.65 to 0.89 s after the pose began in 9 launches and seconds after 0.36 to 0.45 s in 6 (`chill.py`; live130, live133, live134, live135; none in the five sessions without her). That Chill is the reason is inferred from this.
 - What the change does to the length of fights is not measured.
+## Review (Claude session, of `5abb2c69`: merge after fixes) and what was done
+- **Late launches after a turn**: taken. A pose that has turned is no longer expected to turn again. That line alone cured live133 5346.74 and live136 1565.87, not live135 6088.21 (still 0.14 s late): there the Shade was out of view as it turned, and the turn was counted as at most 0.15 s old. It now counts from his last look at it. All three are within 0.04 s at the last look before the launch (`turned.py`).
+- **Surviving mutations** (`which.py`; what-if on seven sessions, old 122 hits, with the code 74): the first thrust's crossing without a dash matters (85 without it) and has a test now. The other three make no difference beyond the model's noise and are removed: `slack` in the held test (73; 13 of 9,993 recorded decisions), the shorter guard with a dash ready (77; 3), no dash for a first thrust if his step takes him out (75; 1).
+- After all this the what-if gives the same totals as before (79 and 20); third thrusts 28 instead of 24, the others 51 instead of 55.

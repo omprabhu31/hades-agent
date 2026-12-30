@@ -1651,8 +1651,7 @@ class _Spear:
     last: bool  # no further thrust follows
     place: tuple[float, float]  # where it was last seen
     unsure: bool = False  # it may be the second thrust: he did not see what came before
-    pose: float = 0.0  # when the pose came up; `start` is later if it turned since
-    slack: float = 0.0  # so much later than `start` it may have turned
+    pose: float = 0.0  # when the pose came up; `start` is the last look before it turned, if it has
 
 
 def _flame_wheel_contains(dx: float, dy: float) -> bool:
@@ -12022,14 +12021,15 @@ class HeuristicPolicy:
                                                      nth in (0, 3) or not elite, origin,
                                                      elite and nth == 1 and start - since < _SPEAR_VIEWED, start)
             elif spear.nth and abs(math.remainder(enemy["angle"] - spear.angle, 360)) > _SPEAR_TURN:
-                # Turned at some moment since the last look: its time runs anew.
-                spear.slack = min(now - spear.seen, 0.15)
-                spear.start = now - spear.slack
-                spear.hits = now - spear.slack / 2 + _SPEAR_HITS[spear.nth - 1]
+                # Turned at some moment since he last saw it: its time runs anew.
+                spear.start = spear.seen
+                spear.hits = max(now + 0.1, (spear.seen + now) / 2 + _SPEAR_HITS[spear.nth - 1])
             spear.seen, age = now, now - spear.start
-            if age > (_SPEAR_POSED[spear.nth - 1] if spear.nth else _LEAP_POSED) + spear.slack + 0.02:  # held
+            if age > (_SPEAR_POSED[spear.nth - 1] if spear.nth else _LEAP_POSED) + 0.02:  # held
                 if not spear.nth:
                     spear.hits = now + 0.36
+                elif spear.start > spear.pose:  # it has turned already: any moment now
+                    spear.hits = now + 0.1
                 elif spear.nth == 1 and age <= _SPEAR_HELD:
                     spear.hits = max(now + 0.1, spear.start + _SPEAR_HELD)
                 else:  # it will turn first
@@ -12123,11 +12123,9 @@ class HeuristicPolicy:
                and self._under_spear(spear, position)]
         across = self._arrow_lines and self._bow_steps[1] is not None  # an arrow's line: that walk goes on
         if not due and movement and not across and (not self.reflex_movement or self._plain_approach(movement)):
-            # Out of the lane he does not walk back into a thrust about to go
-            # off, unless he can still dash at the next look.
+            # Out of the lane he does not walk back into a thrust about to go off.
             step = self._decision_seconds + 0.05
-            soon = _SPEAR_DASH[0] + self._decision_seconds if self._protective_dash_ready else _SPEAR_BACK_IN
-            if any(spear.nth and now < spear.hits <= now + soon and any(self._under_spear(spear, LavaView.end(
+            if any(spear.nth and now < spear.hits <= now + _SPEAR_BACK_IN and any(self._under_spear(spear, LavaView.end(
                     position, movement, _HERO_SPEED * min(step, spear.hits + 0.05 - now) * part)) for part in (0.5, 1.0))
                    for spear in self._spears.values()):
                 self.approach_pulse = self._following_approach = False
@@ -12142,7 +12140,7 @@ class HeuristicPolicy:
         if not due or not self._protective_dash_ready or self._previous_button == DASH:
             return movement, button
         spear = min(due, key=lambda spear: spear.hits)
-        if spear.nth and movement:
+        if spear.nth > 1 and movement:
             stride = _HERO_SPEED * (spear.hits - now - 0.05)
             if not self._under_spear(spear, LavaView.end(position, movement, stride)):
                 return movement, button  # he walks out in time

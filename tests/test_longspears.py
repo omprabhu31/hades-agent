@@ -420,3 +420,34 @@ def test_he_does_not_step_back_into_a_thrust_about_to_go(left, held):
     policy.reflex_movement = False  # nor on the way across an arrow's line
     policy._arrow_lines, policy._bow_steps = [(1.0, 0.0)], (0, (0.0, 120.0))
     assert policy._dash_through_spears(scene, (0.0, 120.0), towards, IDLE)[0] == towards
+
+
+def test_a_thrust_that_has_turned_does_not_turn_again():
+    """Held beyond a whole pose after its turn it is due at any moment (review of 378)."""
+    policy = HeuristicPolicy(infer_stalls=False)
+    for index in range(7):
+        act(policy, shade(pose=THRUST, ago=0.1 * index, angle=100))
+    for index in range(7, 15):
+        spear = spear_in(policy, shade(pose=THRUST, ago=0.1 * index, angle=180))
+    assert spear.hits - policy._game_now == pytest.approx(0.1, abs=1e-6)
+
+
+def test_a_turn_out_of_his_sight_may_be_as_old_as_his_last_look():
+    policy = HeuristicPolicy(infer_stalls=False)
+    for index in range(7):
+        act(policy, shade(880, pose=THRUST, ago=0.1 * index, angle=100))
+    for index in (7, 8):
+        act(policy, shade(1500, 0, THRUST, 0.1 * index, angle=180))
+    spear = spear_in(policy, shade(880, pose=THRUST, ago=0.9, angle=180))
+    assert spear.nth == 1 and spear.hits - policy._game_now == pytest.approx(0.55 - 0.15, abs=1e-6)
+    assert policy._game_now - spear.start == pytest.approx(0.3, abs=1e-6)
+
+
+def test_without_a_dash_a_step_beside_the_lane_does_not_lead_back():
+    """From the pose's start on, not only just before the hit."""
+    policy, turned = HeuristicPolicy(infer_stalls=False), []
+    for index in range(3):
+        policy._dash_wait, policy._dash_at = 99, math.inf
+        move, button = act(policy, shade(pose=THRUST, ago=0.1 * index, angle=180), hero=(0.0, 110.0))
+        turned.append(move and combat_direction(move - 1)[1] > 0 and button == IDLE)
+    assert all(turned)
