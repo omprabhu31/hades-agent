@@ -2784,7 +2784,8 @@ def test_patroclus_gets_one_nectar_when_the_rack_lacks_his_keepsake(monkeypatch,
     scene["room"]["exitsUnlocked"] = False
     scene["doors"] = [{"lit": False, "x": 900.0, "y": 0.0}]
     scene["npcs"] = [{"id": 1, "x": 50.0, "y": 0.0, "usePrompt": True}]
-    frames = [(i, courtyard) for i in range(30)] + [(30 + i, scene) for i in range(12)]
+    hidden = {**scene, "npcs": [{**scene["npcs"][0], "usePrompt": False}]}
+    frames = list(enumerate([courtyard] * 30 + [hidden] * 16 + [scene] * 12, 1))
     _run_loop_on(monkeypatch, tmp_path, frames, macro=macro, runs=1)
     if settle:
         assert calls == [True]  # the banner still holds him: no approach yet
@@ -2910,6 +2911,7 @@ def test_failed_story_characters_take_turns(monkeypatch, tmp_path):
         return False
 
     scene = _scene("A_Story01", 11, [])
+    scene["view"] = {"x": 0, "y": 0, "halfWidth": 1129, "halfHeight": 635}
     scene["room"]["exitsUnlocked"] = False
     scene["doors"] = [{"lit": False, "x": 900.0, "y": 0.0}]
     scene["npcs"] = [{"id": 1, "x": 300.0, "y": 0.0, "usePrompt": False},
@@ -2929,6 +2931,7 @@ def test_a_chatty_character_does_not_keep_the_turn(monkeypatch, tmp_path):
         return npc_id == 2  # Bouldy always "succeeds"
 
     scene = _scene("A_Story01", 11, [])
+    scene["view"] = {"x": 0, "y": 0, "halfWidth": 1129, "halfHeight": 635}
     scene["room"]["exitsUnlocked"] = False
     scene["doors"] = [{"lit": False, "x": 900.0, "y": 0.0}]
     scene["npcs"] = [{"id": 1, "x": 300.0, "y": 0.0, "usePrompt": False},
@@ -2962,6 +2965,7 @@ def test_a_story_room_that_never_unlocks_stops_the_run(monkeypatch, tmp_path):
     import scripts.run_agent as ra
     calls = []
     scene = _scene("A_Story01", 11, [])
+    scene["view"] = {"x": 0, "y": 0, "halfWidth": 1129, "halfHeight": 635}
     scene["room"]["exitsUnlocked"] = False
     scene["doors"] = [{"lit": False, "x": 900.0, "y": 0.0}]
     scene["npcs"] = [{"id": 1, "x": 300.0, "y": 0.0, "usePrompt": False},
@@ -3415,6 +3419,7 @@ def _thanatos_room(combat=False):
     # stay locked and the doors unlit until the hero talks to him; the mod
     # lists him only as an npcs row (position and drawn prompt).
     scene = _door_scene("C_Combat05", 29, combat=combat, lit=False)
+    scene["view"] = {"x": 7700, "y": 8780, "halfWidth": 1129, "halfHeight": 635}
     scene["room"]["exitsUnlocked"] = False
     scene["doors"] = [{"lit": False, "x": 7570.5, "y": 8601.1}, {"lit": False, "x": 6945.7, "y": 8915.2}]
     scene["npcs"] = [{"id": 1000001, "x": 8227.9, "y": 8780.5, "usePrompt": False}]
@@ -3433,6 +3438,117 @@ def test_a_character_left_after_the_fight_is_talked_to(monkeypatch, tmp_path):
     assert "locked room: approaching character 1000001" in printed
 
 
+@pytest.mark.parametrize("fought", [False, True])
+def test_runner_searches_before_approaching_an_unseen_character(monkeypatch, tmp_path, fought):
+    import scripts.run_agent as ra
+
+    monkeypatch.setattr(ra, "CHARACTER_LOCK_SETTLE_S", 0)
+    room = _thanatos_room()
+    if not fought:
+        room["room"]["name"] = "C_Story01"
+    hidden = {**room, "view": {**room["view"], "x": 6000}}
+    moved = {**hidden, "npcs": [{"id": 1000001, "x": 10000, "y": 8780.5}]}
+    combat = {**room, "room": {**room["room"], "combat": True}}
+    frames = [(1, combat)] if fought else []
+    frames.extend([(2, hidden), (3, moved), (4, room)])
+    calls = []
+
+    def search(visited, refused, deadline, *, npc_id, remembered):
+        calls.append(("search", npc_id))
+        goal = (1, len(calls))
+        visited.add(goal)
+        return goal
+
+    _run_loop_on(monkeypatch, tmp_path, frames, rec=_fight_rec(tmp_path, []), env=_FightEnv(),
+                 episode_fn=_fight, macro={"search_character": search,
+                                           "talk_to": lambda *a, **k: calls.append(a[:3]),
+                                           "hero_xy": lambda: (0.0, 0.0)})
+    assert calls[:3] == [("search", None), ("search", None), (1000001, 8227.9, 8780.5)]
+
+
+def test_remembered_walks_leave_the_approach_budget_for_the_prompt(monkeypatch, tmp_path):
+    room = _thanatos_room()
+    room["room"]["name"] = "C_Story01"
+    hidden = {**room, "view": {**room["view"], "x": 6000}}
+    prompt = {**room, "npcs": [{**room["npcs"][0], "usePrompt": True}]}
+    events = []
+
+    def search(visited, refused, deadline, *, npc_id, remembered):
+        assert remembered == [(8227.9, 8780.5)]
+        events.append("search")
+
+    scenes = [room, *[hidden] * 16, prompt]
+    _run_loop_on(monkeypatch, tmp_path, list(enumerate(scenes, 1)),
+                 macro={"search_character": search, "talk_to": lambda *a, **k: events.append("talk"),
+                        "hero_xy": lambda: (0.0, 0.0)})
+    assert events[:18] == ["talk", *(["search"] * 16), "talk"]
+
+
+@pytest.mark.parametrize(("limit", "expected"), [("time", 9), ("reached", 12), ("refused", 12)])
+def test_character_search_budget_ends_movement(monkeypatch, tmp_path, limit, expected):
+    import scripts.run_agent as ra
+
+    clock, calls = [100.0], []
+    monkeypatch.setattr(ra.time, "monotonic", lambda: clock[0])
+    room = _thanatos_room()
+    room["room"]["name"] = "C_Story01"
+    room["npcs"] = []
+
+    def search(visited, refused, deadline, **kwargs):
+        assert deadline == (190.0 if limit == "time" else clock[0] + 90.0)
+        calls.append(deadline)
+        if limit == "time":
+            clock[0] += 10
+        elif limit == "reached":
+            visited.add(len(calls))
+        else:
+            refused[len(calls)] = 2
+        return (len(calls), 0)
+
+    _run_loop_on(monkeypatch, tmp_path, [(i, room) for i in range(1, 25)],
+                 macro={"search_character": search, "hero_xy": lambda: (0.0, 0.0)})
+    assert len(calls) == expected
+
+
+def test_character_search_leaves_time_for_talk_before_watchdog(monkeypatch, tmp_path):
+    import scripts.run_agent as ra
+
+    monkeypatch.setattr(ra, "ROOM_STALL_S", 48)
+    monkeypatch.setattr(ra.time, "monotonic", lambda: 100.0)
+    room = _thanatos_room()
+    room["room"]["name"] = "C_Story01"
+    room["npcs"] = []
+    ends = []
+    _run_loop_on(monkeypatch, tmp_path, [(1, room)],
+                 macro={"search_character": lambda visited, refused, end, **kw: ends.append(end),
+                        "hero_xy": lambda: (0.0, 0.0)})
+    assert ends and set(ends) == {112.0}
+
+
+@pytest.mark.parametrize("seen", [False, True])
+def test_fought_search_requires_a_sighting_and_a_settled_lock(monkeypatch, tmp_path, seen):
+    import scripts.run_agent as ra
+
+    clock, calls = [100.0], []
+    monkeypatch.setattr(ra.time, "monotonic", lambda: clock[0])
+    fight = _thanatos_room(combat=True)
+    if not seen:
+        fight["room"]["name"] = "C_MiniBoss01"
+        fight["npcs"] = []
+    locked = {**fight, "room": {**fight["room"], "combat": False}, "npcs": []}
+
+    class Frames(list):
+        def __getitem__(self, index):
+            clock[0] = 100.0 + index
+            return super().__getitem__(index)
+
+    scenes = Frames([(1, fight), *((i, locked) for i in range(2, 8))])
+    _run_loop_on(monkeypatch, tmp_path, scenes, rec=_fight_rec(tmp_path, []), env=_FightEnv(),
+                 episode_fn=_fight, macro={"search_character": lambda *a, **k: calls.append(clock[0]),
+                                           "hero_xy": lambda: (0.0, 0.0)})
+    assert (min(calls) == 103.0) if seen else not calls
+
+
 def test_a_fought_room_stops_approaching_at_the_cap(monkeypatch, tmp_path):
     import scripts.run_agent as ra
     talks = []
@@ -3444,6 +3560,45 @@ def test_a_fought_room_stops_approaching_at_the_cap(monkeypatch, tmp_path):
                                      "hero_xy": lambda: (0.0, 0.0)})
     assert len(talks) == ra.MAX_STORY_APPROACHES
     assert any("locked room: exit still locked" in line and "room watchdog" in line for line in printed), printed
+
+
+def test_hidden_thanatos_is_searched_for_before_the_second_round(monkeypatch, tmp_path):
+    import scripts.run_agent as ra
+
+    tick, events = [100.0], []
+
+    def monotonic():
+        tick[0] += 0.02
+        return tick[0]
+
+    monkeypatch.setattr(ra.time, "monotonic", monotonic)
+    original = _thanatos_room()
+    relocated = _thanatos_room()
+    relocated["npcs"][0]["x"] -= 824
+    hidden = {**relocated, "view": {**relocated["view"], "x": 9000}}
+    scenes = [_thanatos_room(combat=True), *([original] * 12), *([hidden] * 3), *([relocated] * 40)]
+    _run_loop_on(monkeypatch, tmp_path, list(enumerate(scenes, 1)), rec=_fight_rec(tmp_path, []), env=_FightEnv(),
+                 episode_fn=_fight, macro={"search_character": lambda *a, **k: events.append("search"),
+                                           "talk_to": lambda npc_id, x, y, **kw: events.append(round(x)),
+                                           "hero_xy": lambda: (0.0, 0.0)})
+    assert events == [8228] * 12 + ["search"] * 3 + [7404] * 12
+
+
+def test_no_viewpoint_left_ends_the_search_until_he_is_seen_elsewhere(monkeypatch, tmp_path):
+    import scripts.run_agent as ra
+
+    monkeypatch.setattr(ra, "CHARACTER_LOCK_SETTLE_S", 0)
+    original, relocated = _thanatos_room(), _thanatos_room()
+    relocated["npcs"][0]["x"] -= 824
+    hidden = {**original, "view": {**original["view"], "x": 6000}}
+    lost = {**relocated, "view": {**relocated["view"], "x": 5000}}
+    scenes = [_thanatos_room(combat=True), *([hidden] * 4), relocated, *([lost] * 4)]
+    events = []
+    _run_loop_on(monkeypatch, tmp_path, list(enumerate(scenes, 1)), rec=_fight_rec(tmp_path, []), env=_FightEnv(),
+                 episode_fn=_fight, macro={"search_character": lambda *a, **k: events.append("search") or False,
+                                           "talk_to": lambda npc_id, x, y, **kw: events.append(round(x)),
+                                           "hero_xy": lambda: (0.0, 0.0)})
+    assert events == ["search", 7404, "search"]
 
 
 def _thanatos_after_the_cap(monkeypatch, tmp_path, stands, view=None, others=()):
@@ -3497,7 +3652,7 @@ def test_only_one_seen_where_he_now_stands_is_approached_again(monkeypatch, tmp_
 
 def test_the_second_round_is_for_the_one_who_moved(monkeypatch, tmp_path):
     import scripts.run_agent as ra
-    other = {"id": 5, "x": 100.0, "y": 0.0, "usePrompt": False}  # nearer to the hero
+    other = {"id": 5, "x": 7400.0, "y": 8780.0, "usePrompt": False}
     talks, _, printed = _thanatos_after_the_cap(monkeypatch, tmp_path, [(0, 20), (824, 60)], others=[other])
     cap = ra.MAX_STORY_APPROACHES
     assert sorted(set(talks[:cap])) == [0, 5] and talks[cap:] == [824] * cap, printed

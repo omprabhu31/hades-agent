@@ -29,12 +29,11 @@ from agent.env.observations import WEAPON_NAMES
 from agent.env.combat import (
     DEATH_DEFIANCE_GRACE_S, EnemyProgress, death_defiance_pending, hero_damage, step_limit,
 )
-from agent.env.lightning import cue_box, in_box
 from agent.input import Action, Controller
 from agent.input.controller import InputOverride, InputStopped
 from agent.input.quartz import FocusUnavailable, GameWindowNotFound, QuartzBackend, focus_game, hid_idle_seconds
 from agent.input.watchdog import CombatInputWatchdog
-from agent.macro import planner, styx
+from agent.macro import characters, planner, styx
 from agent.macro.broker import HALL, MARKET, broker_budget, buy_titan_blood
 from agent.macro.contractor import buy_work_orders
 from agent.macro.driver import TALK_RING_MOVED, Macro, collectable_pickups, is_ware
@@ -117,6 +116,11 @@ BOAT_ROOM_S = 900.0  # the boat home rows through its credits without any input
 MAX_DOOR_FAILURES = 6  # per room, before the run stops itself
 NPC_SETTLES_S = 0.5  # a character who has moved stands so long before he is approached again
 MAX_STORY_APPROACHES = 12  # character approaches per locked story or fought room before the run stops itself
+CHARACTER_SEARCH_S = 90.0
+CHARACTER_SEARCH_TRIES = 12  # reached viewpoints
+CHARACTER_SEARCH_REFUSALS = 24  # a rejected route spends two, a cut-short leg spends one
+CHARACTER_TALK_RESERVE_S = 36.0
+CHARACTER_LOCK_SETTLE_S = 2.0  # let the ordinary clear animation reveal its reward first
 STORY_LAST_LOOK_S = 2.0  # after the last of them, before the escape is given up
 DOOR_IDLE_RETRY_S = 2.0  # fresh, stationary room observations after a door press
 DOOR_EXIT_MOVE = 5.0  # world units, above small position changes while settling
@@ -747,6 +751,12 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
         npc_again = None  # the character who had moved
         npc_still: dict = {}  # character id -> where he stands now and since when, once the approaches are spent
         npc_cap_logged = None  # the fought room whose approach cap was reported
+        sightings = characters.Sightings()
+        macro._character_sightings = sightings
+        search_places = set()
+        search_refused = {}
+        search_over = None  # the places remembered when no viewpoint was left
+        search_left = CHARACTER_SEARCH_S
         rec.start_capture()  # one capture for the whole run, before the House exit (review)
         budget_room = None  # the room being finished after the episode or time budget was used
         # Under the time budget a room entered before the deadline still gets
@@ -760,6 +770,13 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
         temple = styx.StyxRun()
         # Every frame, not only those this loop happens to look at.
         temple.fair.attach(bridge, time.time(), lambda: pause.active)
+        note_fairness = bridge.on_observation
+
+        def note_frame(message):
+            note_fairness(message)
+            sightings.observe((message.data or {}).get("obs") or {})
+
+        bridge.on_observation = note_frame
         rules_logged = None
         fountain_retries = 0
         pact_clicks = {}  # House visit -> clicks sent to the Pact menu's Start
@@ -885,6 +902,9 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                 well_frame = None
                 o = bridge.policy_obs() or {}
                 room, hero = o.get("room") or {}, o.get("hero") or {}
+                # Read with this frame, before a macro can poll newer ones.
+                # The bridge callback also records the frames between loop passes.
+                seen_characters = sightings.observe(o)
                 if room.get("name") and (room.get("name"), room.get("depth")) != visit_room:
                     # A new room visit starts with a fresh door budget (review: the
                     # budget keyed by name outlived the visit, so a room seen on
@@ -894,6 +914,10 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     visit_truncations = 0
                     visit_started = time.monotonic()
                     visit_fought = False
+                    search_places.clear()
+                    search_refused.clear()
+                    search_over = None
+                    search_left = CHARACTER_SEARCH_S
                     failed_doors = 0
                     first_door_refusal = None
                     shop_closes = 0
@@ -1596,16 +1620,16 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     time.sleep(0.5)
                     continue
                 # Once peace is made Hades only talks in his room, and opens the way.
-                npcs = o.get("npcs") or []
-                if styx.on_route(room.get("name")):
-                    npcs = styx.visible_characters(o)
+                tracked_characters = characters.tracked_room(o)
+                npcs = seen_characters if tracked_characters else characters.policy_rows(o)
+                drawn_npcs = characters.visible(o)
                 story = ("Story" in (room.get("name") or "")
                          or room.get("name") == styx.BOSS and not visit_fought
                          and (bool(npcs) or time.monotonic() - visit_started > PEACE_WAIT_S))
                 if (doors and not room.get("combat") and room.get("exitsUnlocked") is False
                         and not any(d.get("lit") for d in doors) and not collectable_pickups(o)
                         and not o.get("interactables")
-                        and (story or (visit_fought and npcs))):
+                        and (story or (visit_fought and (npcs or tracked_characters and sightings.seen)))):
                     # A story room's exit waits on its character. So does a
                     # fought room's when a character stays after the fight:
                     # Thanatos's kill contest (live087, C_Combat05) leaves him
@@ -1619,17 +1643,45 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         gift_settles = None
                     hx, hy = macro.hero_xy()
                     label = "story room" if story else "locked room"
+                    key = (room.get("name"), room.get("depth"), runs_started)
+                    if key not in tried_npcs:
+                        tried_npcs.clear()
+                        npc_places.clear()
+                        npc_still.clear()
+                    tried = tried_npcs.setdefault(key, {})
+                    sought_id = npc_again if npc_renewed == key else None
+                    if sought_id is not None:
+                        npcs = [n for n in npcs if n["id"] == sought_id]
+                        drawn_npcs = [n for n in drawn_npcs if n["id"] == sought_id]
+                    if tracked_characters and not drawn_npcs:
+                        npc_still.clear()
+                        now = time.monotonic()
+                        end = min(now + search_left, stall_since + ROOM_STALL_S - CHARACTER_TALK_RESERVE_S)
+                        waiting_for_reward = (not story and not tried
+                                              and now - stall_since < CHARACTER_LOCK_SETTLE_S)
+                        if (not waiting_for_reward and now < end and len(search_places) < CHARACTER_SEARCH_TRIES
+                                and sum(search_refused.values()) < CHARACTER_SEARCH_REFUSALS
+                                and sightings.places != search_over
+                                and o.get("pickupsComplete") is not False):
+                            places = [(n["x"], n["y"]) for n in npcs]
+                            goal = macro.search_character(search_places, search_refused, end, npc_id=sought_id,
+                                                          remembered=places)
+                            spent = time.monotonic() - now
+                            search_left -= spent
+                            if goal is False:  # until he is seen somewhere else
+                                search_over = dict(sightings.places)
+                            if goal:
+                                _run_log(rec, "stalls", event="character_search", room=room.get("name"),
+                                         depth=room.get("depth"), goal=goal, seconds=spent)
+                                continue
+                        time.sleep(0.2)
+                        continue
+                    if tracked_characters:
+                        npcs = drawn_npcs
                     if npcs:
                         # The mod's in-run character rows: one with a drawn prompt
                         # first, then ones not yet tried in this room, nearest
                         # first (review: Bouldy can be nearer than Sisyphus).
-                        key = (room.get("name"), room.get("depth"), runs_started)
-                        if key not in tried_npcs:
-                            tried_npcs.clear()  # a new room: nobody tried yet
-                            npc_places.clear()
-                            npc_still.clear()
-                        tried = tried_npcs.setdefault(key, {})  # character id -> approaches made
-
                         def rank(n):
                             # Fewest approaches first, so characters take turns
                             # (reviews of eb1a2a5: a nearer failed Bouldy kept
@@ -1669,13 +1721,14 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             # hero stood until the watchdog (live137, handoff 374).
                             # Given again once only, so not while he still walks.
                             clock = time.monotonic()
-                            for n in npcs:
+                            for missing in npc_still.keys() - {n["id"] for n in drawn_npcs}:
+                                del npc_still[missing]
+                            for n in drawn_npcs:
                                 at = n["x"], n["y"]
                                 if npc_still.get(n.get("id"), (None,))[0] != at:
                                     npc_still[n.get("id")] = at, clock
                             # Only one drawn where he now stands: nobody sees more.
-                            moved = next((n for n in npcs if n.get("id") in npc_places
-                                          and (n.get("usePrompt") or in_box(cue_box(None, o.get("view")), (n["x"], n["y"])))
+                            moved = next((n for n in drawn_npcs if n.get("id") in npc_places
                                           and math.dist(npc_places[n["id"]], (n["x"], n["y"])) > TALK_RING_MOVED
                                           and clock - npc_still[n["id"]][1] >= NPC_SETTLES_S), None)
                             if npc_renewed != key and moved:
@@ -1696,9 +1749,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                 npc_cap_logged = key
                             time.sleep(0.2)
                             continue
-                        # The second round is for the one who moved.
-                        again = [n for n in npcs if npc_renewed == key and n.get("id") == npc_again]
-                        npc = min(again or npcs, key=rank)
+                        npc = min(npcs, key=rank)
                         npc_places.setdefault(npc.get("id"), (npc["x"], npc["y"]))
                         print(label + ": approaching character", npc.get("id"), flush=True)
                         if (room.get("name") == PATROCLUS_ROOM and not macro.nectar_given

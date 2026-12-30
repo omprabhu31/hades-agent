@@ -1595,17 +1595,31 @@ function Sections.runCharacters(obs, info, run)
   if obs.house ~= nil or obs.inRun ~= true or obs.screen == "PauseScreen" then return end
   local prompts = (ScreenAnchors or {}).UsePrompts or {}
   local rows = {}
-  -- In the Temple and on the surface only those in the picture: the rooms are
-  -- larger than it, and nobody sees Cerberus from the entrance.
-  local roomName = ((run or {}).CurrentRoom or {}).Name or ""
+  local room = (run or {}).CurrentRoom or {}
+  local roomName = room.Name or ""
   local pictureOnly = roomName:match("^[DE]_") ~= nil or roomName:match("^Return") ~= nil
+  local checked, view = false, nil
   for id, unit in pairs(ActiveEnemies or {}) do
-    if isRunCharacter(unit) and IsAlive({ Id = id }) and not unit.IsInvisible
-        and (not pictureOnly or prompts[id] ~= nil or cueOnScreen(loc(id))) then
+    if isRunCharacter(unit) and IsAlive({ Id = id }) and not unit.IsInvisible then
       -- Position and drawn prompt only: the internal name can reveal a
       -- character the game still labels "? ? ?" (Patroclus; review).
       local row = houseObject(id)
-      if row then
+      -- Match cue_box(None, view) in Python. During a camera move the
+      -- picture is unknown, so only a drawn prompt can reveal the character.
+      if row and not pictureOnly and not checked then
+        local ok, picture = pcall(cameraView, run)
+        if ok then view = picture end
+        checked = true
+      end
+      local inWidePicture = false
+      if row and view then
+        local dx, dy = row.x - view.x, row.y - view.y
+        local wide, high = view.halfWidth, view.halfHeight
+        inWidePicture = dx >= -wide + 2 * wide * (160 / 1920) and dx <= wide - 100
+          and dy >= -math.min(450, high - 115) and dy <= high - 2 * high * (110 / 1080)
+      end
+      if row and (prompts[id] ~= nil or inWidePicture
+          or (pictureOnly and cueOnScreen(row.x, row.y))) then
         row.usePrompt = prompts[id] ~= nil
         -- The gift line of the drawn prompt, as for the House characters.
         if row.usePrompt then row.giftPrompt = giftPrompt(unit) end
