@@ -192,6 +192,12 @@ def test_gate_4_a_shot_crosses_the_checked_oval_then_ends(grid, monkeypatch, end
     assert not any(seen for t, seen in rows.items() if t >= 10.65)
 
 
+def test_gate_4_the_list_holds_the_checked_kind_only():
+    # Another kind needs its own check against recorded shots first (user, 2026-12-30; handoff 358).
+    from agent.env.shot_view import _CHECKED_SHOT_OUTLINES
+    assert _CHECKED_SHOT_OUTLINES == {"_Impassable_OvalUnitsOnly"}
+
+
 @pytest.mark.parametrize("outline", [
     "ChallengeSwitchBase", "ElysiumDestructiblePillarC", "PhalanxTrap",
     "_Impassable_Tile64IsoUnitsOnly",

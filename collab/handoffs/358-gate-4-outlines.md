@@ -1,6 +1,6 @@
 # 358: shots that fly on through outlines on the map
 
-Status: IMPLEMENTED OFFLINE, awaiting independent review and live check
+Status: BUILT, reviewed by a Claude session (merge after fixes, taken); second review by a fresh Codex session to come
 
 Owner: Codex
 
@@ -73,11 +73,16 @@ Counted a hit only when the changed replay restored a row before contact that th
 
 All six were ballistas in `C_Combat14` and gained a row at least 0.3 s before contact. The log charged 8 actual HP for the live131 hit. The effect is concentrated in one room, with six restored warnings in 13 sessions.
 
-## Proposed live check
+## Live check (changed after the first review)
 
-Use the affected ballista hits per visit to `C_Combat14` with a ballista launch. The replay baseline was six hits in ten visits, or 0.6 a visit, for the shots that gained warning. Over 20 such visits, pass at six affected hits or fewer and revert at 12 or more. Continue observing between those marks. Use all hits from the affected trajectories in this count, including any that already had an early row. Record HP and the warning lead time separately.
+- Revert on any row that is confirmed after its shot's logged death.
+- Position: 50 deaths of ballista bolts that went on past an oval, 20 of them away from the hero: median error at most 40 units and 90th percentile at most 80.
+- One clip in which such a bolt is seen where its row says.
+- Observed only, no verdict: HP lost to a ballista bolt whose path crosses an oval, for each visit to `C_Combat14` with a launch (base: six hits, 108 HP, in ten visits, which took 13 sessions). Twenty visits would take about 26 sessions, and unchanged code would reach the first draft's revert mark about half the time.
 
-Require zero added rows after a logged death, and revert on any confirmed example. For position accuracy, collect 50 continued ballista deaths including 20 away from the hero, with median at most 40 units and p90 at most 80. Check ten continued bolts in the clips, with at least nine drawn within 100 units of the estimate. No new live session or clip check was run for this change.
+## How far the evidence goes
+
+115 of the 132 clear passages and 25 of the 27 held-out shots come from the same two ballistas in `C_Combat14`; the others are in `B_Combat01` and `B_Combat22`. The held-out sessions are new, the places are not. The maps hold 392 ovals in 29 rooms: for most of them "never" rests on the game's data alone.
 
 ## Verification and artefacts
 
