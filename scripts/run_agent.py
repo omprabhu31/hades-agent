@@ -29,6 +29,7 @@ from agent.env.observations import WEAPON_NAMES
 from agent.env.combat import (
     DEATH_DEFIANCE_GRACE_S, EnemyProgress, death_defiance_pending, hero_damage, step_limit,
 )
+from agent.env.lightning import cue_box, in_box
 from agent.input import Action, Controller
 from agent.input.controller import InputOverride, InputStopped
 from agent.input.quartz import FocusUnavailable, GameWindowNotFound, QuartzBackend, focus_game, hid_idle_seconds
@@ -36,7 +37,7 @@ from agent.input.watchdog import CombatInputWatchdog
 from agent.macro import planner, styx
 from agent.macro.broker import HALL, MARKET, broker_budget, buy_titan_blood
 from agent.macro.contractor import buy_work_orders
-from agent.macro.driver import Macro, collectable_pickups, is_ware
+from agent.macro.driver import TALK_RING_MOVED, Macro, collectable_pickups, is_ware
 from agent.macro.house import SPEARPOINT, equip_keepsake, gift_nectar, talk_to
 from agent.macro.house_route import HouseVisits, HudWait, gift_done, mirror_done, rack_done, ready_for_action, talk_done
 from agent.macro.mirror import spend_darkness
@@ -114,6 +115,7 @@ STYX_VISIT_S = 600.0
 PEACE_WAIT_S = 45.0  # no fight in Hades' room by then: look for him, as in a story room
 BOAT_ROOM_S = 900.0  # the boat home rows through its credits without any input
 MAX_DOOR_FAILURES = 6  # per room, before the run stops itself
+NPC_SETTLES_S = 0.5  # a character who has moved stands so long before he is approached again
 MAX_STORY_APPROACHES = 12  # character approaches per locked story or fought room before the run stops itself
 STORY_LAST_LOOK_S = 2.0  # after the last of them, before the escape is given up
 DOOR_IDLE_RETRY_S = 2.0  # fresh, stationary room observations after a door press
@@ -740,6 +742,10 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
         failed_doors = 0
         first_door_refusal = None
         tried_npcs: dict = {}
+        npc_places: dict = {}  # character id -> where he stood at the first approach in this room
+        npc_renewed = None  # the fought room whose approaches were given once more
+        npc_again = None  # the character who had moved
+        npc_still: dict = {}  # character id -> where he stands now and since when, once the approaches are spent
         npc_cap_logged = None  # the fought room whose approach cap was reported
         rec.start_capture()  # one capture for the whole run, before the House exit (review)
         budget_room = None  # the room being finished after the episode or time budget was used
@@ -1620,6 +1626,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         key = (room.get("name"), room.get("depth"), runs_started)
                         if key not in tried_npcs:
                             tried_npcs.clear()  # a new room: nobody tried yet
+                            npc_places.clear()
+                            npc_still.clear()
                         tried = tried_npcs.setdefault(key, {})  # character id -> approaches made
 
                         def rank(n):
@@ -1656,6 +1664,29 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                     if give_up_run(o):
                                         continue
                                 break
+                            # Thanatos teleports about 5 s after his contest: all
+                            # twelve were spent where no way led to him, and the
+                            # hero stood until the watchdog (live137, handoff 374).
+                            # Given again once only, so not while he still walks.
+                            clock = time.monotonic()
+                            for n in npcs:
+                                at = n["x"], n["y"]
+                                if npc_still.get(n.get("id"), (None,))[0] != at:
+                                    npc_still[n.get("id")] = at, clock
+                            # Only one drawn where he now stands: nobody sees more.
+                            moved = next((n for n in npcs if n.get("id") in npc_places
+                                          and (n.get("usePrompt") or in_box(cue_box(None, o.get("view")), (n["x"], n["y"])))
+                                          and math.dist(npc_places[n["id"]], (n["x"], n["y"])) > TALK_RING_MOVED
+                                          and clock - npc_still[n["id"]][1] >= NPC_SETTLES_S), None)
+                            if npc_renewed != key and moved:
+                                print(label + ": the character has moved; approaching again", flush=True)
+                                _run_log(rec, "stalls", event="talk_renewed", room=room.get("name"),
+                                         depth=room.get("depth"), approaches=sum(tried.values()),
+                                         before=npc_places[moved["id"]], after=(moved["x"], moved["y"]))
+                                npc_renewed, npc_cap_logged = key, None
+                                npc_again = moved["id"]
+                                tried.clear()
+                                continue
                             # A fought room: stop approaching and leave the stop
                             # to the room watchdog, which can give up the run and
                             # keep the batch going (lead review of a8c75b5, task 142).
@@ -1665,7 +1696,10 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                 npc_cap_logged = key
                             time.sleep(0.2)
                             continue
-                        npc = min(npcs, key=rank)
+                        # The second round is for the one who moved.
+                        again = [n for n in npcs if npc_renewed == key and n.get("id") == npc_again]
+                        npc = min(again or npcs, key=rank)
+                        npc_places.setdefault(npc.get("id"), (npc["x"], npc["y"]))
                         print(label + ": approaching character", npc.get("id"), flush=True)
                         if (room.get("name") == PATROCLUS_ROOM and not macro.nectar_given
                                 and known_keepsakes is not None and SPEARPOINT not in known_keepsakes):

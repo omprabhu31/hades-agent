@@ -30,12 +30,26 @@ SLOT_TOLERANCE = 0.015
 SLOT_MIN_GAP = 0.12
 
 
+# Vision takes some capitals of the menus' font for one another: "CIVE UP" for
+# GIVE UP and "OUIT" for QUIT on live137's pause menu, and once a Cyrillic O.
+_LOOKALIKES = str.maketrans("GQ0\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0425", "COOABEKMHOPCTX")
+
+
+def _shape(text):
+    return re.sub(r"[^A-Z0-9]", "", text.upper().translate(_LOOKALIKES))
+
+
 def menu_target(rows, screen, slot):
     """Find a button only when its surrounding menu labels also match."""
-    labels = [(re.sub(r"[^A-Z0-9]", "", label.upper()), x, y) for label, x, y in rows]
+    labels = [(_shape(label), x, y) for label, x, y in rows]
 
     def find(label, left, right):
-        return next(((x, y) for text, x, y in labels if text == label and left < x < right), None)
+        return next(((x, y) for text, x, y in labels if text == _shape(label) and left < x < right), None)
+
+    def button(label, left, right, height):
+        """A button to be clicked: read once only, and at its own height."""
+        found = [(x, y) for text, x, y in labels if text == _shape(label) and left < x < right]
+        return found[0] if len(found) == 1 and abs(found[0][1] - height) < 0.03 else None
 
     pause = find("PAUSED", 0.35, 0.65)
     if not pause and (rest := find("AUSED", 0.35, 0.65)):
@@ -48,17 +62,17 @@ def menu_target(rows, screen, slot):
                         for label in ("CONTINUE", "SETTINGS", "CONTROLS", "DISPLAY", "GIVEUP", "QUIT"))]
         # Give Up must be read once only: it is the one to be clicked.
         if (not pause and all(menu) and all(a[1] < b[1] for a, b in zip(menu, menu[1:]))
-                and sum(text == "GIVEUP" for text, _, _ in labels) == 1
+                and sum(text == _shape("GIVEUP") for text, _, _ in labels) == 1
                 and not any(text in ("OK", "CANCEL") for text, _, _ in labels)):
             pause = rest
     paused = pause and find("CONTINUE", 0.35, 0.65)
-    dialog = any(text.startswith("GIVEUP") and text.endswith("RETURNTOMAINMENU")
+    dialog = any(text.startswith(_shape("GIVEUP")) and text.endswith("RETURNTOMAINMENU")
                  and 0.35 < x < 0.65 for text, x, _ in labels)
     slots = find("CHOOSEASAVESLOTTOBEGIN", 0.35, 0.65)
     if screen == "pause" and paused and not dialog:
-        return find("GIVEUP", 0.4, 0.6)
+        return button("GIVEUP", 0.4, 0.6, 0.595)
     if screen == "confirm" and dialog:
-        return find("OK", 0.28, 0.47)
+        return button("OK", 0.28, 0.47, 0.522)
     if screen == "title" and not slots:
         if find("HADES", 0.1, 0.4) and find("OPTIONS", 0.04, 0.18) and find("QUIT", 0.04, 0.18):
             return find("PLAY", 0.04, 0.18)
@@ -70,7 +84,8 @@ def menu_target(rows, screen, slot):
         if paused:
             return "pause menu"
     if screen == "slot" and slots and slot in (2, 3, 4):
-        return _slot_target(labels, slot)
+        # The cards are read to the letter: a save must not be taken for another.
+        return _slot_target([(re.sub(r"[^A-Z0-9]", "", label.upper()), x, y) for label, x, y in rows], slot)
     return None
 
 

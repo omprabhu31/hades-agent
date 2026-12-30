@@ -386,3 +386,32 @@ def test_a_story_room_that_stays_locked_costs_the_escape_and_not_the_batch(batch
     assert recovered == [("C_Story01", 31)] and started  # back in the House he sets out again
     assert len(talks) == run_agent.MAX_STORY_APPROACHES
     assert [f["event"] for name, f in batch.logs if name == "stalls"] == ["talk_give_up", "stall_recovery"]
+
+
+@pytest.mark.parametrize("text", ["GIVE UP", "CIVE UP", "CIVEUP"])
+def test_give_up_is_found_in_vision_s_own_misreadings(text):
+    """As read from live137's menus; its Give Up was "not visible" to the recovery."""
+    menu = [("PAUSED", .5, .317), ("ContInuE", .501, .379), ("SETTINGS", .501, .427), ("CONTROLS", .501, .474),
+            ("DISPLAY", .501, .523), (text, .501, .595), ("OUIT", .502, .645)]
+    assert stall_recovery.menu_target(menu, "pause", 2) == (.501, .595)
+    assert stall_recovery.menu_target([("AUSED", .5, .317), *menu[1:]], "pause", 2) == (.501, .595)
+    assert stall_recovery.menu_target(menu, "unwind", 2) == "pause menu"
+
+
+@pytest.mark.parametrize("title", ["GIVE UP e RETURN TO MAIN MENU", "CIVE UP & RETURN TO MAIN MENU"])
+@pytest.mark.parametrize("button", ["OK", "\u041eK", "0K"])
+def test_the_dialog_is_found_in_vision_s_own_misreadings(title, button):
+    dialog = [(title, .5, .317), (button, .38, .526), ("CANCEL", .626, .524), ("CIVEUP", .5, .598)]
+    assert stall_recovery.menu_target(dialog, "confirm", 2) == (.38, .526)
+    assert stall_recovery.menu_target([*dialog, ("PAUSED", .5, .3), ("CONTINUE", .5, .38)], "pause", 2) is None
+
+
+@pytest.mark.parametrize("menu, screen, other", [
+    (0, "pause", ("CIVE UP", .5, .645)), (0, "pause", ("GIVE UP", .5, .38)), (1, "confirm", ("0K", .38, .45))])
+def test_a_button_read_twice_or_elsewhere_is_not_clicked(menu, screen, other):
+    """Loose reading must not choose between two rows, nor take another button's place (review of 374)."""
+    rows = [("PAUSED", .5, .31), ("CONTINUE", .5, .38), ("GIVE UP", .5, .595)] if menu == 0 else MENUS[1]
+    assert stall_recovery.menu_target(rows, screen, 2)
+    assert stall_recovery.menu_target([other, *rows], screen, 2) is None
+    button = "GIVE UP" if menu == 0 else "OK"
+    assert stall_recovery.menu_target([other, *(row for row in rows if row[0] != button)], screen, 2) is None
