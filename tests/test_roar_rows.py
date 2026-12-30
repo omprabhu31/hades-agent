@@ -119,9 +119,10 @@ def test_only_in_the_plain_box_and_only_after_a_tenth_of_a_second_there(grid):
     assert seen_at and seen_at[0] >= entered + 0.1 - 1e-6
 
 
-@pytest.mark.parametrize("trait", ["SlowProjectileTrait", "DemeterWeaponTrait"])
-def test_no_row_with_a_boon_it_was_not_checked_with(grid, trait):
-    assert not any(Game(roar(), traits=[{"name": trait}]).until(12.5).values())
+@pytest.mark.parametrize("trait, given", [("SlowProjectileTrait", False), ("DemeterWeaponTrait", True)])
+def test_rows_with_a_boon_that_slows_only_where_that_was_checked(grid, trait, given):
+    # Her other boons do not slow the waves (handoff 357); this trait does.
+    assert any(Game(roar(), traits=[{"name": trait}]).until(12.5).values()) is given
 
 
 def test_no_row_for_the_main_heads_roars_though_their_waves_have_the_same_name(grid):
