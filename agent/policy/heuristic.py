@@ -11996,12 +11996,16 @@ class HeuristicPolicy:
             if ident is None or self._cue_view.lost_sight(ident):
                 continue
             since = self._spear_view[ident] = before.get(ident, now)
+            watched = ident in before  # else its last pose may have been broken off out of view
             pose, spear, elite = enemy.get("windup") or {}, self._spears.get(ident), "Elite" in enemy["name"]
             if spear is not None:
                 spear.place = origin
             if pose.get("name") not in (_SPEAR_LEAP, _SPEAR_THRUST) or enemy.get("angle") is None:
                 if spear is not None:
                     self._spear_let_go(ident, spear)
+                    if not watched:  # still a threat, but it starts no chain
+                        self._spear_next.pop(ident, None)
+                        spear.last = True
                 continue
             if pose.get("late"):
                 continue  # it began out of view: when it hits he can't tell
@@ -12011,8 +12015,10 @@ class HeuristicPolicy:
                 if spear is not None:
                     self._spear_let_go(ident, spear, start)
                     spear = self._spears.get(ident)
+                    if not watched:
+                        self._spear_next.pop(ident, None)
                 if pose["name"] == _SPEAR_THRUST:
-                    chained = spear is not None and not spear.last and start - spear.hits < _SPEAR_NEXT + 0.3
+                    chained = watched and spear is not None and not spear.last and start - spear.hits < _SPEAR_NEXT + 0.3
                     nth, until = self._spear_next.get(ident, (1, 0.0))
                     nth = spear.nth + 1 if chained else nth if now <= until else 1
                 else:
@@ -12095,6 +12101,7 @@ class HeuristicPolicy:
     def _spear_lines(self, obs, position, root) -> list:
         """Unit vectors along the attacks of Longspear Shades that he should be crossing."""
         now, lines, self._leap_out = self._game_now, [], None
+        first = math.inf
         for spear in self._spears.values():
             distance = math.dist(position, spear.origin)
             if not 1 < distance <= (_SPEAR_REACH if spear.nth else _LEAP_TO + _LEAP_BLAST[0]):
@@ -12117,7 +12124,8 @@ class HeuristicPolicy:
                 line = math.cos(math.radians(spear.angle)), -math.sin(math.radians(spear.angle))
                 lines.append(line)
                 side = line[0] * (position[1] - spear.origin[1]) - line[1] * (position[0] - spear.origin[0])
-                if abs(side) > 1:  # the near way out
+                if abs(side) > 1 and spear.hits < first:  # the near way out, of two the one that hits first
+                    first = spear.hits
                     self._leap_out = -line[1] * math.copysign(1, side), line[0] * math.copysign(1, side)
             elif crossing:  # the third will turn to him first
                 lines.append(((spear.origin[0] - position[0]) / distance, (spear.origin[1] - position[1]) / distance))

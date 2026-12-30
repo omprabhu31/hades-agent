@@ -1,5 +1,5 @@
 # 378: The spear Shades' thrusts
-Status: REVIEWED once, fixes in (not reviewed again); live check open
+Status: DONE, reviewed by a Claude session and a fresh Codex session (merge after fixes, taken by the lead); live check open
 Owner: Claude (subagent)
 ## Goal
 Fewer hits by the thrusts of Elysium's spear Shades (ordinary and elite), without a slower fight.
@@ -71,10 +71,16 @@ Together 57 of 756 thrusts (7.5%), 724 HP. 221 had 31 of 234 before its rule and
 - Two or more spears at once share one dash and one way out (the near side of the last one looked at).
 - Skipped decisions (0.33 s between two looks in two hits of live128) can miss the dash's moment.
 - The leap costs as much as any of the four thrusts (35 of 222, 294 HP) and is untouched; 221's mark for it was 0.10.
-- In the model he stands in other drawn dangers more often on live124 to live127 (17 looks against 9), less on the others (91 against 115).
+- In the model he stands in other drawn dangers more often on live124 to live127 (17 looks against 9), less on the others (95 against 115).
 - **Demeter's Chill** stretches the poses, and the rule's clock does not know it. Without a turn, first thrusts came 0.65 to 0.89 s after the pose began in 9 launches and seconds after 0.36 to 0.45 s in 6 (`chill.py`; live130, live133, live134, live135; none in the five sessions without her). That Chill is the reason is inferred from this.
 - What the change does to the length of fights is not measured.
 ## Review (Claude session, of `5abb2c69`: merge after fixes) and what was done
 - **Late launches after a turn**: taken. A pose that has turned is no longer expected to turn again. That line alone cured live133 5346.74 and live136 1565.87, not live135 6088.21 (still 0.14 s late): there the Shade was out of view as it turned, and the turn was counted as at most 0.15 s old. It now counts from his last look at it. All three are within 0.04 s at the last look before the launch (`turned.py`).
 - **Surviving mutations** (`which.py`; what-if on seven sessions, old 122 hits, with the code 74): the first thrust's crossing without a dash matters (85 without it) and has a test now. The other three make no difference beyond the model's noise and are removed: `slack` in the held test (73; 13 of 9,993 recorded decisions), the shorter guard with a dash ready (77; 3), no dash for a first thrust if his step takes him out (75; 1).
 - After all this the what-if gives the same totals as before (79 and 20); third thrusts 28 instead of 24, the others 51 instead of 55.
+
+## Second review (a fresh Codex session, 30 December)
+- An elite that left the picture in its first thrust's pose and came back without one went on with the chain, though he had not seen whether that thrust was finished. Now it stays a threat until its time is over and starts no chain (tested, not re-reviewed; mended on 379's branch).
+- This file gave 95 and 91 looks in other dangers: 95 is the final form's, 91 an earlier one's.
+- The what-if with 379 and both fixes, live128 to live138: 76 of 756 thrusts hit (79 before the fixes), swings 335, dashes 378, looks in other dangers 91.
+- Open: damage dealt was not measured, only swings and casts.

@@ -1,5 +1,5 @@
 # 379: The spear Shades' leap
-Status: REVIEWED once (merge after fixes), fixes in (section 7), not reviewed again; live check open. Stands on 378 (`5704a2ea`)
+Status: DONE, reviewed by a Claude session and a fresh Codex session (merge after fixes, taken by the lead); live check open
 Owner: Claude (subagent)
 ## Goal
 Fewer hits by the leap of Elysium's spear Shades (`ShadeSpearTouchdown`): 35 of 222, 294 HP in live128 to live138. Thrusts, swings, casts and dashes no worse.
@@ -112,3 +112,7 @@ Only rooms `C_`. Hits: `extract.py`, `base.py LIVE`. Held poses: `state.py LIVE 
 - Held poses with nothing pressed: 8 of 59, as before.
 - Recorded looks (`clock2.py`): the hit is over 0.1 s off in 67 of 620 looks of the last half second (378: 16 of 620). 311 of 19,136 decisions differ from 378's.
 - Tests: `tests/test_longspears.py` 56 passed (7 cases new; two of 379's own had the latest moment built in and were changed). Eleven mutations, five of them the parts of section 3, each fail at least one test (`mut.sh`). 21 other files passed one by one, pyflakes clean on both files. **The full suite was not run.**
+
+## Second review (a fresh Codex session, 30 December)
+- With two leaps under way and no dash, the way out was that of the one looked at last, not of the one that hits first. Now it is the first to hit, in either order (tested, not re-reviewed).
+- The what-if with both fixes, live128 to live138: 28 of 211 leaps hit, as before them; swings 171, dashes 184.

@@ -7,6 +7,7 @@ from agent.env.actions import ATTACK, DASH, IDLE
 from agent.env.navigation import combat_direction
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
+from agent.policy.heuristic import _Spear
 
 LEAP, THRUST = "ShadeSpear_LeapPreAttack", "ShadeSpear_PreAttack"
 BESIDE = {"id": 9, "name": "ShadeShieldUnit", "x": 120, "y": 0, "los": True, "angle": 180}
@@ -566,3 +567,27 @@ def test_he_dashes_from_a_first_thrust_though_his_walk_would_clear_it():
         spear.nth, spear.hits, policy._previous_button = nth, policy._game_now + 0.2, IDLE
         assert policy._protective_dash_ready
         assert policy._dash_through_spears(scene, (0.0, 70.0), out, IDLE)[1] == button
+
+
+@pytest.mark.parametrize("order", [(1,), (1, 2), (2, 1)])
+def test_of_two_leaps_he_leaves_the_one_that_hits_first(order):
+    policy = HeuristicPolicy(infer_stalls=False)
+    act(policy)
+    policy._game_now, policy._dash_wait, policy._dash_at = 1.0, 99, math.inf
+    leaps = {1: _Spear(0, 0.4, 1.2, 0.95, (390, -180), 180, True, (390, -180)),
+             2: _Spear(0, 0.95, 1.805, 1.0, (390, 180), 180, True, (390, 180))}
+    policy._spears = {ident: leaps[ident] for ident in order}
+    obs = {"hero": {"x": 0, "y": 0}, "room": {"name": "C_Combat05", "depth": 30}}
+    move, _ = policy._cross_bow_lines(obs, (0, 0), 0, IDLE, None)
+    assert move and not policy._under_spear(leaps[1], [540 * 0.15 * part for part in combat_direction(move - 1)])
+
+
+@pytest.mark.parametrize("away, nth", [(False, 2), (True, 1)])
+def test_a_first_thrust_whose_end_he_did_not_see_starts_no_chain(away, nth):
+    policy = HeuristicPolicy(infer_stalls=False)
+    rest(policy, 1.3, x=880)
+    thrust(policy, 0.6, x=880)
+    act(policy, shade(1500 if away else 880, elite=True))
+    act(policy, shade(880, elite=True))
+    act(policy, shade(880, pose=THRUST, elite=True, angle=180))
+    assert policy._spears[1].nth == nth
