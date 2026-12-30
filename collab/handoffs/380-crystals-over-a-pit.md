@@ -1,5 +1,5 @@
 # 380: a Snakestone out over a pit
-Status: IN PROGRESS
+Status: IN PROGRESS (implemented, to be reviewed)
 Owner: Claude (implementer), Claude lead
 ## Goal
 A Snakestone that hangs over a pit, beyond the reach of his sword, no longer stays alive for most of a minute while its beams burn him.
@@ -22,3 +22,49 @@ Fights with anything his sword can reach stay as they are.
 ## Hard rules that matter
 Only what is on screen (hard rule 5): the policy reads `obs`, never `info`. A crystal out of the picture is where he last saw it. A stone's place only while it is drawn or remembered from when it was.
 ## Report
+Implemented on `fix/380-crystals-over-a-pit`; not reviewed, not tried in the game. Scripts and `notes.md`: `runtime/analysis/380/`.
+
+### Causes (recorded inputs replayed through the policy, `why.py`)
+1. **He does not fetch.** `_fetch_stone` (285) gives up while any fan is out (390 of 456 decisions at 2592 to 2648, 216 of 373 at 5139 to 5178), takes only stones in the picture on a straight clear line, and none beyond 735 units. The way round to the three stones was about 2,000.
+2. **He throws into the pillar base.** `can_cast` asks for range and fuses, not for walls (only on maps with lava does it). The line to both crystals was blocked by the map the whole time he stood there.
+3. **He holds two stones.** A throw needs 550 units or less; he stood at 566 to 1,141. The approach (`CombatApproach.move`) looks only for a place to swing from, finds none (`no_route`) and falls back to pacing. Nothing walks him to a place to throw from.
+
+### Claims of the handoff that do not hold
+- "Two of them on cells the planner does not have, one on a cell it has" is the wrong way round: `grid.cells` are the cells he can NOT stand on. All three stones could be had.
+- "Its three stones fell into the pit" is right, but they first stuck in the crystal for about 15 s and came back after 25 more. Nothing could have been thrown sooner: of that stand's 40 s the change can save health, not time.
+- **"His sword cannot reach any of them" was true for only 37 s of the first long stand.** From about 2630 crystal 3 hung 215, later 175 units from floor he can walk to. He did not go there, because the target is the nearest crystal, and that was the unreachable one. This is the larger rest of the problem. Left alone, since fights with anything the sword can reach were to stay as they are. Proposal: where only Snakestones are left, choose the target among those within reach first.
+
+### Change
+- `agent/policy/far_crystals.py` (new), `FarCrystals`: `out_of_reach` (only `HeavyRangedForked` and its elite in the fight, and no cell of his floor within 240 of any) and `way`, the shortest way over the map's floor: with a stone in hand to a place 300 to 530 from a crystal with a clear line; else to a stone that will still lie there when he arrives; else to where no beam gets (`beam_stopped` or beyond reach).
+  No nearer for 1.5 s, or 45 s of waiting: the ordinary approach has 6 s.
+- `agent/policy/heuristic.py`, `_to_far_crystals` (14168), called in `_choose_combat` (15121) after `_cross_pit`: a throw at once where the line is clear, the weakest crystal first; else a checked step along the way. `_plain_approach` (12330) knows this walk as no dodge, so `_out_of_fans` replaces it as it does any approach.
+- Rooms cut in two by a pit (`styx.PITS`) are left to 261. Information: `obs` after `LastSeen`, and `StoneFetch.floor`; no `info`.
+- A clear line is `attack_clear`: 112 of 135 recorded throws at Snakestones hit where it says so, 4 of 31 where it does not (`throws.py`, six sessions).
+
+### Checks
+- `tests/test_far_crystals.py`: 26 passed (the four points, mirrored too; the sword's reach; another enemy; beams first; a crystal out of the picture; patience). `test_snakestones` 76, `test_fetch_stones` 45, `test_pits` 27, `test_over_pits` 32 passed. pyflakes and `git diff --check` clean. Full suite not run.
+- Replay (`replay.py`), Temple rooms: live127, 131, 134, 136, 138: 17,573 decisions, none changed. live139: 366 of 7,305 changed, all in the two visits of D_Combat02 with such stands: 267 in a stand, 11 within a second of one, 88 later in the visit
+  (while the rule rests, because the recorded hero does not go where it sends him, and from the approach's memory after it). With the rest switched off (`-p`, run before the last change to the waiting limit) 623 changed, 571 in a stand, 17 within a second, 35 later.
+- Time for a decision, p50 / p95 / p99 in ms, live139: 0.34 / 5.59 / 9.35 before, 0.35 / 5.71 / 8.99 now; those of the rule 2.34 / 6.14 / 8.84, at most 13.2.
+
+### What if (`whatif.py`; a sum over the real map, no measurement)
+Assumed: crystals stay put, 0.17 a throw (second visit 0.10), 0.5 s a throw, 225 to 290 units/s, three stones; a stone comes back 40 s after the throw from the pit, or 15 s and 350 units from floor.
+
+| Stand | recorded | stones fall in the pit | stones fall on floor |
+|---|---|---|---|
+| First, from 2592.5, a throw hurts one crystal | 55.5 s | 111 to 120 s | 64 to 73 s |
+| First, a throw hurts both, as two throws at 2628 to 2632 seem to have | 55.5 s | 55 to 79 s | 31 to 56 s |
+| Second, from 5138.8 | about 40 s | 39 s | 39 s |
+
+**So it does not show that the crystals die much sooner.** The first throws come after about 14 s instead of 36, but then the stones set the pace. The third long stand (crystal 7, from 5206) had other enemies in the fight: the rule is off there. What it should save is health, up to the 146 HP lost in such stands, out of the 454 in the two visits.
+
+### Live check (`stand.py LIVE`, `pit.py LIVE`)
+Base, live118 to live139 (22 sessions, `base.txt`): such stands in one session only, two of them, 78 s, 146 HP to forked beams (1.9 a second), 17 of 24 throws without a clear line. Crystals over a pit for more than 12 s: 8 (live118, 124, 127 one each, live131 two, live139 three).
+- Pass, over the next three stands of 5 s or more: at most 0.9 HP a second, at most one throw in ten without a clear line, no stand over 60 s.
+- Revert: he dies in such a stand, one lasts over 90 s, or the three cost more than 1.9 HP a second.
+- It is rare, so this can take many sessions.
+
+### Uncertain
+- Whether the shelter the map gives is real; 320 found walls that are none, and `beam_stopped` leaves out those known.
+- Waiting under cover for up to 45 s is new. If a stone comes back later than that, he paces for 6 s and hides again.
+- A throw's place is as good as the map: a pillar it does not have would still take his stones.
