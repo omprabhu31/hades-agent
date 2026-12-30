@@ -3,10 +3,10 @@
 A mark strikes once, about its fuse after the launch. While Theseus is slowed by
 the hero's boons of Demeter it comes later: 0.76 s in his ordinary state, 0.85 with
 her full Chill and up to 0.90 with a second slowdown (184 marks of live130 and
-live133). The bridge takes the row away at the fuse, but the ring stays on the
-ground until it strikes, so `GodMarks` remembers it. How far he is slowed is not
-known here: with such a boon a strike may come at any time from the fuse to the
-latest one measured."""
+live133; a Heroic one, not met yet, is reckoned at up to 0.915). The bridge takes
+the row away at the fuse, but the ring stays on the ground until it strikes, so
+`GodMarks` remembers it. How far he is slowed is not known here: with such a boon
+a strike may come at any time from the fuse to the latest of these."""
 
 import math
 
@@ -15,7 +15,7 @@ from agent.env.observations import unit_position
 
 EARLY = 0.02  # before the fuse: by 0.017 s at most in 240 strikes of three sessions
 LATE = 0.02  # after it: by 0.013 s while nothing slows him
-LATE_CHILLED = 0.15  # by 0.148 s with her boons
+LATE_CHILLED = 0.17  # by 0.148 s with her boons, and by 0.156 to 0.165 s reckoned for a Heroic second slowdown
 SURE = 0.5  # what a mark that may strike him counts at the least (`Marks.strikes`)
 _TICK = 0.04  # a strike's time is looked at in steps no longer than this
 BODY = 15.0  # the hero's body reaches a little beyond its ground point

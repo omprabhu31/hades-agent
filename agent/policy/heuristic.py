@@ -3172,6 +3172,7 @@ class HeuristicPolicy:
         self._shield_spins: dict[int, _ShieldSpin] = {}
         self._chills = False  # he holds a boon of Demeter's
         self._god_marks, self._marks = GodMarks(), None  # of Theseus' god: all he remembers, and those in reach
+        self._bull_answer = None  # the walk that `bull_plan` gave as this decision's action
         self._marks_chilled = self._marks_unknown = False  # what his boons do to their time
         self._shield_rests: dict[int, float] = {}  # until when a pose is left over from the last attack
         self._raker_chains: dict[tuple, _RakerChain] = {}
@@ -4295,6 +4296,7 @@ class HeuristicPolicy:
             self._on_bank(position)
         self._narrow_stuck_bank(raw_obs, position)
         self._sword_opening = None
+        self._bull_answer = None
         self._see_god_marks(raw_obs, position)
         movement, button, aim = chosen_action = self._choose(raw_obs, hero, hud, position)
         planned_pulse = (movement, button) if self._following_approach and self.approach_pulse else None
@@ -4534,7 +4536,7 @@ class HeuristicPolicy:
                 dodging |= (movement, button) != meant  # no Call now
             elif (not self._call_protected and not off_spears and not self._throw_due
                   and not (self._bull_due or self._rush_near or self._spin_due)
-                  and not (self._bull_near and self._bull_sweep is not None)  # `bull_plan` has heeded them
+                  and self._bull_answer != (movement, button)  # `bull_plan` chose this one and has heeded them
                   and self._marks is not None and self._marks.near):
                 # In the way of something else he walks out of that one no slower,
                 # and keeps the dash for it, as he does beside Asterius before a swing.
@@ -11145,6 +11147,7 @@ class HeuristicPolicy:
                 if found:
                     self.reflex_movement = self._ranged_walk = True
                     self._ranged_walk_check = lambda choice: choice == way_out or walk_clear(choice)
+                    self._bull_answer = way_out, IDLE
                     return way_out, IDLE, aim
             if clear:
                 move = max(clear, key=lambda move: heading_rank(move, clear[move]))
@@ -12790,10 +12793,17 @@ class HeuristicPolicy:
         def other(move):
             return (over if refused is None else refused) if check_walk is not None and not check_walk(move) else 0
 
-        steps = {move: cost(leg(position, move, 0.05), _WRATH_LEG, along=move) + other(move) for move in range(1, AIM_SECTORS + 1)
-                 if (move not in self._failed_moves and not self._enters_shot(position, move)
-                     and self._touchdown_step_safe(position, move, IDLE)
-                     and self._heading_clear(obs, position, move, stride, fuses, (), ()))}
+        steps = {}
+        for move in sorted(range(1, AIM_SECTORS + 1), key=turn):
+            if (move in self._failed_moves or self._enters_shot(position, move)
+                    or not self._touchdown_step_safe(position, move, IDLE)
+                    or not self._heading_clear(obs, position, move, stride, fuses, (), ())):
+                continue
+            worse = other(move)
+            # Not played out if it can't be taken anyway: the look at the map is the dear part.
+            steps[move] = worse if worse > meant else cost(leg(position, move, 0.05), _WRATH_LEG, along=move) + worse
+            if not steps[move]:
+                break  # none can be better
         best = min(steps, key=lambda move: (steps[move], turn(move)), default=0)
         least = min(meant, steps[best]) if best else meant
         dash = 0

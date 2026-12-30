@@ -6,6 +6,7 @@ import pytest
 
 from agent.env.actions import ATTACK, DASH, IDLE
 from agent.env.lightning import THESEUS_STRIKES, VISIBLE_AGE, visible_lightning
+from agent.env.shot_view import unmeasured_slow
 from agent.env.navigation import combat_direction
 from agent.macro import planner
 from agent.policy import HeuristicPolicy, bull_sweep
@@ -397,11 +398,15 @@ def test_a_mark_cleared_before_its_time_is_forgotten_only_if_he_sees_that(monkey
 def test_no_marks_with_a_boon_whose_slowing_was_not_measured(monkeypatch):
     assert played(monkeypatch, [0.6])[1] != [(0, ATTACK)]
     assert played(monkeypatch, [0.6], [{"name": "SlowProjectileTrait"}])[1] == [(0, ATTACK)]
+    # The second slowdown of a full Chill was measured. A row without a name says nothing.
+    for trait in ({"name": "MaximumChillBonusSlow", "god": "Demeter"}, {"god": "Demeter"}, None):
+        assert played(monkeypatch, [0.6], [trait] if trait else [])[1] != [(0, ATTACK)]
+    assert not unmeasured_slow([None, "SlowProjectileTrait", {"name": "MaximumChillBonusSlow"}])
 
 
 def test_a_dash_must_cover_every_moment_at_which_it_may_strike():
     marks = GodMarks()
-    marks.observe(0, 0.0, [wave(0.60)], chilled=True)  # it comes in 0.13 to 0.30 s
+    marks.observe(0, 0.0, [wave(0.60)], chilled=True)  # it comes in 0.13 to 0.32 s
     chilled = marks.around(0.0, AT, 540.0)
     marks.observe(0, 0.0, [wave(0.60)])
     plain = marks.around(0.0, AT, 540.0)
@@ -409,11 +414,78 @@ def test_a_dash_must_cover_every_moment_at_which_it_may_strike():
     def stands(at):
         return AT
     assert plain.strikes(0, stands, 1.0, (0.05, 0.29)) == 0 < SURE <= chilled.strikes(0, stands, 1.0, (0.05, 0.29))
-    assert chilled.strikes(0, stands, 1.0, (0.05, 0.31)) == 0
+    assert chilled.strikes(0, stands, 1.0, (0.05, 0.33)) == 0
     # The sooner he is out the better, and out for certain is best.
     ways = [chilled.strikes(0, lambda at: (AT[0], AT[1] + 1000 * max(0.0, at - wait)), 1.0) for wait in (0.0, 0.05, 1.0)]
     assert ways[0] < ways[1] < ways[2] == 1
     assert LATE_CHILLED >= 0.148  # live130
+
+
+def beset(monkeypatch, mark, action=(0, IDLE, 0), **state):
+    """His move with this mark drawn when the choice before it left the policy in `state`."""
+    monkeypatch.setattr(planner, "load", lambda *args, **kwargs: None)
+    policy = HeuristicPolicy(infer_stalls=False)
+
+    def choose(*args):
+        for name, value in state.items():
+            setattr(policy, name, value)
+        return action
+    monkeypatch.setattr(policy, "_choose", choose)
+    return tuple(map(int, policy.act({
+        "hero": dict(HERO, hp=100), "hud": {}, "enemies": [], "screen": "InGameUI", "view": VIEW,
+        "room": {"name": "C_Boss01", "depth": 36, "combat": True}, "groundWarnings": [mark]})[:2]))
+
+
+@pytest.mark.parametrize("due", ["_bull_due", "_rush_near", "_spin_due"])
+def test_a_blow_that_is_due_goes_before_the_mark(monkeypatch, due):
+    mark = wave(0.5, y=8860)
+    assert beset(monkeypatch, mark) != (0, IDLE)
+    assert beset(monkeypatch, mark, **{due: True}) == (0, IDLE)
+
+
+@pytest.mark.parametrize("state", [
+    {"_bull_near": True}, {"_stadium_zones": [_RangedZone((6500.0, 8700.0), 400.0)]}], ids=["beside Asterius", "in an attack"])
+def test_the_dash_is_kept_for_what_else_is_on_him(monkeypatch, state):
+    under = wave(0.5)  # too late to walk out of it
+    assert beset(monkeypatch, under)[1] == DASH
+    assert beset(monkeypatch, under, **state)[1] == IDLE
+    # But a walk that gets him out in time is taken.
+    move, button = beset(monkeypatch, wave(0.5, y=8860), **state)
+    assert move and button == IDLE
+
+
+def test_only_a_walk_the_plan_gave_is_left_as_it_is(monkeypatch):
+    """Near Asterius' sweep the plan may have had no say: another attack on him, or his line unknown."""
+    mark, near = wave(0.5, y=8860), {"_bull_near": True, "_bull_sweep": object()}
+    assert beset(monkeypatch, mark, **near, _bull_answer=(0, IDLE)) == (0, IDLE)
+    assert beset(monkeypatch, mark, **near)[0]
+    assert beset(monkeypatch, mark, **near, _bull_answer=(5, IDLE))[0]  # something else replaced it
+
+
+SWING = "MinotaurAttackSwings_PreAttack"
+
+
+def of_a_pair(monkeypatch, x, y, angle, marks, *fired):
+    """Asterius winds up for his pair at (x, y) from the hero, and after 0.7 s, or the `fired` looks, the marks are drawn."""
+    looks = [[bull(AT[0] + x, AT[1] + y, angle=angle, windup={"name": SWING, "ago": tick / 10})] for tick in range(8)]
+    looks += [[bull(AT[0] + x, AT[1] + y, angle=angle, firedAgo=ago)] for ago in fired]
+    return decide(monkeypatch, looks, marks)
+
+
+@pytest.mark.parametrize("x, angle", [(60, 180), (150, 180)])
+def test_his_dash_through_the_swing_does_not_land_in_a_mark(monkeypatch, x, angle):
+    plain = of_a_pair(monkeypatch, x, 0, angle, [])[1]
+    dx, dy = combat_direction(plain[0] - 1)
+    move, button = of_a_pair(monkeypatch, x, 0, angle, [wave(0.4, AT[0] + 300 * dx, AT[1] + 300 * dy)])[1]
+    assert plain[1] == button == DASH and move != plain[0]
+
+
+def test_his_walk_out_of_the_sweep_leads_into_no_mark(monkeypatch):
+    policy, plain = of_a_pair(monkeypatch, 0, 150, 0, [], 0.02, 0.12, 0.22)
+    assert plain[0] and plain == policy._bull_answer
+    dx, dy = combat_direction(plain[0] - 1)
+    policy, other = of_a_pair(monkeypatch, 0, 150, 0, [wave(0.4, AT[0] + 150 * dx, AT[1] + 150 * dy)], 0.02, 0.12, 0.22)
+    assert other == policy._bull_answer != plain and other[0]
 
 
 def test_beside_another_dodge_he_still_leaves_the_mark(monkeypatch):

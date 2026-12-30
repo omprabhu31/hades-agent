@@ -218,8 +218,8 @@ def chilled(traits) -> bool:
 
 def unmeasured_slow(traits) -> bool:
     """Whether a boon on the tray slows Theseus or his marks by an amount that was not
-    measured. The second slowdown of a full Chill was, in live130 (handoff 354)."""
-    return any(_slows(trait) and trait.get("name") != "MaximumChillBonusSlow" for trait in traits or ())
+    measured. The second slowdown of a full Chill was, at Epic, in live130 (handoff 354)."""
+    return any(_slows(trait) and _table(trait).get("name") != "MaximumChillBonusSlow" for trait in traits or ())
 
 
 def _event_key(kind: str, row: dict) -> tuple[str, str]:
