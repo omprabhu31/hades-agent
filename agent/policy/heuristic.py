@@ -808,6 +808,7 @@ _SHIELD_SWING = 0.20  # so long into the pose he may still begin a swing that is
 _SHIELD_CLEAR = 280.0  # from here the punch needs no dash
 _SHIELD_FOLLOW = 0.26
 _SHIELD_SPIN_POSE = 0.05
+_SHIELD_NO_SPIN = 0.08  # a pose drawn for longer is a punch's, also with some Chill
 _SHIELD_REST = 1.5  # after a spin's launch a pose is left over; the soonest new one came after 2.4 s
 _SHIELD_STRIKES = (0.10, 0.20)
 # Chill and the like slow all of it alike (live120: wind-up 0.81, spin 0.39 later, blows 0.14 and
@@ -1910,6 +1911,7 @@ class _ShieldSpin:
     spin: float | None = None
     stopped: bool = False
     slow: float = 1.0  # its time against the usual one
+    guessed: bool = False  # from the spin's own short pose; the punch's was not seen
 
 
 @dataclass(frozen=True)
@@ -5553,6 +5555,13 @@ class HeuristicPolicy:
             fired = enemy.get("firedAgo")
             launch = now - fired if fired is not None else -math.inf
             chain = self._shield_spins.get(key)
+            if (chain is not None and chain.guessed and chain.spin is None and winding
+                    and age is not None and age > _SHIELD_NO_SPIN and launch < chain.punch + 0.1):
+                # A wrong guess: this is a punch being wound up after another
+                # attack. It is followed from its start like any other.
+                del self._shield_spins[key]
+                self._shield_rests.pop(key, None)
+                chain = None
             if chain is not None and chain.punch is None:
                 # A late sighting still needs to last longer than the spin's
                 # own 0.05 s pose before it can be mistaken for a new punch.
@@ -5604,7 +5613,7 @@ class HeuristicPolicy:
                 # can warn us even if the long punch pose was missed.
                 if (not chain.late and age is not None and 0 <= age <= _SHIELD_SPIN_POSE
                         and _SHIELD_FOLLOW - _SHIELD_SPIN_POSE - 0.02 <= began - launch <= _SHIELD_FOLLOW):
-                    chain.punch = launch
+                    chain.punch, chain.guessed = launch, True
                 self._shield_spins[key] = chain
 
         zones, due, last_chance, first, swing_late = [], False, False, False, False

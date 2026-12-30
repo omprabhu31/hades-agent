@@ -1,5 +1,5 @@
 # 385: The elite Shield Shade's spin when the dash is spent
-Status: IN REVIEW
+Status: DONE, reviewed by a fresh Claude session (merge) and a fresh Codex session (merge after fixes, taken); live check open
 Owner: Codex
 ## Goal
 The spin that follows an elite Shield Shade's punch (`ShadeShieldSpin`, `ShadeShieldUnitElite`) hits him clearly less often.
@@ -55,3 +55,8 @@ Broader changes did not earn their place. Delaying certain first-blow dashes to 
 Commands ran under `runtime/analysis/353/run hades-385` with stdin closed. `-m pytest -q -p no:cacheprovider tests/test_shield_spin.py tests/test_ranged_stall_memory.py tests/test_camera_view.py tests/test_unstick.py` passed all 86 tests. Against the base module, the new recovery test failed and the no-visible-launch control passed. `-m pyflakes agent/policy/heuristic.py tests/test_shield_spin.py` and `git diff --check` passed. Offline scripts and outputs are in `runtime/analysis/385/`.
 
 For the live check, use 258's existing near-spin marks, base 13 of 39 in live140 and 31 of 166 in live120 to live139. At 20 near spins the existing pass mark is at most 3 hit and the revert mark is at least 8 hit, or fight time increasing by a quarter. Record distinct punch and spin damage alongside the matching rate, and tag cases where the short pose recovered a missed punch. For those cases, verify that the selected dash protects the follow-up when it executes, and inspect any dash spent on a mistaken recovery. Full-suite verification, independent review and live verification are pending.
+
+### Reviews and what the lead changed
+Both reviews built the same case: another launch of the same Shade, then an ordinary punch wind-up 0.19 to 0.26 s later. The dash went on a spin that never came, and the punch was then ignored. It occurred in none of the 38 such pairs in the two rooms. Now a pose still drawn after 0.08 s turns the guess back into an ordinary punch; the dash already spent stays spent. Lead's change, tested, not reviewed again.
+
+Limits named by the reviews: with a Shade slowed 1.25 times the dash covers only the first of the two blows, and at 1.5 times the recovery does not start. "Two spin blows to zero" is an upper bound: he had ordered a swing one decision before the dash. The model figures of the retained change are in `recovery-270.txt` and `recovery-450.txt`; `model-270.txt` and `model-450.txt` belong to a rejected variant.
