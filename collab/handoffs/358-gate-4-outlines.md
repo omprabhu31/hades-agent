@@ -1,6 +1,6 @@
 # 358: shots that fly on through outlines on the map
-Status: BLOCKED (the user's decision; not merged, on `fix/358-gate-4-outlines`)
-Owner: Claude (lead)
+Status: IN PROGRESS (allowed by the user, 2026-12-30: a short list of kinds, each checked against recorded shots)
+Owner: Codex
 ## Finding
 Gate 4 of `163-visible-shots.md` drops an estimated shot at the first wall polygon of the room map. Some of these outlines stop units, not shots. In C_Combat14 every bolt of two statues crosses one and flies on, and in live131 and live132 four ballista hits (80 HP) came without a row for that reason.
 ## Evidence
@@ -11,3 +11,4 @@ Antigravity's recount (`runtime/analysis/357/review-antigravity/check_through.py
 "First wall polygon" is the wording of the gate that the user approved (`collab/LOG.md`, 23 December). The other widenings of the gates were each the user's decision.
 ## Question for the user
 May an estimated shot go on past an outline that never stops shots in the game (a short list of kinds, each checked against recorded shots, starting with `_Impassable_OvalUnitsOnly`)? It would still end at every real wall and at its logged end.
+**Answer (2026-12-30): allowed, with the checked list.** The branch `fix/358-gate-4-outlines` is an ancestor of main and is superseded; new work on `fix/358-checked-outlines`.
