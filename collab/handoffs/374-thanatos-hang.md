@@ -1,5 +1,5 @@
 # 374: The hang after a contest with Thanatos, and a pause menu that was not read
-Status: BUILT (part 2 reviewed by Codex and a Claude session; part 1 in review)
+Status: REVIEWED (Codex and two Claude sessions: merge after fixes, taken); live check open: leaving a room after a contest with Thanatos
 Owner: Claude (lead); analysis of part 1 by Codex
 ## Goal
 A session does not end because a room hangs, and a room does not hang after Thanatos' contest.
