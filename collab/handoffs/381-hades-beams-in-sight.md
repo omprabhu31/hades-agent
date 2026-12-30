@@ -1,5 +1,5 @@
 # 381: Hades' turning beams with him in sight
-Status: BUILT (first review by a Claude session: merge after fixes, taken; live check open)
+Status: DONE, reviewed by a fresh Claude session and a fresh Codex session (merge after fixes, taken); live check open
 Owner: Claude (a session: analysis, patch), Claude lead
 ## Goal
 Hades' turning beams hit him clearly less often while Hades is in the picture.
@@ -70,3 +70,9 @@ Count casts of beams with at least one beam hit while Hades is in the picture, w
 - **The stalls** cost 42 HP. Over 0.2 s between decisions: 4 times in live138's casts, once each in live125's and live131's, never in the other five fights.
 - **`self._hp or 1.0`** also stands in the times of his other blows (`_wound_up`, `_blows`): with his bar at 0 they are expected a fifth too late. Left, as this handoff is for beams only.
 - Close to Hades, inside 340 units, little has changed: live121's second cast burns 23 and 18 in the model.
+
+## Second review (a fresh Codex session, 30 December)
+Taken by the lead, tested, not re-reviewed:
+- Where the gaps are narrow the room of a beam is cut short, and a beam just behind him, nearer than its own width, no longer called for the dash (360 units out, 30.7 degrees from the facing). The beams as they are now count for that too.
+- The what-if gives the same totals with it: 131 burns at 540 units/s, 569 at 290.
+- Open: what standing nearer to Hades costs in swings, rings and urns shows only live.

@@ -1438,3 +1438,10 @@ def test_the_room_for_the_turning_follows_the_beams_own_rate(hp, rate):
         return zones[0].clearance(at, at) >= 1
     edge = min(59 + 500 * math.radians(rate * 0.15), 0.95 * 500 * math.sin(math.radians(10 if hp <= 0.5 else 15)))
     assert not free(edge - 2) and free(edge + 2)
+
+
+@pytest.mark.parametrize("side", [1, -1])
+def test_a_beam_just_behind_him_where_the_gaps_are_narrow_still_calls_for_the_dash(side):
+    # 9.3 degrees ahead of a beam's line, 360 units out: nearer to it than its width.
+    _, (_, urgent) = beams_out((360.0, 0.0), side * 30.7)
+    assert urgent

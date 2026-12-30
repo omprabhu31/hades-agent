@@ -457,7 +457,8 @@ class StyxFights:
 
             # He walks in good time; the dash is for a beam that is there before his next step.
             zone = swept(max(step, _BEAM_LEAD))
-            urgent = swept(step).clearance(position, position) < 1
+            # `swept(0)`: where the gaps are narrow the room is cut short, and a beam just passed falls out of it.
+            urgent = any(swept(seconds).clearance(position, position) < 1 for seconds in (step, 0.0))
             # Once he has crossed the beam Hades faces along, they all turn back after him: that one needs its
             # room on both sides, or a dash through it lands where it is a moment later.
             facing = [self._zone(attack.place, room(rate * step), ((math.sin(axis), math.cos(axis)),),
