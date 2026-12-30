@@ -1,6 +1,6 @@
 # 355: the dash when Demeter's Chill slows Asterius
 
-Status: DONE, for review (not merged)
+Status: DONE, merged 30 December 2026
 Owner: a Claude session (follows 353; analysis in `runtime/analysis/355/` and `runtime/analysis/353/notes.md`)
 
 ## Goal
@@ -59,9 +59,9 @@ The next session would run both changes, so a pass in group 2 shows 353 and 355 
 Sort each pair by the boons in the tray at that moment, and note whether his wind-up was slowed (first launch over 0.86 s after the start of a long one, over 0.38 of a short one).
 
 1. **No boon of Demeter: 353 alone.** The limits of `353-asterius-sweep.md` apply to these pairs only: end of the sweep, 40 pairs in C_MiniBoss01, pass at 4 or fewer, revert at 8 or more; 80 pairs in C_Boss01, 4 and 9. Its guards as well.
-2. **`DemeterWeaponTrait`: 355.** 30 slowed pairs, both rooms together, all hits by the swings: pass at 5 or fewer, revert 355 at 9 or more. Recorded 12 in 36 before 353; unchanged play passes 4% of the time, the model's rate of 0.11 passes 90%.
-   - Sooner to see: dashes ordered over 0.17 s before the launch. Recorded 20 of 31, in the model 3 of 29 (counted before the review's changes). More than 8 of 30: the guess doesn't work, look at the readings.
-   - The dear mistake: usual pairs taken for slowed. Count them and the hits in them. At 4 or more in the first 30 pairs of this group (none in live133) look at the readings; revert only if hits confirm it, i.e. if those pairs cost more hits than the slowed ones save (0.34 against 0.19 a pair in the model).
+2. **`DemeterWeaponTrait`: 355.** 30 slowed pairs, both rooms together, counted by pairs with at least one hit by a swing: pass at 5 or fewer, revert 355 at 9 or more, between them on to 60 pairs (pass at 10, revert at 18). Recorded before 353: 11 of 36 pairs; 353 alone in the model: 9 of 36. At a rate of 0.31 it passes by chance in 7%, at 0.25 (353 alone) in 20%, at the model's 0.11 in 89%. So a pass speaks for both changes, and only weakly for 355.
+   - Sooner to see: dashes ordered over 0.17 s before the launch. Recorded 20 of 31, in the model 3 of 29 (the same after the review's changes). More than 8 of 30: the guess doesn't work, look at the readings.
+   - The dear mistake: usual pairs taken for slowed. Count them and the hits in them. Take them as a share of the usual pairs seen while he holds that boon (live133: 0 of 3): at 3 of the first 10 look at the readings (break-even is 37%); revert only if hits confirm it, i.e. if those pairs cost more hits than the slowed ones save (0.34 against 0.19 a pair in the model).
 3. **Another boon of hers, not that one:** count apart, no limit. Slowed pairs are still dashed too early there, by design.
 
 ## Open
@@ -84,3 +84,10 @@ All of it taken:
 5. The counts of the guess, above.
 6. The live check: hits in wrongly guessed pairs, and that a pass is one of 353 and 355 together.
 7. Tests for the reset in a new room, the range and the match at the slowed speed.
+
+## Second review (Antigravity, 30 December): merge after fixes
+
+- Confirmed anew: the factor from the game's data (1.128) and on the record, and that the sweep's turn itself is slowed (ten slowed hits lie 25.1 degrees ahead of the blade at the slowed turn, 19 usual ones 24.5 at the usual). Inputs on screen.
+- Taken by the lead (tested, not re-reviewed): the long pose changes a pair only before its first swing has come; the live check by pairs, with a band between its limits and wrong guesses as a share of the usual pairs.
+- Item 4 of the first review stays: none of 119 short wind-ups was drawn for longer than 0.46 s, and the one extra hit in 255 pairs comes from where he stood.
+- Left: with a boon of hers and a slow decision over a long wind-up, a first launch at 0.834 to 0.887 s can pass for a slowed second one (4 of 320 recorded launches lie there).

@@ -7857,7 +7857,8 @@ class HeuristicPolicy:
                 if cue == _BULL_SWING:
                     pair.began = began  # by the pose's own clock
                     pair.posed = max(pair.posed, now - pair.began)
-                    if pair.posed > _BULL_SHORT and not pair.late and pair.strikes == _BULL_LATE_PAIR:
+                    if (pair.posed > _BULL_SHORT and pair.axis is None and not pair.late
+                            and pair.strikes == _BULL_LATE_PAIR):
                         pair.strikes, pair.slow, self._bull_leaps = _BULL_PAIR, self._bull_guess(), 0
                     if self._chills and not pair.late and pair.axis is None and now > pair.times[0] + 0.02:
                         # Still no swing: he is slowed after all.
