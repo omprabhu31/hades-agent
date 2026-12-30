@@ -46,7 +46,7 @@ def test_every_heading_has_a_facing():
 
 
 def test_a_key_stuck_in_the_game_is_freed_while_he_burns(rig):
-    """live140: "up" stayed down, so "down" did nothing for 22 s in lava."""
+    """live140: "up" stayed down, so "down" did nothing in the lava."""
     rig.watchdog.send(Action("up"), message(0, 90))
     rig.missed.append(UP)
     angle, freed = 90, None

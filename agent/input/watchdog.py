@@ -22,10 +22,11 @@ MAX_GAP_FRAMES = 10  # A skipped transition or long observation gap breaks the e
 POSE_TOLERANCE = 8.0
 # He faces the way he is told to walk, also against a wall. When the game missed
 # the release of a key, its opposite cancels: he then keeps facing another way
-# whatever is ordered. In live140 "up" stayed down after a Call, "down" did
-# nothing, and lava burnt 176 health and two Death Defiances in 22 s, while
-# dashes and burns passed for responses (handoff 383). An attack or a cast turns
-# him to its aim for a moment only.
+# whatever is ordered. In live140 about half a second of input was lost, with
+# the release of "up" in it: "down" then did nothing, and lava and the Hydra took
+# all his health and three Death Defiances, while dashes and burns passed for
+# responses (handoff 383). An attack or a cast turns him to its aim for a moment
+# only.
 FACING = {"right": 0, "up_right": 27, "up": 90, "up_left": 153, "left": 180, "down_left": 207, "down": 270,
           "down_right": 333}
 FACING_TOLERANCE = 40.0
