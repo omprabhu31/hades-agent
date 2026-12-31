@@ -82,3 +82,21 @@ Only fights with `DemeterWeaponTrait`, wind-ups in view and not out of hiding. J
 - The first wind-up after the Chill sets in or wears off is timed wrongly, as in 355. With the Call, the dash or the revenge boon only the pose still drawn tells, mostly too late for a dash.
 - A swing near him that misses counts as a blow.
 - `HadesBidentStrikeCombo` is scaled by the same guess but was not measured apart.
+
+### After the first review (lead)
+
+The first review (a Claude session) said merge after fixes. Taken:
+
+- **A reading is kept 8 s at most**, however often he swings near Hades: a swing may miss, or fall while nothing can hurt him (the refill). And the first swing after a pause no longer wipes a reading just made.
+- **A look between the end of the pose and the listed launch** no longer loses the launch: up to 0.15 s after the blow was due it still corrects the time and gives the pace. Only with a boon of hers.
+- **Beams whose launch is seen later** (395) give the pace too.
+- **No reading** over 1.23 times the usual time (1.25 is an ordinary blow taken for an enraged one) nor from waits under 0.2 s.
+- Seven new test cases, 254 in the file.
+
+| Fights with the boon on the sword | Mean error of the launch: old clock, first version, now | Off by over 0.04 s |
+|---|---|---|
+| live142 | 0.070, 0.020, 0.019 s | 25, 6, 6 of 35 |
+| live144, first | 0.072, 0.023, 0.017 | 27, 5, 4 of 37 |
+| live144, second | 0.065, 0.019, 0.015 | 45, 10, 6 of 60 |
+
+Hits that go from bare to covered: **6, 144 HP** (the cast at 2037.55 no longer), none the other way. The dash is on time for 60 of 72 melee blows (68 with the old clock); the review counted two real losses among the late ones, because the arc's first swing hits 0.08 to 0.12 s after its launch, not at once. Changed decisions: none in live131, live136, live138, live139 (no boon of hers), 6 in live134, 28 in live141, 68 in live142, 2 in live143, 100 in live144. The what-if was not run again.

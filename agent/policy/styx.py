@@ -41,6 +41,9 @@ _ENRAGED = 0.8  # of every wind-up, in the second half of the second bar
 # Demeter's Chill slows all he does: mostly 1.13 times as long, 1.2 with MaximumChillBonusSlow (handoff 396).
 # A reading below 1.04 is none. The cold lasts 8 s from the hero's last blow.
 _CHILLED, _SLOWEST, _UNSLOWED, _COLD = 1.13, 1.2, 1.04, 8.0
+# An ordinary blow taken for an enraged one reads as 1.25; of a wait under 0.2 s one look's rounding is a tenth.
+_NO_PACE, _SHORT = 1.23, 0.2
+_LISTED = 0.15  # so long after the blow was due its launch may still show
 _STRUCK = 300.0  # so near him a swing of the hero's counts as a blow
 # Out of hiding he first fades in, then waits out at most the last half second of the wind-up.
 _FADE_IN, _LAST_WAIT = 0.3, 0.5
@@ -103,6 +106,7 @@ class _Attack:
     reckoned: bool = False  # his beams: taken as launched by the wind-up's time, no launch seen
     usual: float = 0.0  # Hades: what this wind-up takes when nothing slows him; 0 where that tells nothing
     slow: float = 1.0  # how many times as long he is taken to need for it, and once launched did
+    unseen: bool = False  # taken as launched by its time, with the pose gone and no launch listed yet
 
 
 @dataclass
@@ -152,7 +156,8 @@ class StyxFights:
         self._back = -math.inf  # when he reappeared
         self._arc_at = self._combo_at = -math.inf
         self._hp, self._second = None, False
-        self._slow, self._struck_at = 1.0, -math.inf  # his pace at the last launch seen, and the hero's last blow at him
+        # His pace at the last launch seen, when that was, and the hero's last blow at him.
+        self._slow, self._read_at, self._struck_at = 1.0, -math.inf, -math.inf
         self._chills = self._chilling_blows = False
         self._skulls: list = []  # the two his combo throws aside, as attacks of their own
         self._step_from = None  # (when, where) he was at the last decision
@@ -243,21 +248,21 @@ class StyxFights:
 
     def _pace_guess(self, now) -> float:
         """How many times as long as usual his next wind-up takes: as the last one seen, if the hero's
-        own blows keep the Chill up. That of a Call or a dash comes and goes between two attacks."""
-        return self._slow if self._chilling_blows and now - self._struck_at <= _COLD else 1.0
+        own blows keep the Chill up. That of a Call or a dash comes and goes between two attacks.
+        An old reading is none: a swing near him may miss, or fall while nothing can hurt him."""
+        return self._slow if self._chilling_blows and now - min(self._read_at, self._struck_at) <= _COLD else 1.0
 
     def _watch_chill(self, now, him, position, chill) -> None:
         self._chills, self._chilling_blows, swung = chill
         if swung and him is not None and math.dist(position, _place(him)) < _STRUCK:
-            if now - self._struck_at > _COLD:
-                self._slow = 1.0  # it has worn off, and builds up anew
             self._struck_at = now
 
     def _read_pace(self, attack) -> None:
         """He was seen to wind up and to launch: that shows whether he is slowed."""
-        slow = (attack.launch - attack.began) / attack.usual if self._chills and attack.usual else 0.0
-        if 0.9 <= slow <= 1.25:  # else it was not the launch of this wind-up
+        slow = (attack.launch - attack.began) / attack.usual if self._chills and attack.usual >= _SHORT else 0.0
+        if 0.9 <= slow <= _NO_PACE:  # else it was not the launch of this wind-up
             attack.slow = self._slow = min(slow, _SLOWEST) if slow > _UNSLOWED else 1.0
+            self._read_at = attack.launch
 
     @property
     def _half_gone(self) -> bool:
@@ -326,6 +331,10 @@ class StyxFights:
             puddle = known.kind == "beam" and fired is not None and now - fired < due - _BEAM_EARLY
             if known.reckoned and fired is not None and 0 < now - fired - known.launch <= _BEAM_LATE:
                 known.launch, known.reckoned = now - fired, False  # the real one, seen after all
+                self._read_pace(known)
+            elif known.unseen and fired is not None and 0 < now - fired - known.launch <= _LISTED:
+                known.launch, known.unseen = now - fired, False  # this look fell between pose and launch
+                self._read_pace(known)
             if (fired is not None and now - fired > known.began + 0.05 and not known.fired
                     and not second and not stone and not puddle):
                 known.launch, known.fired, known.held = now - fired, True, False
@@ -336,6 +345,7 @@ class StyxFights:
                 continue  # a frame can lie between pose and launch; known a while longer, still without a dodge
             elif not known.fired and now >= known.launch - 0.02:
                 known.fired, known.reckoned = True, known.kind == "beam"
+                known.unseen = self._chills and known.name == HADES and known.usual > 0 and not known.reckoned
                 if known.kind == "arc" and unit.get("angle") is not None:
                     known.axis = math.radians(unit["angle"])  # both swings keep one line
             elif not known.fired and known.name != HADES and now < known.launch - step - 0.05:
