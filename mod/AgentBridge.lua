@@ -1361,9 +1361,23 @@ function Sections.swordAspect(obs)
   obs.swordAspect = menu
 end
 
-function Sections.broker(obs)
+-- For the log only (info): why the stall is never found (handoff 387).
+local function brokerProbe()
+  local id = 423390  -- DeathLoopData.lua:2591
+  local entry = MapState and MapState.ActiveObstacles and MapState.ActiveObstacles[id]
+  local x, y = loc(id)
+  local count = 0
+  for _ in pairs(MapState and MapState.ActiveObstacles or {}) do count = count + 1 end
+  return { entry = entry ~= nil, use = entry and entry.OnUsedFunctionName,
+           invisible = entry and entry.IsInvisible == true, live = liveId(id), x = x, y = y,
+           runs = GameState and GameState.CompletedRunsCache, obstacles = count }
+end
+
+function Sections.broker(obs, info)
   local house = obs.house
   if not house or house.map ~= "DeathArea" or obs.screen == "PauseScreen" then return end
+  local okProbe, probe = pcall(brokerProbe)
+  info.brokerProbe = okProbe and probe or { error = tostring(probe) }
   if #obs.screens == 0 then
     local prompts = (ScreenAnchors or {}).UsePrompts or {}
     for id, obstacle in pairs(MapState and MapState.ActiveObstacles or {}) do
