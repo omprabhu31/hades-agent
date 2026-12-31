@@ -1472,13 +1472,20 @@ def test_hades_beams_launch_on_schedule_after_he_leaves_the_picture(hp, wait, ra
 
     # Neither a newer fire timestamp nor the facing or position of a hidden row counts.
     hidden = row | {"x": 999.0, "angle": 90.0, "firedAgo": 0.01}
-    while watch.now < launch + 0.3:
-        watch(hidden, at=hero, hidden=(1,), box=box)
+    # He turned with the hero until the launch, whichever way he faced when last drawn.
     attack = watch.fights.attacks[1]
+    while not attack.fired:
+        watch(hidden, at=(700.0, -700.0), hidden=(1,), box=box)
+        assert watch.now < launch + 1.1 * STEP
+    started = watch.now
+    assert attack.fired and math.degrees(attack.axis) == pytest.approx(45.0, abs=0.1 + rate * STEP)
+    before = math.degrees(attack.axis)
+    while watch.now < launch + 0.3:
+        watch(hidden, at=(700.0, 700.0), hidden=(1,), box=box)
     assert attack.launch == launch
     assert attack.fired
     assert attack.place == (0.0, 0.0)
-    assert math.degrees(attack.axis) == pytest.approx(-45.0 + rate * (watch.now - launch))
+    assert math.degrees(attack.axis) == pytest.approx(before - rate * (watch.now - started))
 
 
 def beams_wound_up(watch, hp=0.4, wait=1.2):

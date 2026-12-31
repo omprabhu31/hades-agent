@@ -1,5 +1,5 @@
 # 395: What still hits him in the fight with Hades
-Status: IN PROGRESS
+Status: DONE, reviewed by two fresh Claude sessions (merge after fixes, taken); live check open
 Owner: Codex
 ## Goal
 The fight with Hades costs clearly less health. It decides a run: 12 wins in 17 fights, one of them (live144, first attempt) with 2 of 300 HP left.
@@ -80,7 +80,24 @@ Verification ran under `runtime/analysis/353/run hades-395` with stdin closed. `
 
 The first review (a Claude session: merge after one fix) found that a launch reckoned while Hades was unseen could no longer be corrected when he came back. Now a launch he is seen to have made up to 0.3 s after the reckoned time replaces it, once, and beams whose launch was never seen are remembered 0.3 s longer. What he fires more than 0.1 s before the wind-up's time is not taken for the beams any more, whether he is in the picture or not: that was the fault behind the two late hits of live141 (Dionysus' puddles). Eight new test cases. The what-if above over all casts of the worked fights, same starts: 57 contacts before, 40 now (live141 18 to 1, the others unchanged), 30 presses and 56 dashes in both.
 
-Limits the review named: the model turns its beams by nearly the rule the policy uses, so its counts show that the two agree, not how many hits are saved. Against his real facing the tracked axis stayed within 2.4 degrees in live141 and 3.0 after the launch in live142. If he leaves the picture 0.3 s or more before the launch, the axis is off by 3 to 5 degrees (chance: about 5), because he goes on turning; not corrected, as neither of the two casts was such a case. Damage to Hades: -0.9% to +0.4% (interval), accepted by the lead, to be watched live.
+Limits the review named: the model turns its beams by nearly the rule the policy uses, so its counts show that the two agree, not how many hits are saved. Against his real facing the tracked axis stayed within 2.4 degrees in live141 and 3.0 after the launch in live142. If he leaves the picture 0.3 s or more before the launch, the axis was off, because he goes on turning (corrected after the second review, below). Damage to Hades: -0.9% to +0.4% (interval), accepted by the lead, to be watched live.
+
+### After the second review (lead)
+
+The second reviewer was a Claude session, as Codex had run out of usage. It confirmed the first review's finding and added one that had to be mended: in all 17 recorded casts of live141 to live144 Hades fired within 3 degrees of the bearing to the hero, while a facing drawn 0.3 s sooner was up to 65 degrees off. So a launch nobody saw now starts from the hero's bearing at that moment, not from Hades' last drawn facing. It uses his last drawn place and the hero's own.
+
+What-if, contacts over all casts of live141 to live144, before and after this change:
+
+| Hades | Before | Now |
+|---|---:|---:|
+| taken out of the picture 0.3 s before each launch (starts 0 and 0.4 s) | 238 | 205 |
+| taken out 0.6 s before | 244 | 203 |
+| as recorded (starts 0, 0.4 and 0.8 s) | 40 | 44 |
+| live131 to live139, as recorded, against Codex's version | 26 | 27 |
+
+As recorded he was last seen 0.17 s or less before both unseen launches, so that row hardly tests it; the four more are all in live141's first cast. The report's 54 to 3 holds for starts at 0, 0.4 and 0.8 s; the review found 48 to 9 at 0.2, 0.6 and 1.0 s.
+
+Known and left: with Demeter's chill on him the launches come 0.08 to 0.27 s later than the wind-up's time (13 of 14 casts in live141, live142 and live144); a slower clock while the chill is drawn on him could be a later task.
 
 ### Proposed live marks
 

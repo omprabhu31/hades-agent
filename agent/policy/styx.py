@@ -221,8 +221,7 @@ class StyxFights:
             if kind == "combo":
                 return self._combo_from(began, facing, place, position)
             if kind in ("cast", "beam"):
-                # Casts can go off to his sides. Beams need his last drawn facing
-                # if he leaves the picture before their launch.
+                # Casts can go off to his sides.
                 axis = facing
             return _Attack(kind, name, began, launch, place, axis, all_round=all_round)
         if cue == _BITE and name in _RATS:
@@ -317,6 +316,8 @@ class StyxFights:
             # Without a launch look, the visible beam wind-up still gives a time to start tracking its turn.
             if attack.kind == "beam" and ident not in seen and not attack.fired and now >= attack.launch:
                 attack.fired = attack.reckoned = True
+                # He turns with the hero up to the launch: within 3 degrees in 17 recorded casts (handoff 395).
+                attack.axis = _bearing(attack.place, position)
             if attack.kind == "beam" and attack.fired and attack.turned < now:
                 self._turn_beams(attack, now, position)
             # What has been thrown flies on without him.
