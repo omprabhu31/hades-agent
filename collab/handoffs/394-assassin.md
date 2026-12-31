@@ -115,3 +115,10 @@ The second reviewer was a Claude session, as Codex had run out of usage. It said
 - Two more tests, 14 in all.
 
 It also ran the dart model on the unchanged policy over all eight fights: 62 (540 units/s) and 70 (290) of the 77 hits. So with roots the change leaves 27 of 62 and 49 of 70; and 2 (540) or 13 (290) of the darts that missed would hit on the new way. Known and left: a stall of more than 0.2 s hides a return (4 of 1,627 gaps); a boon that throws the boss far in one look counts as a return.
+
+### A third review, late (Codex, of the first version a02c5292, read on 31 December after the merge)
+Its replay gave the report's numbers again. Its findings against the merged code:
+- *One missing look counts as a return*: mended before the merge (he must have moved more than 100 units). A knock of more than 100 units between two looks would still count; not seen in the records.
+- *The shot's age can come from a launch between two looks*: the general rule of `camera_view.py` (in the picture at the looks before and after); no change.
+- Open, to be looked at in the live check first: a dash that a later guard takes back leaves `dashed` set, so he stands until the blade has passed; and before the first dart he does not change to the other flank when the chosen one closes. If either shows in a live hit, mend it: set `dashed` from the button really sent, and allow one change of side before the launch.
+- `replay.py` compares the stab rule alone only with the darts switched off in both arms.
