@@ -794,6 +794,32 @@ def test_the_sack_rooms_fountain_is_pressed_again_a_few_times(play, monkeypatch)
     assert play.recovered == [("D_Reprieve01", 49)]  # by the room watchdog
 
 
+def test_he_walks_up_to_persephone_when_she_stands_beyond_the_roads_end(play, monkeypatch):
+    """The ending's scene in live143: she stood 690 units on, and he waited."""
+    end = styx.ROADS["E_Story01"][-1]
+    asked = []
+
+    def start(at):
+        play.scene = {**scene("E_Story01", 61, npcs=[{"id": 4, "x": 9532, "y": 15733, "kind": "persephone"}]),
+                      "hero": {"x": at[0], "y": at[1], "dead": False},
+                      "view": {"x": at[0], "y": at[1], "halfWidth": 1066.5, "halfHeight": 600}}
+
+    def road(points, **_):
+        start((end[0] + 9, end[1] + 8))
+        return False
+
+    def talk(npc_id, x, y, **_):
+        asked.append((npc_id, x, y))
+        play.scene = HOUSE
+        return True
+
+    monkeypatch.setattr(driver.Macro, "hero_xy", lambda self: (play.scene["hero"]["x"], play.scene["hero"]["y"]))
+    start((8000.0, 16188.0))
+    play.run(play.scene, walk_road=road, talk_to=talk)
+    assert play.names().count("walk_road") == 1  # the road first: straight on there are walls
+    assert asked == [(4, 9532, 15733)]
+
+
 @pytest.mark.parametrize("info", [{"run": {"godMode": False, "heat": 0}}, {}], ids=["new-mod", "old-mod"])
 def test_a_win_is_noted_once_and_ends_in_the_house(play, info):
     play.info = info

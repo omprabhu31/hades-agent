@@ -106,6 +106,7 @@ PACT_START_CLICKS = 6  # per visit to the courtyard, however often the menu open
 # the stall watchdog nothing on the screen starts them again: a talk that opens
 # for ever kept that one quiet (278 talks in 500 s, review of 236).
 STYX_VISIT_S = 600.0
+ROAD_END_NEAR = 60.0  # units from the last point of the surface road: he has walked it
 PEACE_WAIT_S = 45.0  # no fight in Hades' room by then: look for him, as in a story room
 BOAT_ROOM_S = 360.0  # per credits map, including any dialogue and transitions
 MAX_DOOR_FAILURES = 6  # per room, before the run stops itself
@@ -1666,8 +1667,11 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     npc = styx.persephone(o) if room.get("name") == styx.SURFACE_STORY else None
                     road = styx.ROADS.get(room.get("name"))
                     hx, hy = macro.hero_xy()
+                    # For the ending she stands about 690 units beyond the road's
+                    # end (live143): from there he walks up to her.
                     if npc and None not in (hx, hy) and (
-                            npc.get("usePrompt") or math.hypot(npc["x"] - hx, npc["y"] - hy) < 400):
+                            npc.get("usePrompt") or math.hypot(npc["x"] - hx, npc["y"] - hy) < 400
+                            or road and math.hypot(road[-1][0] - hx, road[-1][1] - hy) < ROAD_END_NEAR):
                         macro.talk_to(npc.get("id"), npc["x"], npc["y"], timeout=12)
                     elif road and macro.walk_road(road, until=lambda seen: bool(
                             (styx.persephone(seen) or {}).get("usePrompt"))):
