@@ -233,6 +233,8 @@ class StyxFights:
             if kind != "beam" and now - self._back < _BACK + 0.2 and began < self._back + 0.2:
                 launch = began + _FADE_IN + min(_LAST_WAIT, wait)
                 usual, slow = 0.0, 1.0
+            if self._second and self._hp == 0.5 and kind != "beam":
+                usual, slow = 0.0, 1.0  # just above half or below it: how long it takes tells nothing
             if kind == "combo":
                 return self._combo_from(began, facing, place, position)
             if kind in ("cast", "beam"):
@@ -329,12 +331,17 @@ class StyxFights:
                      and fired is not None and now - fired < due - _SPIN_EARLY)
             # A boon's puddles leave him up to half a second before his beams do.
             puddle = known.kind == "beam" and fired is not None and now - fired < due - _BEAM_EARLY
-            if known.reckoned and fired is not None and 0 < now - fired - known.launch <= _BEAM_LATE:
+            # Taken as launched, he may be seen to have done so later, or, taken for slowed, sooner than reckoned.
+            off = now - fired - known.launch if fired is not None else math.inf
+            sooner = due - known.launch if known.slow > 1 else 0.0
+            if known.reckoned and off and sooner - _BEAM_EARLY * (known.slow > 1) <= off <= _BEAM_LATE:
                 known.launch, known.reckoned = now - fired, False  # the real one, seen after all
                 self._read_pace(known)
-            elif known.unseen and fired is not None and 0 < now - fired - known.launch <= _LISTED:
+            elif known.unseen and off and sooner - 0.02 * (known.slow > 1) <= off <= _LISTED:
                 known.launch, known.unseen = now - fired, False  # this look fell between pose and launch
                 self._read_pace(known)
+                if known.kind in ("spin", "arc", "cast") and unit.get("angle") is not None:
+                    known.axis = math.radians(unit["angle"])
             if (fired is not None and now - fired > known.began + 0.05 and not known.fired
                     and not second and not stone and not puddle):
                 known.launch, known.fired, known.held = now - fired, True, False

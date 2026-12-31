@@ -1,5 +1,5 @@
 # 396: Hades slowed by Demeter's Chill
-Status: READY FOR REVIEW
+Status: DONE, reviewed by a Claude session and by Codex (merge after fixes, taken); live check open
 Owner: Claude (a session, while Codex is out of usage)
 ## Goal
 He answers Hades' blows at the right moment also when Demeter's Chill slows Hades.
@@ -78,6 +78,8 @@ Only fights with `DemeterWeaponTrait`, wind-ups in view and not out of hiding. J
 - **Late dashes** (the cost to watch): cast or melee hits with the dash ordered under 0.05 s before the hit. None in these three fights; at 4 or more look, and revert if they cost more HP than the early ones save.
 - Without a boon of hers nothing may change.
 
+- Compare raw times, not rounded ones; count hits without any dash too, and the damage by his beams on its own.
+
 ### Open
 - The first wind-up after the Chill sets in or wears off is timed wrongly, as in 355. With the Call, the dash or the revenge boon only the pose still drawn tells, mostly too late for a dash.
 - A swing near him that misses counts as a blow.
@@ -99,4 +101,8 @@ The first review (a Claude session) said merge after fixes. Taken:
 | live144, first | 0.072, 0.023, 0.017 | 27, 5, 4 of 37 |
 | live144, second | 0.065, 0.019, 0.015 | 45, 10, 6 of 60 |
 
-Hits that go from bare to covered: **6, 144 HP** (the cast at 2037.55 no longer), none the other way. The dash is on time for 60 of 72 melee blows (68 with the old clock); the review counted two real losses among the late ones, because the arc's first swing hits 0.08 to 0.12 s after its launch, not at once. Changed decisions: none in live131, live136, live138, live139 (no boon of hers), 6 in live134, 28 in live141, 68 in live142, 2 in live143, 100 in live144. The what-if was not run again.
+Hits that go from bare to covered: **5, 119 HP** (the cast at 2037.55 no longer; the sixth, 25 HP at 2110.79, had its dash 0.2937 s before, which rounding had put inside the 0.29 s), none the other way. The dash is on time for 60 of 72 melee blows (68 with the old clock); the review counted two real losses among the late ones, because the arc's first swing hits 0.08 to 0.12 s after its launch, not at once. Changed decisions: none in live131, live136, live138, live139 (no boon of hers), 6 in live134, 28 in live141, 68 in live142, 2 in live143, 100 in live144. The what-if was not run again.
+
+### After the second review (Codex)
+
+Replayed after that: live131 (no boon of hers) 0 of 1,790 decisions changed against the version before, live144 1 of 4,332. Codex: merge after fixes. Taken by the lead: beams taken for slowed that left at the usual time are corrected also when their launch is listed only after the reckoned one (puddles more than 0.1 s before the usual time still are not); a launch seen a look late also gives the direction of a cast, spin or first swing; a blow begun with the second bar at 0.50 gives no pace, because nobody can tell on which side of the half it was; the count of covered hits above. Four new test cases. A guess that is wrong costs 46 ms for the thrust and the chained spin, 65 for the cast, 78 for the spin and 85 for the first swing, either way.

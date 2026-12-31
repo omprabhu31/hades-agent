@@ -1649,6 +1649,47 @@ def test_beams_whose_launch_is_seen_later_give_his_pace_too():
     assert not attack.reckoned and attack.slow == pytest.approx(1.125)
 
 
+@pytest.mark.parametrize("wait, launched", [(1.21, True), (1.02, False)])
+def test_beams_taken_for_slowed_that_left_sooner_are_corrected_and_puddles_are_not(wait, launched):
+    """The Chill wore off, and the launch is listed only after the reckoned one (second review of 396)."""
+    watch, hurt = Watch(), {"hpFrac": 0.4}
+    watch.fights._second = True
+    blow(watch, CAST_POSE, 0.4 * 1.13, SWORD, **hurt)
+    for _ in range(20):
+        watch(unit(**hurt), chill=SWORD)
+    began = watch.now + 0.05
+    while watch.now + STEP < began + 1.0:
+        watch(unit(pose="HadesBattleCastBeam_Start", ago=watch.now + STEP - began, **hurt), chill=SWORD)
+    reckoned = watch.fights.attacks[1].launch
+    assert reckoned - began == pytest.approx(1.2 * 1.13)
+    while watch.now < reckoned:
+        watch(unit(**hurt), chill=SWORD)
+    watch(unit(firedAgo=watch.now + STEP - began - wait, **hurt), chill=SWORD)
+    attack = watch.fights.attacks[1]
+    assert attack.launch == pytest.approx(began + wait if launched else reckoned)
+    assert attack.reckoned is not launched and (attack.slow == 1.0) is launched
+
+
+def test_a_launch_seen_a_look_late_shows_where_he_struck():
+    """He turned between the last look at his pose and the launch."""
+    watch = Watch()
+    watch.now, began = 1.0, 1.05
+    for t in (1.1, 1.2, 1.3, 1.4, 1.5):
+        watch(unit(pose=CAST_POSE, ago=t - began, angle=90.0), chill=SWORD)
+    watch.now = 1.62 - STEP
+    watch(unit(angle=90.0), chill=SWORD)
+    watch(unit(firedAgo=watch.now + STEP - 1.62, angle=0.0), chill=SWORD)
+    attack = watch.fights.attacks[1]
+    assert attack.launch == pytest.approx(1.62) and attack.axis == pytest.approx(0.0)
+
+
+def test_a_blow_begun_with_his_bar_at_half_gives_no_pace():
+    watch = Watch()
+    watch.fights._second = True
+    blow(watch, CAST_POSE, 0.489, SWORD, hpFrac=0.5)
+    assert watch.fights._slow == 1.0
+
+
 def test_a_blow_begun_just_above_half_of_his_bar_is_not_read_as_slowed():
     watch = Watch()
     watch(unit(hpFrac=0.02), chill=SWORD)
