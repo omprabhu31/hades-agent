@@ -24,3 +24,25 @@ The policy reads `obs`, never `info`. Never touch the game, saves, mod or the ma
 - `-m pytest` on the new tests, `test_aim_from_him`, `test_env_combat`, `test_call`, `test_rail`, `test_snakestones`, `test_fetch_stones`; `-m pyflakes scripts agent`; `git diff --check`.
 - Commit on `fix/414-free-aim`; do not push.
 ## Report
+
+The heuristic supplies a sector and bearing for the selected cast using the enemy's last drawn position. Before using the bearing it checks the fuse corridor at that angle, line of sight and mapped projectile-blocking walls. A remembered or unconfirmed position, blocked line or unsafe fuse leaves the cast on its checked sector. The live runner passes the bearing to the fight loop for one step. The loop compares the button and sector after navigation. The decoder uses the sector cursor if the bearing falls outside it or the window edge would force the exact ray to turn. The watchdog reuses the cursor it was sent.
+
+### Replay
+
+Compared policy decisions from base `50cd2abc` and this branch on three cuts of closed log live152, using only recorded observations for decisions and at least three bridge frames between decisions. Recorded fire frames identify the cuts and provide a timing cross-check. They do not identify the historical policy's intended target. The angles below measure absolute cursor error against the replay policy's selected target, after rounding to window coordinates at 1512 × 982.
+
+| Room | Bridge frames in cut | Cast orders | Measured errors in degrees, before → after |
+| --- | --- | ---: | --- |
+| Tartarus, A_Combat16 | 1079–1495 | 5 | 4.44 → 0.15, 4.58 → 0.15, 4.83 → 0.15, 0.48 → 0.12, 19.24 → 0.08 |
+| Elysium, C_Combat05 | 28134–28521 | 8 | 9.16 → 0.14, 16.54 → 0.15, 19.29 → 0.08, 5.59 → 0.03, 15.13 → 0.15, 5.18 → 0.13, 13.31 → 0.15 |
+| Temple, D_Mini01 | 45248–45585 | 12 | 21.82 → 0.16, 21.88 → 0.16, 15.41 → 0.15, 14.87 → 0.09, 20.51 → 0.06, 6.27 → 0.15, 7.05 → 0.03, 6.02 → 0.03 |
+
+Both versions made the same orders throughout, so zero casts were dropped. Five of the 25 cast decisions lacked a camera view for measuring the cursor's angle. The tests exercise sector fallback for an unsafe fuse, a blocked line and a bearing that would have to turn at the window edge. The replay establishes cursor placement. Live turn, projectile and hit behaviour remain unverified.
+
+The brief's list of geometry checks needed one qualification. Ordinary casts can already be ordered without a mapped clear line, outside the branches that require one. The clear-line guard for the exact bearing falls back to that cast's existing sector in this case.
+
+### Checks
+
+- Ran `-m pytest -q -p no:cacheprovider` through the shared lock, one file per invocation. `test_free_aim.py` passed 18, `test_aim_from_him.py` 298, `test_env_combat.py` 144, `test_call.py` 161, `test_rail.py` 12, `test_snakestones.py` 76, `test_fetch_stones.py` 45, `test_opening_cast.py` 169 and `test_far_crystals.py` 60. An initial test fixture lacked a navigator field, and a later moving-target test asked for a second cast during the first cast's root. Both fixtures were corrected and rerun.
+- `-m pyflakes scripts agent` through the lock and `git diff --check` both passed.
+- Ran `cut_414.py` and `replay_414.py` through the lock for Tartarus, Elysium and Styx. Cuts, scripts and the per-frame result are in the local analysis directory for 414.

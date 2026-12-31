@@ -23,7 +23,7 @@ from agent.input import Action
 from agent.input.watchdog import CombatInputWatchdog, RUSH_FIRES
 from agent.macro.driver import MIN_PRESS_S, SETTLE_LATENCY, WALK_FASTEST, timed_pulse_reach
 
-from .actions import AIM_SECTORS, BUTTONS, CALL, DASH, IDLE, MOVEMENTS, decode_action
+from .actions import AIM_SECTORS, BUTTONS, CALL, CAST, DASH, IDLE, MOVEMENTS, decode_action
 from .camera_view import enemy_view
 from .lightning import picture, visible_lightning
 from .navigation import COMBAT_GUARD_STEP, Navigator, held_walk_room
@@ -537,6 +537,7 @@ class HadesCombatEnv(gym.Env):
         self.guarded_spawn_wait = False
         self.wading = 0
         self.known_enemies = None  # set by the caller: the rows its policy decided on
+        self.cast_aim: tuple[int, float] | None = None  # sector and checked bearing for the next step
         self.spawn_wait_ranged_clear = None
 
     def reset_navigation(self) -> None:
@@ -825,6 +826,7 @@ class HadesCombatEnv(gym.Env):
 
     def reset(self, *, seed: int | None = None, options: dict | None = None) -> tuple[np.ndarray, dict]:
         super().reset(seed=seed)
+        self.cast_aim = None
         self.close()
         if self.input_watchdog is not None:
             self.input_watchdog.reset()
@@ -868,11 +870,12 @@ class HadesCombatEnv(gym.Env):
         return self._encoder.encode(self._visible(snapshot), snapshot.frame), {"raw_obs": view}
 
     def step(self, action: np.ndarray) -> tuple[np.ndarray, float, bool, bool, dict]:
+        cast_aim, self.cast_aim = self.cast_aim, None
         before = self._snapshot
         if before is None:
             raise gym.error.ResetNeeded("Call reset() before stepping into combat")
         try:
-            return self._step(before, action)
+            return self._step(before, action, cast_aim)
         except BaseException as error:
             try:
                 self.close()
@@ -880,7 +883,8 @@ class HadesCombatEnv(gym.Env):
                 error.add_note(f"Input cleanup failed: {cleanup_error!r}")
             raise
 
-    def _step(self, before: _Snapshot, action: np.ndarray) -> tuple[np.ndarray, float, bool, bool, dict]:
+    def _step(self, before: _Snapshot, action: np.ndarray,
+              cast_aim: tuple[int, float] | None = None) -> tuple[np.ndarray, float, bool, bool, dict]:
         # The scripted policy has one extra button. Keep Gym and the learned
         # action heads on their original five-button space.
         checked = action
@@ -932,8 +936,11 @@ class HadesCombatEnv(gym.Env):
                 known_enemies=self.known_enemies, wading=self.wading)
             if applied[1] == CALL and (visible_hud(visible).get("callPips") or 0) < 1:
                 applied = np.array([applied[0], IDLE, applied[2]])
+            cast_bearing = None
+            if cast_aim is not None and applied[1] == action[1] == CAST and applied[2] == action[2] == cast_aim[0]:
+                cast_bearing = cast_aim[1]
             decoded = (Action(movement=MOVEMENTS[int(applied[0])]) if bank_guard is not None
-                       else decode_action(applied, self.window_size, visible))
+                       else decode_action(applied, self.window_size, visible, cast_bearing=cast_bearing))
             pulse = None
             self._held_walk_frame = None
             if applied[0]:
