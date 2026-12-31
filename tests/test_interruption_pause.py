@@ -52,6 +52,7 @@ def rig(monkeypatch, tmp_path):
     events = []
     cleanup = {}
     monkeypatch.setattr(run_agent, "time", clock)
+    monkeypatch.setattr("agent.macro.house.time", clock)  # the wait after a press at a House door
     monkeypatch.setattr("agent.input.controller.time", clock)
     monkeypatch.setattr(run_agent, "hid_idle_seconds", clock.monotonic)
     monkeypatch.setattr(run_agent, "running_game_pids", lambda: [1])
@@ -791,11 +792,11 @@ def test_a_hud_hidden_for_good_does_not_hold_the_hero_in_the_bedroom(rig, monkey
 
 
 @pytest.mark.parametrize("opens_on, loading, stalls", [
-    (1, 0, False), (4, 0, False), (4, 1, False), (None, 0, False), (None, 0, True)])
+    (1, 0, False), (5, 0, False), (5, 1, False), (None, 0, False), (None, 0, True)])
 def test_no_press_when_the_door_opened_during_the_walk(rig, monkeypatch, tmp_path, opens_on, loading, stalls):
     # live096 and live103: the bedroom loaded while he still walked to its door
     # in the hall; the press then landed on the bed and started a flashback.
-    # Walks 1 to 3 are corridor points, walk 4 is the door itself.
+    # Walks 1 to 4 are corridor points, walk 5 is the door itself.
     class Bridge(SpeedBridge):
         @property
         def latest_obs(self):
@@ -817,7 +818,7 @@ def test_no_press_when_the_door_opened_during_the_walk(rig, monkeypatch, tmp_pat
         walks.append((x, y))
         if len(walks) == opens_on:
             place[0] = "DeathAreaBedroom"
-        return not (stalls and len(walks) == 4)  # the first walk to the door gets stuck
+        return not (stalls and len(walks) == 5)  # the first walk to the door gets stuck
 
     def press():
         presses.append((place[0], walks[-1]))

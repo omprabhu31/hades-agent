@@ -39,7 +39,7 @@ from agent.macro.broker import HALL, MARKET, broker_budget, buy_titan_blood
 from agent.macro.contractor import buy_work_orders
 from agent.macro.driver import TALK_RING_MOVED, Macro, collectable_pickups, is_ware
 from agent.macro.house import SPEARPOINT, equip_keepsake, gift_nectar, talk_to
-from agent.macro.hades_bedroom import HADES_BEDROOM, enter as enter_hades_bedroom, look_at_portrait
+from agent.macro.hades_bedroom import HADES_BEDROOM, enter as enter_hades_bedroom, look_at_portrait, wait_for_exit
 from agent.macro.house_route import HouseVisits, HudWait, gift_done, hall_way, mirror_done, rack_done, ready_for_action, talk_done
 from agent.macro.mirror import spend_darkness
 from agent.macro.sword_aspect import aspect_pedestal, buy_sword_ranks
@@ -53,6 +53,8 @@ from agent.runs import ClipError, RunRecorder
 from scripts.stall_recovery import return_to_house, still_in_run
 
 
+HOUSE_WALK_S = 60.0  # one try at a House door, all its waypoints together
+MAX_ERRANDS = 2
 HOUSE_ROUTE = {"DeathArea": "DeathAreaBedroom", "DeathAreaBedroom": "RoomPreRun", "RoomPreRun": "run"}
 
 
@@ -705,6 +707,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
     broker_blood_pending = False  # Recheck the sword menu after a confirmed Blood purchase.
     weapon_key_reserve = remaining_weapon_keys({})  # Assume no unlocks until the courtyard is seen.
     bedroom_shut = False  # the door out of the Great Hall did not open (handoff 388)
+    errands = 0  # to Hades' bedroom since he was last in his own
     sword_missing_since = None  # when the courtyard was first seen without the wanted weapon in hand
     chosen_weapon = getattr(a, "weapon", SWORD)
     sword_visit = None  # the courtyard visit in which the chosen weapon could not be had
@@ -1205,10 +1208,14 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                 print("weapon unlock", result, flush=True)
                                 _house_log(rec, runs_started, visit=visits.visit, weapons=result)
                                 continue
-                        if house.get("map") == HALL and bedroom_shut and visits.pending("errand"):
+                        if house.get("map") == "DeathAreaBedroom":
+                            bedroom_shut, errands = False, 0
+                        if house.get("map") == HALL and bedroom_shut and errands < MAX_ERRANDS:
                             # A story event holds him in the Hall until he has seen the
-                            # portrait in Hades' bedroom (live142, handoff 388).
-                            visits.record("errand", False)
+                            # portrait in Hades' bedroom (live142, handoff 388). Counted over
+                            # both rooms: every map change starts a new visit and a new stall
+                            # clock. After each errand the door itself is tried first.
+                            bedroom_shut, errands = False, errands + 1
                             errand = enter_hades_bedroom(macro, bridge)
                             print("Hades' bedroom", errand, flush=True)
                             _house_log(rec, runs_started, visit=visits.visit, errand=errand)
@@ -1216,9 +1223,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         if house.get("map") == HADES_BEDROOM and visits.pending("portrait"):
                             portrait = look_at_portrait(macro, bridge)
                             print("portrait", portrait, flush=True)
-                            looked = portrait["status"] == "looked"
-                            visits.record("portrait", looked)
-                            bedroom_shut = bedroom_shut and not looked
+                            visits.record("portrait", portrait["status"] == "looked")
                             _house_log(rec, runs_started, visit=visits.visit, portrait=portrait)
                             continue
                         # Route out of the House (DeathLoopData.lua): Great Hall ->
@@ -1237,11 +1242,13 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         def left_map():
                             return ((bridge.policy_obs() or {}).get("house") or {}).get("map") != house.get("map")
 
+                        walk_by = time.monotonic() + HOUSE_WALK_S
                         for wx, wy in house_waypoints(house.get("map"), nxt, hx, hy, ex["x"], ex["y"]):
-                            macro.walk_with_detours(wx, wy, radius=150, timeout=10)
-                            if left_map():
+                            reached = macro.walk_with_detours(wx, wy, radius=150, timeout=10, deadline=walk_by)
+                            if left_map() or not reached:
                                 break
-                        arrived = not left_map() and macro.walk_with_detours(ex["x"], ex["y"], radius=110, timeout=20)
+                        arrived = not left_map() and macro.walk_with_detours(ex["x"], ex["y"], radius=110, timeout=20,
+                                                                             deadline=walk_by)
                         # Doors between House rooms open by themselves 100 to 150 units away
                         # (AutoActivate), so the next room can load before the walk ends.
                         # The old door's place is beside the bed in the bedroom: the press
@@ -1301,13 +1308,10 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                     break
                                 time.sleep(0.2)
                         else:
-                            t0 = time.monotonic()
-                            while time.monotonic() - t0 < 15:
-                                if left_map():
-                                    break
-                                time.sleep(0.2)
-                            else:
-                                bedroom_shut = bedroom_shut or house.get("map") == HALL
+                            # A frozen stream raises here: only live frames of the Hall
+                            # for the whole wait mean that the door stayed shut.
+                            if not wait_for_exit(macro, bridge, house.get("map")) and house.get("map") == HALL:
+                                bedroom_shut = True
                         continue
                 # The game counts the hero as dead for the whole House stay, so
                 # only a frame outside it waits here (live082: a narrator line in

@@ -2,7 +2,7 @@
 import pytest
 
 from agent.macro import hades_bedroom as hb
-from agent.macro.house_route import hall_way
+from agent.macro.house_route import hall_way, walk_hall
 
 ACHILLES, DESK, STALL, HADES, BEDROOM, ENTRY = (
     (2970, 3363), (4971, 4142), (5114, 5691), (4229, 2733), (6204, 4741), (1900, 5300))
@@ -42,6 +42,7 @@ class Game:
         return True
 
     def walk_to(self, x, y, **kwargs):
+        self.near = x
         return True
 
     def interact(self):
@@ -82,3 +83,43 @@ def test_only_from_the_hall():
     game = Game()
     game.map = "RoomPreRun"
     assert hb.enter(game, game) == {"status": "house_unavailable"}
+
+
+def test_he_stops_at_the_prompt_and_does_not_walk_on_when_a_screen_opens():
+    game = Game()
+    game.near = 4229
+    walked = []
+    game.walk_to = lambda x, y, **kwargs: walked.append(x) or True
+    assert walk_hall(game, game, (6204, 4741), until=lambda obs: obs["house"]["exits"][0]["usePrompt"])
+    assert walked == []
+
+    def opens(x, y, **kwargs):
+        walked.append(x)
+        game.screens = ["Dialog"]
+        return False
+
+    game.near, game.walk_to = None, opens
+    assert not walk_hall(game, game, (6204, 4741))
+    assert walked == [3241.0]
+
+
+def test_the_way_keeps_its_deadline(monkeypatch):
+    clock, limits = [0.0], []
+    monkeypatch.setattr("agent.macro.house_route.time.monotonic", lambda: clock[0])
+    game = Game()
+
+    def slow(x, y, timeout, **kwargs):
+        limits.append(timeout)
+        clock[0] += timeout
+        return True
+
+    game.walk_to = slow
+    assert not walk_hall(game, game, (6204, 4741), deadline=12.0)
+    assert limits == [8.0, 4.0]
+
+
+def test_a_covered_room_is_not_a_shut_door():
+    game = Game()
+    assert not hb.wait_for_exit(game, game, hb.HALL)
+    game.screens = ["Dialog"]
+    assert hb.wait_for_exit(game, game, hb.HALL)
