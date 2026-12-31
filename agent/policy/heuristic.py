@@ -15316,7 +15316,7 @@ class HeuristicPolicy:
         if loaded:
             return 0, ATTACK, aim
         if (hud.get("castAmmo") or 0) > 0 and self.config.cast_min < target[0] <= self._cast_reach and (
-                _safe_to_fire(fuses, targets, aim, line_range=self._cast_reach)) and self._previous_button != CAST:
+                _safe_to_fire(fuses, targets, aim, line_range=self._cast_reach)) and self._previous_button != CAST and not self._crush_wasted(position, target):
             return 0, CAST, aim
         if near[0] < rail.KEEP_OFF:
             away = _away(aim_sector(_bearing(near, facing)))
@@ -15717,7 +15717,8 @@ class HeuristicPolicy:
             # A higher-priority target can be out of reach while another has
             # a clear cast line. Melee still gets the first chance to fire.
             for row in (target, *(row for row in targets if row is not target)):
-                if not config.cast_min < row[0] <= self._cast_reach or row[3].get("lastSeen"):
+                if (not config.cast_min < row[0] <= self._cast_reach or row[3].get("lastSeen")
+                        or self._crush_wasted(position, row)):
                     continue
                 cast_aim = aim_sector(_bearing(row, facing))
                 if (self._adjacent_attack_clear(obs, position, row)

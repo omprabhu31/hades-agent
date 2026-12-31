@@ -1,5 +1,5 @@
 # 399: Crush Shot at Theseus' shield
-Status: IN PROGRESS (built by the lead; two reviews to come)
+Status: IN PROGRESS (built by the lead; the first review taken, the second to come)
 Owner: Claude (lead)
 ## Goal
 Against Theseus alone he spends his time on blows that land, not on casts that burst on the shield or short of him.
@@ -13,5 +13,7 @@ Against Theseus alone he spends his time on blows that land, not on casts that b
 `heuristic.py`: `_crush_wasted`: with Crush Shot (`_cast_reach` below `cast_max`), in the Stadium, at Theseus: no cast from farther than `_SHIELD_CRUSH` 400, nor with his shield (75 degrees) towards the hero. Without the cast the ordinary approach goes on, and from 350 units the walk round the shield (231). His facing is read by `_shield_off`, which says nothing while he is out of the picture.
 ## Model
 `runtime/analysis/399/sim.py` is 231's model of Theseus alone (open floor, no god's aid) with three stones, each back after 5.5 s, the root, the recoil, the shield and the reach. 20 seeds, 150 s each: damage a second 18 before, 33 after; swings 47 and 88, casts 60 and 29, casts that hurt 13 and 21; HP lost 7 and 8. Without the boon both checkouts play alike. The model's Theseus has no god's aid and hits less than the real one, so the HP lost there says little.
+## First review (Claude, fresh session): merge
+Measurements confirmed, also that the link misses no hit. Taken by the lead: the stall's own cast and the rail's keep to the same rule; tests for the edges, an unknown facing and the stall; the marks below. Its risk, open: in the six base fights he lost 1.7 HP a second between 100 and 400 units of Theseus and 0.8 between 400 and 600, so closing in pays only if the fight gets shorter, at 1.7 throughout to about 156 s. The model lets casts from 400 to 430 units hurt more often than the logs do, which flatters the old rule.
 ## Live marks
-Theseus alone with Crush Shot, `base.py LIVE_C_Boss01.jsonl`, after three such fights: pass if at least a third of the casts hurt him (base 70 in 600) and he loses at most 266 HP a fight (base 1,594 in six); revert if he loses more than 400 HP a fight, or if the fights take longer than the base's 219 s on average.
+Theseus alone with Crush Shot, `base.py LIVE_C_Boss01.jsonl`, after four such fights: pass if at least a third of the casts hurt him (base 70 in 600), he loses at most 266 HP a fight on average (base 1,594 in six) and dies in none; revert if he loses more than 400 HP a fight, or dies in two of the first four; anything between: go on to eight fights, then the average decides against the base (266 HP). Report the seconds and the HP a second too (base 219 s, 1.21).

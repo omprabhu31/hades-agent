@@ -309,7 +309,9 @@ def cast_at(distance, angle, trait="AphroditeRangedTrait", name="Theseus"):
 
 @pytest.mark.parametrize("distance, angle, casts", [
     (380.0, 0.0, True), (380.0, 90.0, True), (420.0, 0.0, False),  # his back, his side, too far
-    (380.0, 180.0, False), (420.0, 180.0, False), (380.0, 110.0, False)])  # the shield
+    (380.0, 180.0, False), (420.0, 180.0, False), (380.0, 110.0, False),  # the shield
+    (400.0, 0.0, True), (401.0, 0.0, False), (380.0, 104.0, True), (380.0, 106.0, False),  # the edges
+    (380.0, None, True), (420.0, None, False)])  # his facing not known
 def test_crush_shot_waits_for_an_open_side_in_reach(distance, angle, casts):
     """It bursts on the shield or short of him, and its recoil costs the way in (handoff 399)."""
     move, button, _ = cast_at(distance, angle)
@@ -323,3 +325,17 @@ def test_crush_shot_waits_for_an_open_side_in_reach(distance, angle, casts):
     {"trait": None}, {"trait": "ZeusRangedTrait"}, {"trait": "PoseidonRangedTrait"}, {"name": "Minotaur"}])
 def test_other_casts_and_targets_are_as_before(other, angle):
     assert cast_at(420.0, angle, **other)[1] == CAST
+
+
+def test_a_hero_who_cannot_move_does_not_cast_at_the_shield_either():
+    """The stall's own cast at whoever is in line keeps to the same rule."""
+    for angle, casts in ((180.0, False), (0.0, True)):
+        policy, pressed = HeuristicPolicy(), []
+        for _ in range(40):
+            pressed.append(int(policy.act({
+                "room": {"name": "C_Boss01", "depth": 36, "combat": True}, "hud": {}, "elapsed_frames": 2,
+                "enemies": [theseus(380.0, angle=angle)],
+                "hero": {"x": 0.0, "y": 0.0, "angle": 0, "hp": 100, "castAmmo": 1,
+                         "traits": [{"name": "AphroditeRangedTrait"}]},
+                "view": {"x": 0, "y": 0, "halfWidth": 1066, "halfHeight": 600}})[1]))
+        assert (CAST in pressed) == casts
