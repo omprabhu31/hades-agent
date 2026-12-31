@@ -1132,7 +1132,22 @@ function Sections.house(obs, info, run)
       end
     end
   end
+  -- The drawn use prompt tells a door that can be used from a shut one.
+  local prompts = (ScreenAnchors or {}).UsePrompts or {}
+  for _, exit in ipairs(exits) do
+    exit.usePrompt = liveId(prompts[exit.id]) and #obs.screens == 0
+  end
   obs.house = { map = map, exits = exits }
+  if map == "DeathAreaBedroomHades" and #obs.screens == 0 and obs.screen ~= "PauseScreen" then
+    -- The portrait on the nightstand (DeathLoopData.lua:4789), only while it is
+    -- in the picture: from the way in it is not (handoff 388).
+    local x, y = loc(555700)
+    local prompt = liveId(prompts[555700])
+    local view = not prompt and run and run.Hero and cameraView(run)
+    if x ~= nil and y ~= nil and (prompt or (view and inPicture(x, y, view))) then
+      obs.house.portrait = { id = 555700, x = round1(x), y = round1(y), usePrompt = prompt }
+    end
+  end
 end
 
 function Sections.mirror(obs, info, run)

@@ -8,6 +8,9 @@ once; anything that may have spent Nectar or Darkness latches the visit.
 """
 from __future__ import annotations
 
+import math
+import time
+
 MAX_ATTEMPTS = 2
 
 # gift_nectar statuses after which no Gift press can have happened, and that
@@ -111,3 +114,78 @@ def mirror_done(purchases: list) -> bool:
     # mirror was not reached; a second attempt only buys what is affordable
     # and verifies each rank, so retrying an empty result is safe.
     return bool(purchases)
+
+
+# Open floor of the Great Hall between its furniture, each stretch below walked
+# in the game (live025; handoff 388 on 31 December 2026).
+HALL = "DeathArea"
+_HALL_POINTS = {
+    "entry": (2830.0, 5040.0), "achilles": (2970.0, 3380.0), "west": (3241.0, 4262.0),
+    "middle": (3670.0, 4720.0), "centre": (4570.0, 4540.0), "arch": (4830.0, 5100.0),
+    "lounge": (4740.0, 5390.0), "stall": (4960.0, 5530.0), "bedroom": (5400.0, 4720.0),
+}
+_HALL_WAYS = (("achilles", "west"), ("west", "middle"), ("entry", "middle"), ("middle", "centre"), ("centre", "arch"),
+              ("arch", "lounge"), ("lounge", "stall"), ("arch", "bedroom"), ("centre", "bedroom"))
+
+
+_HALL_THERE = 200.0  # as good as at the point
+
+
+def hall_way(start, goal) -> list[tuple[float, float]]:
+    """The points to walk through in the Great Hall between two places, or none for a short way."""
+    if None in start or None in goal:
+        return []
+
+    def nearest(place):
+        return min(_HALL_POINTS, key=lambda name: math.dist(_HALL_POINTS[name], place))
+
+    first, last = nearest(start), nearest(goal)
+    routes = {first: (0.0, [first])}
+    open_names = [first]
+    while open_names:
+        name = min(open_names, key=lambda n: routes[n][0])
+        open_names.remove(name)
+        for a, b in _HALL_WAYS:
+            if name not in (a, b):
+                continue
+            other = b if name == a else a
+            length = routes[name][0] + math.dist(_HALL_POINTS[a], _HALL_POINTS[b])
+            if other not in routes or length < routes[other][0]:
+                routes[other] = (length, routes[name][1] + [other])
+                open_names.append(other)
+    points = [_HALL_POINTS[name] for name in routes[last][1]]
+    if len(points) == 1:
+        return []
+    # A point behind him, or beyond the goal, would only send him back.
+    if (math.dist(start, points[0]) < _HALL_THERE
+            or math.dist(start, points[1]) <= math.dist(points[0], points[1])):
+        points = points[1:]
+    if len(points) > 1 and (math.dist(goal, points[-1]) < _HALL_THERE
+                            or math.dist(goal, points[-2]) <= math.dist(points[-1], points[-2])):
+        points = points[:-1]
+    return points
+
+
+def walk_hall(macro, bridge, goal, *, until=None, deadline: float | None = None) -> bool:
+    """Walk the points before `goal`; the last stretch is the caller's.
+
+    False when the way broke off: out of time, a point not reached, an open
+    screen or another map. `until(obs)` ends it early, as arrived."""
+    def away(obs) -> bool:
+        return ((obs.get("house") or {}).get("map") != HALL or bool(obs.get("screens"))
+                or obs.get("screen") == "PauseScreen")
+
+    obs = bridge.policy_obs() or {}
+    hero = obs.get("hero") or {}
+    if away(obs):
+        return False
+    for x, y in hall_way((hero.get("x"), hero.get("y")), goal):
+        obs = bridge.policy_obs() or {}
+        if away(obs):
+            return False
+        if until is not None and until(obs):
+            return True
+        left = 8.0 if deadline is None else min(8.0, deadline - time.monotonic())
+        if left <= 0 or not macro.walk_to(x, y, radius=150, timeout=left, until=until, abort=away):
+            return False
+    return not away(bridge.policy_obs() or {})

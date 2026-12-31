@@ -38,6 +38,8 @@ class Courtyard(SpeedBridge):
 def play(rig, monkeypatch, tmp_path):
     def run(game, *, restore=None, on_cut=None, weapon=None, choose=None):
         def press():
+            if getattr(game, "map", "RoomPreRun") != "RoomPreRun":
+                return  # a shut door
             game.log.append(("press", game.weapon))
             game.left = True
 
@@ -192,3 +194,76 @@ def test_the_flag_takes_only_known_weapons_and_reaches_the_policy(monkeypatch):
     assert "weapon" not in seen  # the field's default is the sword
     with pytest.raises(SystemExit):
         run_agent.main(["--weapon", "Rail"])
+
+
+@pytest.mark.parametrize("portrait_seen, rounds", [(True, 1), (False, 2)])
+def test_a_shut_bedroom_door_sends_him_to_the_portrait_and_back(play, monkeypatch, portrait_seen, rounds):
+    game = Courtyard()
+    game.map, game.open, seen = "DeathArea", False, []
+    yard = game.policy_obs
+
+    def policy_obs():
+        obs = yard()
+        if not game.left and game.map != "RoomPreRun":
+            to = {"DeathArea": "DeathAreaBedroom", "DeathAreaBedroom": "RoomPreRun"}.get(game.map, "DeathArea")
+            obs["house"] = {"map": game.map, "exits": [{"id": 1, "kind": "room", "to": to, "x": 0, "y": 0}]}
+            obs["room"]["name"] = game.map
+        return obs
+
+    def enter(macro, bridge):
+        seen.append("enter")
+        game.map = "DeathAreaBedroomHades"
+        return {"status": "left"}
+
+    def look(macro, bridge):
+        seen.append("look")
+        game.open = portrait_seen or seen.count("enter") == 2
+        return {"status": "looked" if portrait_seen else "no_dialogue"}
+
+    def door(macro, bridge, name):
+        """The press at a House door: the Hall's opens only after the portrait."""
+        if name == "DeathArea" and not game.open:
+            seen.append("shut")
+            return False
+        game.map = {"DeathArea": "DeathAreaBedroom", "DeathAreaBedroom": "RoomPreRun"}.get(name, "DeathArea")
+        return True
+
+    game.policy_obs = policy_obs
+    monkeypatch.setattr(run_agent, "enter_hades_bedroom", enter)
+    monkeypatch.setattr(run_agent, "look_at_portrait", look)
+    monkeypatch.setattr(run_agent, "wait_for_exit", door)
+    monkeypatch.setattr(run_agent, "talk_to", lambda *a: {"status": "nothing_to_say"})
+    monkeypatch.setattr(run_agent, "buy_work_orders", lambda *a: {"status": "none"})
+    monkeypatch.setattr(run_agent, "spend_darkness", lambda *a, **k: [])
+    log, _ = play(game)
+    # The door itself is tried before every errand, and the count spans both rooms.
+    looks = ["look"] if portrait_seen else ["look", "look"]
+    assert seen == ["shut", "enter", *looks] * rounds
+    assert log[-1] == ("press", SWORD)
+
+
+def test_a_door_that_never_opens_gets_two_errands_and_then_the_watchdog(play, monkeypatch, tmp_path):
+    game = Courtyard()
+    game.map, seen = "DeathArea", []
+    yard = game.policy_obs
+
+    def policy_obs():
+        obs = yard()
+        if not game.left:
+            obs["house"] = {"map": "DeathArea",
+                            "exits": [{"id": 1, "kind": "room", "to": "DeathAreaBedroom", "x": 0, "y": 0}]}
+            obs["room"]["name"] = "DeathArea"
+        return obs
+
+    def shut(macro, bridge, name):
+        run_agent.time.sleep(15)
+        return False
+
+    game.policy_obs = policy_obs
+    monkeypatch.setattr(run_agent, "enter_hades_bedroom", lambda *a: seen.append("enter") or {"status": "door_shut"})
+    monkeypatch.setattr(run_agent, "wait_for_exit", shut)
+    monkeypatch.setattr(run_agent, "talk_to", lambda *a: {"status": "nothing_to_say"})
+    monkeypatch.setattr(run_agent, "buy_work_orders", lambda *a: {"status": "none"})
+    play(game)
+    assert seen == ["enter", "enter"]
+    assert '"event": "stall"' in (tmp_path / "stalls.jsonl").read_text()
