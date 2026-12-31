@@ -336,6 +336,35 @@ def test_no_dash_on_the_way_lands_under_a_bomb_or_in_a_beam(monkeypatch, fire):
         policy.note_applied_movement(move)
         policy.note_applied_button(button)
     assert (move, button) == (1, 0 if fire else DASH)
+    assert (policy._pool_dash_rest > policy._game_now) is fire
+
+
+def test_the_walk_kept_for_a_refused_dash_leads_into_nothing_drawn(monkeypatch):
+    """A dash passes over a small zone just ahead; the walk in its place would not (second review of 397)."""
+    policy, step = to_the_pool(700.0, threats=[_RangedZone((75.0, 0.0), 30.0)], monkeypatch=monkeypatch)
+    assert step[:2] == (1, DASH) and policy._pool_walk == 0
+    assert to_the_pool(700.0, monkeypatch=monkeypatch)[0]._pool_walk == 1
+
+
+def test_after_a_refused_dash_he_fights_the_brutes_in_his_way(monkeypatch):
+    pair = [brute(x=100.0, y=-45.0), brute(x=100.0, y=45.0, ident=6), brute(x=20.0, y=-80.0, ident=7),
+            brute(x=20.0, y=80.0, ident=8)]
+    policy, step = to_the_pool(380.0, enemies=pair, monkeypatch=monkeypatch)
+    assert step[1] == DASH
+    policy._pool_dash_rest = policy._game_now + 0.1
+    obs = {"room": {"name": "D_Nowhere", "depth": 46, "combat": True}, "enemies": pair, "traps": [],
+           "hero": {"poisoned": True}, "interactables": [{"id": 9, "kind": "curePool", "ready": True, "x": 380.0, "y": 0.0}]}
+    assert policy._to_cure_pool(obs, obs["hero"], (0.0, 0.0), 0.0) is None
+
+
+def test_a_spent_pool_ends_the_count_of_the_way_to_it():
+    policy = HeuristicPolicy()
+    policy._pool_try = 99, 300.0, 1.0, 300.0, 3.0
+    obs = scene((7600.0, 8250.0), pools=((7700.0, 8250.0),), ready=False)  # poisoned anew before a clean look
+    policy._frame_room = "D_Mini08", 54
+    policy._cue_view.apply(obs, 0.1)
+    policy._note_pools(obs)
+    assert policy._pools_spent and policy._pool_try is None
 
 
 def tries(monkeypatch, places):

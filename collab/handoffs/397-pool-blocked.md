@@ -1,5 +1,5 @@
 # 397: poisoned, with brutes between him and the cure pool
-Status: built by the lead, reviewed by a Claude session (merge after fixes, taken); second review open
+Status: built by the lead, reviewed by a Claude session (merge after fixes, taken); second review by another Claude session (merge after fixes, taken)
 Owner: Claude (lead)
 ## Goal
 Rat brutes' poison takes no more attempts while a full cure pool is near.
@@ -41,5 +41,7 @@ Replay along the recorded way: in the fatal visit he dashes for the pool on the 
 New tests in `tests/test_puddles.py`; the first version's three failed without the change.
 ## First review (a Claude session): merge after fixes
 Taken, tested by the lead: the bombs and beams (above); the cap on the patience; one heading on a free way; a new way after each dash; no dash where the walls are not known; the text on the puddles; a test that had become too loose. Known and left: a dash on a free way can be missing for a dodge within its recharge (no cost in bites in the model; beams, bombs and darts are not in it); with two pools near he may still turn from one to the other, as before.
+## Second review
+By another Claude session (merge after fixes, taken by the lead): the walk kept for a refused dash is kept only if nothing drawn lies on it; after a refused dash he offers none for 0.3 s, so that he fights rather than stand idle; a dash whose button a later guard takes back becomes that walk; a spent pool ends the count of the way to it. Open: the wall check may refuse leaps over the pits of D_Mini08 and D_Mini10; no way to a pool looks at the saws of D_Combat03.
 ## Live check
-`runtime/analysis/324/check_live.py LIVE`: HP a spell of poison (base 24.4 in live145's 13 spells, 27.8 before 324). After 15 spells with a full pool seen: pass at 15 or less a spell and none of 60 HP or more; revert at 30 or more. Look at every such dash: a hit within 0.6 s after it (a bite, a beam, a bomb) in more than one of four is a reason to take the dash on a free way back.
+`runtime/analysis/324/check_live.py LIVE` for HP a spell of poison; its own verdict line has 324's marks and is to be ignored here. Base 24.4 in live145's 13 spells (standard deviation about 34), 27.8 in the 26 before 324. After 30 spells: pass at 15 or less a spell; at 30 or more look at the costliest spells and revert if the dash made them worse. Look at every such dash from the first on: a hit within 0.6 s after it (a bite, a beam, a bomb) in more than one of four, of at least eight, is a reason to take the dash on a free way back.
