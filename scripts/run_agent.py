@@ -1129,6 +1129,11 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         if house.get("map") == "RoomPreRun" and visits.pending("rack"):
                             do_rack()  # Verify current ownership before the courtyard gift.
                             continue
+                        if house.get("map") == HALL and errands:
+                            # Back from Hades' bedroom: straight to the door. The calls here
+                            # were made before the errand.
+                            for call in ("gift", "talk", "achilles", "contractor", "broker"):
+                                visits.record(call, True)
                         if house.get("map") in ("DeathArea", "RoomPreRun") and visits.pending("gift"):
                             gift = gift_nectar(macro, bridge, known_keepsakes=known_keepsakes)
                             print("gift", gift, flush=True)

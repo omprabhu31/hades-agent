@@ -26,16 +26,18 @@ class Game:
 
     def __init__(self, locked=False, frames_open=3):
         self.map, self.near, self.log, self.screens = hb.HALL, None, [], []
-        self.locked, self.lines = locked, frames_open
+        self.locked, self.lines, self.at, self.walks = locked, frames_open, (3000, 3400), []
 
     def policy_obs(self):
-        house = {"map": self.map, "exits": [], "characters": []}
+        house = {"map": self.map, "exits": [], "characters": [{"name": hb.ACHILLES, "x": 2899, "y": 3211}]}
         if self.map == hb.HALL:
             house["exits"] = [{"id": 1, "x": 4229, "y": 2733, "to": hb.HADES_BEDROOM,
                                "usePrompt": self.near == 4229 and not self.locked}]
         else:
-            house["portrait"] = {"id": 2, "x": 6077, "y": 4541, "usePrompt": self.near == 6077}
-        return {"house": house, "screens": list(self.screens), "screen": "InGameUI", "hero": {"x": 3000, "y": 3400}}
+            if self.near is not None and self.near > 5500:
+                house["portrait"] = {"id": 2, "x": 6077, "y": 4541, "usePrompt": self.near == 6077}
+        return {"house": house, "screens": list(self.screens), "screen": "InGameUI",
+                "hero": {"x": self.at[0], "y": self.at[1]}}
 
     def walk_with_detours(self, x, y, **kwargs):
         self.near = x
@@ -43,6 +45,7 @@ class Game:
 
     def walk_to(self, x, y, **kwargs):
         self.near = x
+        self.walks.append((x, y))
         return True
 
     def interact(self):
@@ -123,3 +126,17 @@ def test_a_covered_room_is_not_a_shut_door():
     assert not hb.wait_for_exit(game, game, hb.HALL)
     game.screens = ["Dialog"]
     assert hb.wait_for_exit(game, game, hb.HALL)
+
+
+def test_from_the_bedroom_door_he_goes_round_the_desk_to_achilles():
+    game = Game()
+    game.at = (6050, 4800)
+    hb.enter(game, game)
+    assert game.walks[:4] == [(5400, 4720), (4570, 4540), (3670, 4720), (3241, 4262)]
+
+
+def test_he_walks_into_the_room_to_find_the_portrait():
+    game = Game()
+    game.map = hb.HADES_BEDROOM
+    assert hb.look_at_portrait(game, game) == {"status": "looked"}
+    assert game.walks[0] == (5560, 4760)

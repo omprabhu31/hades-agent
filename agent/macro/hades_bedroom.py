@@ -8,12 +8,14 @@ from __future__ import annotations
 import time
 
 from .driver import MacroError
-from .house import _CONVERSATION_TIMEOUT, _MENU_TIMEOUT, _only_screen, _safety, _wait, _world, talk_to
+from .house import _CONVERSATION_TIMEOUT, _MENU_TIMEOUT, _PROMPT_TIMEOUT, _only_screen, _safety, _wait, _world, talk_to
 from .house_route import HALL, walk_hall
 from .weapons import approach_prompt, in_world
 
 HADES_BEDROOM = "DeathAreaBedroomHades"
+ACHILLES = "NPC_Achilles_01"
 _LOAD_TIMEOUT = 15.0
+_MID_ROOM = (5560.0, 4760.0)  # walked on 31 December; the portrait is in the picture from here
 _WAY_TIMEOUT = 30.0  # the points through the Hall
 _APPROACH_TIMEOUT = 12.0  # the last stretch, twice at most
 
@@ -55,7 +57,14 @@ def enter(macro, bridge) -> dict:
     """From the Hall: hear Achilles out, then go through Hades' door."""
     if _house(bridge).get("map") != HALL:
         return {"status": "house_unavailable"}
-    talk = talk_to(macro, bridge, "NPC_Achilles_01").get("status")
+    achilles = next((row for row in _house(bridge).get("characters") or () if row.get("name") == ACHILLES), None)
+    if achilles is not None:
+        # From the bedroom door the straight line to him runs into the Contractor's desk.
+        try:
+            walk_hall(macro, bridge, (achilles["x"], achilles["y"]), deadline=time.monotonic() + _WAY_TIMEOUT)
+        except MacroError:
+            pass
+    talk = talk_to(macro, bridge, ACHILLES).get("status")
     result = {"achilles": talk}
     if not _go(macro, bridge, HALL, _door):
         return dict(result, status="door_shut")
@@ -65,6 +74,15 @@ def enter(macro, bridge) -> dict:
 
 def look_at_portrait(macro, bridge) -> dict:
     """In Hades' bedroom: use the portrait and click its lines away."""
+    if not _house(bridge).get("portrait"):
+        # Out of the picture from the way in: he walks into the room to find it.
+        try:
+            macro.walk_to(*_MID_ROOM, radius=90, timeout=_APPROACH_TIMEOUT,
+                          abort=lambda obs: not in_world(obs, HADES_BEDROOM))
+        except MacroError:
+            pass
+        _wait(bridge, HADES_BEDROOM, lambda obs: (obs.get("house") or {}).get("portrait"), _PROMPT_TIMEOUT,
+              safe=_safety(macro))
     if not _go(macro, bridge, HADES_BEDROOM, lambda house: house.get("portrait")):
         return {"status": "portrait_unreachable"}
     macro.interact()

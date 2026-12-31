@@ -3715,7 +3715,7 @@ def test_hades_bedroom_gives_the_portrait_and_a_door_its_drawn_prompt():
     rt.execute("""
         local house = AgentBridge.Snapshot().house
         assert(house.exits[1].to == "DeathArea" and house.exits[1].usePrompt)
-        assert(house.portrait.x == 6077.9 and not house.portrait.usePrompt)
+        assert(house.portrait == nil)  -- the place of the picture is not known
         ScreenAnchors.UsePrompts = { [555700] = 72 }
         house = AgentBridge.Snapshot().house
         assert(house.portrait.usePrompt and not house.exits[1].usePrompt)
@@ -3802,3 +3802,14 @@ def test_broker_exports_only_rows_drawn_in_the_market_input_loop():
         ActiveScreens.Dialog = true
         assert(AgentBridge.Snapshot().broker == nil)
     """)
+
+
+def test_the_portrait_comes_only_while_it_is_in_the_picture(lua):
+    # Handoff 388: from the way into Hades' bedroom it is outside the camera's view.
+    lua.execute("CurrentDeathAreaRoom = { ObstacleData = {} }; MapState = { ActiveObstacles = {} }; ActiveScreens = {}; "
+                "function GetMapName() return 'DeathAreaBedroomHades' end; locs[555700] = { X = 1500, Y = 0 }")
+    follow_hero(lua, CLAMPS["rectangle"], 0, zoom=1.0)
+    obs = emitted(lua)[0]
+    assert "view" in obs and "portrait" not in obs["house"]
+    lua.execute("locs[1] = { X = 800, Y = 0 }")
+    assert emitted(lua)[0]["house"]["portrait"] == {"id": 555700, "x": 1500, "y": 0, "usePrompt": False}
