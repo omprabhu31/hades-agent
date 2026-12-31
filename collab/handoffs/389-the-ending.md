@@ -1,5 +1,5 @@
 # 389: the story's ending
-Status: DONE (merged; first live visit open)
+Status: DONE (played live in live143, with one correction)
 Owner: Codex (implementation); reviews: a fresh Claude session and a fresh Codex session
 ## Goal
 The agent plays through the story's ending, once, without ending the session, hanging, or giving the run up, and goes on with the next attempt.
@@ -56,3 +56,6 @@ Codex's own reviewing session ran out of usage; two fresh Claude sessions review
 2. Of 8596d812, the control flow: "merge after fixes". A Hall without a reunion would have ended the session (fixed as above). Accepted as they are: after one frame with a hidden HUD a refused press in Hades' room costs 60 s instead of 15 s a try; a restart of the agent between the Hall and Hades' bedroom follows the ordinary dialogue rules.
 
 The fixes after both reviews are the lead's: tested, not re-reviewed.
+
+## Live (live143b and live143c, 31 December 2026)
+The whole ending was played, with live143's older mod and one restart. He stopped at the road's end in `E_Story01`: Persephone stood at (9532, 15733), 690 units on, and he only talked to her from within 400. He now walks up to her from the road's end (80c2fe79, tested, not reviewed). In `Return01` the older mod reported no dialogue and the talk still went on. Seen times: `Return01` to `Return06` from about 04:03:46 to 04:08:40 UTC, the reunion 48 s, Hades' bedroom about 50 s. Not seen: the new mod's dialogue sign, and the later wins' narrated exit.

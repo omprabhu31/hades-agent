@@ -22,12 +22,27 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Buy from Charon's shop | Done (verified in the game) |
 | Record every run (parameters, metrics, clips) | Done |
 | Clear Tartarus, beat Megaera | Done (live116: 1 of 1; live118: 2 of 2; live120: 1 of 1) |
-| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107 to live109: 1 of 1 each; live110: Alecto 1 of 1; live111: 2 of 2 and 1 of 1; live112: 1 of 1 each; live113 and live114: Alecto 1 of 1, Tisiphone 2 of 2 each; live115: 1 of 1 each; live116: Tisiphone 2 of 2; live117: Alecto 2 of 2, Tisiphone 1 of 1; live118: Alecto 2 of 2; live119: Alecto 1 of 1, Tisiphone 1 of 1; live120: Alecto 2 of 2, Tisiphone 1 of 1; live121: 1 of 1 each; live122: Alecto 1 of 1; live123: Alecto 2 of 2; live124: Megaera 1 of 1, Alecto 2 of 2; live125: Tisiphone 1 of 1; live126: Tisiphone 1 of 1, Alecto 2 of 2; live127: Megaera 1 of 1, Alecto 2 of 2; live128 to live136: all 25 Fury fights won; live139 to live141: all 8) |
-| Clear Asphodel, Elysium and the Styx | Asphodel cleared 83 times, the last in live142; Elysium cleared 27 times in 39 tries at its bosses (live114, live116 to live121, live123 to live128, live130 to live136, live138, live139, live141, live142); the Temple of Styx crossed fourteen times, with the sack for Cerberus (live119, live121, live124 to live126, live128, live130, live131, live134, live136, live138, live139, live141, live142) |
+| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107 to live109: 1 of 1 each; live110: Alecto 1 of 1; live111: 2 of 2 and 1 of 1; live112: 1 of 1 each; live113 and live114: Alecto 1 of 1, Tisiphone 2 of 2 each; live115: 1 of 1 each; live116: Tisiphone 2 of 2; live117: Alecto 2 of 2, Tisiphone 1 of 1; live118: Alecto 2 of 2; live119: Alecto 1 of 1, Tisiphone 1 of 1; live120: Alecto 2 of 2, Tisiphone 1 of 1; live121: 1 of 1 each; live122: Alecto 1 of 1; live123: Alecto 2 of 2; live124: Megaera 1 of 1, Alecto 2 of 2; live125: Tisiphone 1 of 1; live126: Tisiphone 1 of 1, Alecto 2 of 2; live127: Megaera 1 of 1, Alecto 2 of 2; live128 to live136: all 25 Fury fights won; live139 to live143: all 12) |
+| Clear Asphodel, Elysium and the Styx | Asphodel cleared 85 times, the last in live143; Elysium cleared 29 times in 41 tries at its bosses (live114, live116 to live121, live123 to live128, live130 to live136, live138, live139, live141 to live143); the Temple of Styx crossed sixteen times, with the sack for Cerberus (live119, live121, live124 to live126, live128, live130, live131, live134, live136, live138, live139, live141 to live143) |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet. The policies trained so far saw attack cues from off screen, so they are retired and need retraining |
-| Beat Hades at Heat 0 | **Done on 27 December 2026 (live121), again on 28 December (live125), twice on 29 December (live128 and live131) four times on 30 December (live134, live136, live138 and live139) and on 31 December (live142)**: nine wins in fourteen fights against him; not yet reliably. The first (live119) was lost with 16% of the first of his two health bars left, the third (live124) after the agent had come to him on low health, the fifth (live126) at the start of his second bar, the thirteenth (live141) with 19% of the second left |
+| Play through the story's ending | Done on 31 December 2026 (live143), with corrections to the code on the way (below) |
+| Beat Hades at Heat 0 | **Done on 27 December 2026 (live121), again on 28 December (live125), twice on 29 December (live128 and live131), four times on 30 December (live134, live136, live138 and live139) and twice on 31 December (live142 and live143)**: ten wins in fifteen fights against him; not yet reliably. The first (live119) was lost with 16% of the first of his two health bars left, the third (live124) after the agent had come to him on low health, the fifth (live126) at the start of his second bar, the thirteenth (live141) with 19% of the second left |
 
-### Latest session: 31 December 2026 (live142), the ninth win
+### Latest session: 31 December 2026 (live143), the tenth win and the story's ending
+
+One batch with the sword (normal speed, Heat 0, no God Mode), the first with the sword's aspect at its fifth and last rank, paid for by the Broker's trades (387).
+
+| Fights | Won | Deaths | Fury fights won | Hydra fights won | Theseus and Asterius | Hades |
+|---:|---:|---:|---|---|---|---|
+| 81 | 80 | 1 | 3 of 3 | 2 of 3 | 2 of 2 | 1 of 1 |
+
+The first attempt lost to the Hydra. The second beat Hades with 130 of 300 HP left. In the third, Hades no longer fought: after nine meetings with Persephone the story lets Zagreus pass. 2,955 HP were lost in all.
+
+The session's time was up in the middle of that last talk with Hades, and its code did not know the ending yet. So the new code for it (389) took over from there, in the same attempt. It stopped once: Persephone stood further from the road than on her earlier visits, and the agent waited where the road ends. With that corrected and the agent started again, it went by itself through the talk, the boat ride with the credits, the family's reunion and the portrait. This visit does not count as a win over Hades. The ending has not been played in one go without a restart; the story shows it only once.
+
+New for the next session: the agent opens a bedroom door shut by the story, by looking at the portrait in Hades' bedroom (388).
+
+### 31 December 2026 (live142), the ninth win
 
 One batch with the sword (normal speed, Heat 0, no God Mode), the first with 382 to 385 (below).
 

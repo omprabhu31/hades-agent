@@ -1099,3 +1099,5 @@
 - 2026-12-31 (lead): 382 to 385 merged, each after two reviews. Suite 6,771 passed, pyflakes clean.
 - 2026-12-31 (lead): live142 (seed 147, commit 11110a30): 38 of 38 fights, no death, Hades beaten a ninth time (9 wins in 14 fights), 1,713 HP. The batch ended early at the bedroom door, shut by a story event after Persephone's eighth meeting: 388.
 - 2026-12-31 (lead): 386 closed (no policy change). 387 merged after two reviews: the Broker's stall is found, and trades for Titan Blood. Suite 6,789 passed, pyflakes clean.
+- 2026-12-31 (lead): live143 (seed 148, commit 0f616108): 80 of 81 fights, 1 death (the Hydra), Hades beaten a tenth time (10 wins in 15 fights), 2,955 HP. The next visit to Hades was the peaceful one; 389 played the story's ending through from there, with one correction on the way (80c2fe79).
+- 2026-12-31 (lead): 388 (the shut bedroom door) and 389 (the ending) merged, each after two reviews. Suite 6,819 passed, pyflakes clean.
