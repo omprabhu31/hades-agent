@@ -76,6 +76,12 @@ The additional mixed second-bar simulation used 96 paired seeds, 39600 to 39695,
 
 Verification ran under `runtime/analysis/353/run hades-395` with stdin closed. `-m pytest -q -p no:cacheprovider tests/test_styx_fights.py` passed **210 tests**. With `tests/test_shot_view.py tests/test_camera_view.py tests/test_cue_view.py` added, **447 passed**. The three new cases failed against the base revision under `395/test_baseline.py`. `-m pyflakes agent/policy/styx.py tests/test_styx_fights.py` and `git diff --check` passed. The full suite was excluded by the live-session brief. Working scripts, room cuts, launch joins, traces and model output are under `runtime/analysis/395/`.
 
+### After the first review (lead)
+
+The first review (a Claude session: merge after one fix) found that a launch reckoned while Hades was unseen could no longer be corrected when he came back. Now a launch he is seen to have made up to 0.3 s after the reckoned time replaces it, once, and beams whose launch was never seen are remembered 0.3 s longer. What he fires more than 0.1 s before the wind-up's time is not taken for the beams any more, whether he is in the picture or not: that was the fault behind the two late hits of live141 (Dionysus' puddles). Eight new test cases. The what-if above over all casts of the worked fights, same starts: 57 contacts before, 40 now (live141 18 to 1, the others unchanged), 30 presses and 56 dashes in both.
+
+Limits the review named: the model turns its beams by nearly the rule the policy uses, so its counts show that the two agree, not how many hits are saved. Against his real facing the tracked axis stayed within 2.4 degrees in live141 and 3.0 after the launch in live142. If he leaves the picture 0.3 s or more before the launch, the axis is off by 3 to 5 degrees (chance: about 5), because he goes on turning; not corrected, as neither of the two casts was such a case. Damage to Hades: -0.9% to +0.4% (interval), accepted by the lead, to be watched live.
+
 ### Proposed live marks
 
 Count every 360-degree cast with a visible wind-up and Hades outside the cue box at release. Match its whole burn window, including the return into view. The base was two qualifying casts in 15 full-circle casts. Both hit, for 12 ticks and 216 HP total. Also record Hades-only DPS, the other beam casts, overlapping hands or rings, and whether an estimated clock ends before a real late burn.
