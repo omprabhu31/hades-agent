@@ -21,6 +21,7 @@ from agent.policy.snakestones import HALF, REACH, SIDES
 SWORD = 240.0
 APPROACH = SWORD - COMBAT_WALK_STEP  # the ordinary approach looks only for places so near an enemy
 SCRAP = 200  # cells
+LEAK = 200.0  # so far from where the map had a hole he looks again
 STAY = 150.0  # another crystal must be so much nearer to turn him round
 STAND_OFF = 20.0  # a throw's place lies so far inside its range: he cannot stop on the spot
 PICKUP = 60.0  # of the 85 to 100 units from which he picks a stone up
@@ -37,6 +38,8 @@ class FarCrystals:
     def __init__(self):
         self._visit = self._grid = None
         self._floor: frozenset = frozenset()
+        self._leaks = None  # where he stood when the map had a hole: finding that out takes 0.1 s
+        self._off: set = set()  # the ids of the Brimstones off his floor
         self._known: dict = {}  # what the walls do between a cell and a crystal
         self._goal = None  # (what for, cell)
         self._walk = None  # least way left, when that was, when he was last asked
@@ -50,6 +53,15 @@ class FarCrystals:
             return False
         self._stand(visit, grid, start)
         return bool(self._floor) and not any(self._around(place, SWORD) for _, place in enemies)
+
+    def off_floor(self, visit, grid, start, ident, place) -> bool:
+        """Whether no place on his floor lets him swing at a crystal (handoff 404). Once it is so, it has
+        to come as near as the ordinary approach asks before he turns back: they drift to and fro."""
+        self._stand(visit, grid, start)
+        near = APPROACH if ident in self._off else SWORD
+        off = bool(self._floor) and not any(self.line(cell, place) for cell in self._around(place, near))
+        (self._off.add if off else self._off.discard)(ident)
+        return off
 
     def goal(self, visit, grid, start, places, nearest):
         """Which of several crystals to go for ({its id: place}): one he can swing at from his
@@ -68,7 +80,7 @@ class FarCrystals:
         if visit != self._visit or grid is not self._grid:
             self.__init__()
             self._visit, self._grid = visit, grid
-        if self._cell(start) is None:
+        if (self._leaks is None or math.dist(self._leaks, start) > LEAK) and self._cell(start) is None:
             self._floor = self._joined(start)
 
     def _joined(self, start):
@@ -82,6 +94,7 @@ class FarCrystals:
             if cell not in best:
                 cells = frozenset(styx.reachable_cells(self._grid.cells, planner.centre(cell)))
                 if len(cells) >= styx.MAX_FLOOD_CELLS:  # the map leaks
+                    self._leaks = start
                     return frozenset()
                 best = max(best, cells, key=len)
                 if len(best) >= SCRAP:
@@ -105,7 +118,13 @@ class FarCrystals:
 
     def swing(self, now, start, ident, place, zones=()):
         """The same to a place to swing at the chosen crystal from, where the ordinary approach finds none."""
-        if ident != self.chosen or any(self.line(cell, place) for cell in self._around(place, APPROACH)):
+        if ident != self.chosen:
+            return None
+        return self.to_swing(now, start, place, zones)
+
+    def to_swing(self, now, start, place, zones=()):
+        """The same for any crystal."""
+        if any(self.line(cell, place) for cell in self._around(place, APPROACH)):
             return None
         return self._first(now, start, (), [("swing", lambda cell: math.dist(planner.centre(cell), place) <= SWORD
                                              and self.line(cell, place), None)], zones)
