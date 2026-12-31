@@ -2186,6 +2186,10 @@ _SHIELD_TURN = math.radians(50)  # of it at a time, so that it keeps clear of hi
 _SHIELD_ORBIT = 140.0
 _SHIELD_NEAR = 350.0  # from farther off, the ordinary approach
 _SHIELD_PATIENCE = 3.0  # if he turns with the hero, no longer than this; then the ordinary fight for as long
+# Crush Shot flies 200 units and bursts over 200 more. Ordered from nearer than
+# this on Theseus' open side, half did damage; from farther off a tenth, and in
+# front of the shield a twenty-fifth (handoff 399).
+_SHIELD_CRUSH = 400.0
 _SPEAR_ROOM = 650.0  # room for a walk to clear the spear after the release (handoff 337)
 _SPEAR_WALK = 480.0  # from nearer than this no walk clears it: straight away from him first
 _SPEAR_NEAR = 600.0  # from farther off, the ordinary approach
@@ -3396,7 +3400,7 @@ class HeuristicPolicy:
         self._adjacent_fuse_key: tuple | None = None
         self._adjacent_fuse_trail: deque = deque(maxlen=8)
         self._piercing_wave = False
-        self._cast_reach = self.config.cast_max
+        self._cast_reach, self._crush_shot = self.config.cast_max, False
         self.approach_pulse = False
         self.reflex_movement = False  # the wrapper yields movement when a reflex is active
         self.wading = 0  # the heading of a dash that may land short of a bank (handoff 277)
@@ -4233,7 +4237,7 @@ class HeuristicPolicy:
         if self._previous_button != IDLE:
             self._held_until = self._game_now + _HELD_SECONDS
         self._previous_hp = hp
-        self._cast_reach = self.config.cast_max
+        self._cast_reach, self._crush_shot = self.config.cast_max, False
         if "traits" in hud:
             self._piercing_wave = any(trait.get("name") == "SwordThrustWaveTrait" for trait in hud["traits"])
             self._chills = any((trait.get("name") or "").startswith("Demeter") for trait in hud["traits"])
@@ -4242,7 +4246,7 @@ class HeuristicPolicy:
             self._chilling_blows = any(trait.get("name") == "DemeterWeaponTrait" for trait in hud["traits"])
             # Visible boon tray. Absent traits leave the base stone's range.
             if any(trait.get("name") == "AphroditeRangedTrait" for trait in hud["traits"]):
-                self._cast_reach = min(self.config.cast_max, self.config.crush_cast_max)
+                self._cast_reach, self._crush_shot = min(self.config.cast_max, self.config.crush_cast_max), True
 
         room = (raw_obs.get("room") or {}).get("name") or ""
         if (room.startswith(_ASPHODEL_SKIRMISHES) and self._frame_room == _room_visit(raw_obs)
@@ -7912,6 +7916,16 @@ class HeuristicPolicy:
             return None
         bearing = math.atan2(place[1] - position[1], position[0] - place[0])
         return math.remainder(bearing - math.radians(enemy["angle"]), math.tau)
+
+    def _crush_wasted(self, position, row) -> bool:
+        """Whether Crush Shot would burst on Theseus' shield or short of him.
+
+        The cast roots the hero and throws him back, so he closes in instead."""
+        if (not self._crush_shot or self._frame_room[0] != _STADIUM or position is None
+                or row[3].get("name") != "Theseus"):
+            return False
+        off = self._shield_off(position, row[3])
+        return row[0] > _SHIELD_CRUSH or off is not None and abs(off) < _SHIELD_HALF
 
     def _round_the_shield(self, obs, position, facing, goals, fuses):
         """Walk round Theseus instead of swinging at his shield, and make room for a dodge while he aims."""
@@ -15348,7 +15362,7 @@ class HeuristicPolicy:
         if loaded:
             return 0, ATTACK, aim
         if (hud.get("castAmmo") or 0) > 0 and self.config.cast_min < target[0] <= self._cast_reach and (
-                _safe_to_fire(fuses, targets, aim, line_range=self._cast_reach)) and self._previous_button != CAST:
+                _safe_to_fire(fuses, targets, aim, line_range=self._cast_reach)) and self._previous_button != CAST and not self._crush_wasted(position, target):
             return 0, CAST, aim
         if near[0] < rail.KEEP_OFF:
             away = _away(aim_sector(_bearing(near, facing)))
@@ -15527,6 +15541,7 @@ class HeuristicPolicy:
         can_cast = (threat not in _CLOSE_THREATS and cast_ammo and not target[3].get("lastSeen")
                     and config.cast_min < distance <= self._cast_reach
                     and _safe_to_fire(fuses, targets, aim, line_range=self._cast_reach))
+        can_cast = can_cast and not self._crush_wasted(position, target)
         if mapped_lava:
             can_cast = can_cast and self._adjacent_attack_clear(obs, position, target)
             if adjacent is None and distance > config.attack_range and not can_cast:
@@ -15748,7 +15763,8 @@ class HeuristicPolicy:
             # A higher-priority target can be out of reach while another has
             # a clear cast line. Melee still gets the first chance to fire.
             for row in (target, *(row for row in targets if row is not target)):
-                if not config.cast_min < row[0] <= self._cast_reach or row[3].get("lastSeen"):
+                if (not config.cast_min < row[0] <= self._cast_reach or row[3].get("lastSeen")
+                        or self._crush_wasted(position, row)):
                     continue
                 cast_aim = aim_sector(_bearing(row, facing))
                 if (self._adjacent_attack_clear(obs, position, row)

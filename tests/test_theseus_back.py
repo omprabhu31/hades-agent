@@ -6,6 +6,7 @@ import pytest
 from agent.env.actions import ATTACK, CAST, DASH, IDLE, SPECIAL
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
+from agent.policy.heuristic import HeuristicConfig
 
 SHIELD = 70.0  # degrees to each side of his facing, as in the game's data
 
@@ -295,3 +296,69 @@ def test_with_his_facing_unknown_or_in_a_new_room():
 def fight_blind(boss):
     policy = HeuristicPolicy(infer_stalls=False)
     return [act(policy, boss, bull(900.0, 0.0))[1] for _ in range(2)], policy
+
+
+def cast_at(distance, angle, trait="AphroditeRangedTrait", name="Theseus"):
+    policy = HeuristicPolicy(infer_stalls=False)
+    obs = {"room": {"name": "C_Boss01", "depth": 36, "combat": True}, "hud": {},
+           "enemies": [theseus(distance, angle=angle) | {"name": name}], "elapsed_frames": 2,
+           "hero": {"x": 0.0, "y": 0.0, "angle": 0, "hp": 100, "castAmmo": 1,
+                    "traits": [{"name": trait}] if trait else []},
+           "view": {"x": 0, "y": 0, "halfWidth": 1066, "halfHeight": 600}}
+    return tuple(map(int, policy.act(obs)))
+
+
+@pytest.mark.parametrize("distance, angle, casts", [
+    (380.0, 0.0, True), (380.0, 90.0, True), (420.0, 0.0, False),  # his back, his side, too far
+    (380.0, 180.0, False), (420.0, 180.0, False), (380.0, 110.0, False),  # the shield
+    (400.0, 0.0, True), (401.0, 0.0, False), (380.0, 104.0, True), (380.0, 106.0, False),  # the edges
+    (380.0, None, True), (420.0, None, False)])  # his facing not known
+def test_crush_shot_waits_for_an_open_side_in_reach(distance, angle, casts):
+    """It bursts on the shield or short of him, and its recoil costs the way in (handoff 399)."""
+    move, button, _ = cast_at(distance, angle)
+    assert (button == CAST) == casts
+    if not casts:
+        assert button == IDLE and combat_direction(move - 1)[0] > 0.5  # he closes in meanwhile
+
+
+@pytest.mark.parametrize("angle", [0.0, 180.0])
+@pytest.mark.parametrize("other", [
+    {"trait": None}, {"trait": "ZeusRangedTrait"}, {"trait": "PoseidonRangedTrait"}, {"name": "Minotaur"}])
+def test_other_casts_and_targets_are_as_before(other, angle):
+    assert cast_at(420.0, angle, **other)[1] == CAST
+
+
+def test_a_hero_who_cannot_move_does_not_cast_at_the_shield_either():
+    """The stall's own cast at whoever is in line keeps to the same rule."""
+    for angle, casts in ((180.0, False), (0.0, True)):
+        policy, pressed = HeuristicPolicy(), []
+        for _ in range(40):
+            pressed.append(int(policy.act({
+                "room": {"name": "C_Boss01", "depth": 36, "combat": True}, "hud": {}, "elapsed_frames": 2,
+                "enemies": [theseus(380.0, angle=angle)],
+                "hero": {"x": 0.0, "y": 0.0, "angle": 0, "hp": 100, "castAmmo": 1,
+                         "traits": [{"name": "AphroditeRangedTrait"}]},
+                "view": {"x": 0, "y": 0, "halfWidth": 1066, "halfHeight": 600}})[1]))
+        assert (CAST in pressed) == casts
+
+
+@pytest.mark.parametrize("distance, casts", [(380.0, True), (420.0, False)])
+def test_the_empty_rail_keeps_to_the_same_reach(distance, casts):
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy._rail.bomb_ready = lambda now: False
+    button = int(policy.act({
+        "room": {"name": "C_Boss01", "depth": 36, "combat": True}, "hud": {}, "elapsed_frames": 2,
+        "enemies": [theseus(distance, angle=0.0)],
+        "hero": {"x": 0.0, "y": 0.0, "angle": 0, "hp": 100, "castAmmo": 1, "weapon": "GunWeapon", "gunAmmo": 0,
+                 "traits": [{"name": "AphroditeRangedTrait"}]},
+        "view": {"x": 0, "y": 0, "halfWidth": 1066, "halfHeight": 600}})[1])
+    assert (button == CAST) is casts
+
+
+def test_the_boon_decides_not_the_reach_it_sets():
+    policy = HeuristicPolicy(HeuristicConfig(cast_max=440.0), infer_stalls=False)
+    assert int(policy.act({
+        "room": {"name": "C_Boss01", "depth": 36, "combat": True}, "hud": {}, "elapsed_frames": 2,
+        "enemies": [theseus(420.0, angle=0.0)],
+        "hero": {"x": 0.0, "y": 0.0, "angle": 0, "hp": 100, "castAmmo": 1, "traits": [{"name": "AphroditeRangedTrait"}]},
+        "view": {"x": 0, "y": 0, "halfWidth": 1066, "halfHeight": 600}})[1]) != CAST
