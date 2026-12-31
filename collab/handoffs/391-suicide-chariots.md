@@ -1,5 +1,5 @@
 # 391: The suicide Chariots' ram
-Status: DONE (analysis, no policy change)
+Status: CLOSED, no policy change
 Owner: Codex
 ## Goal
 The small Chariots that ram and burst (`ChariotRamDeathWeapon`, `ChariotSuicide`) hit him clearly less often.
@@ -97,3 +97,6 @@ I tried one uncommitted variant. For a visible running wheel and an idle-button 
 For any subsequent candidate, use the same blast attribution and count over at least 60 distinct wheels with a visible running pose. Baseline **0.203 blasts per exposed running wheel**. Proposed pass at **0.14 or below** and revert at **0.25 or above**, or if median combat time in comparable wheel visits grows by a quarter as in 256. Keep actual HP per exposure and prior 256 accounting alongside this rate. Separate sword-triggered and contact-triggered blasts to catch a transfer between causes. Intermediate results need more exposures. These are proposed marks for future code, since this handoff has no live policy candidate.
 
 The exact blast collision shape and event timing remain uncertain, as do the exact wheel IDs in clustered bursts. The per-ram denominator is a running-wheel proxy. The brief's aggregate remains unreconciled. A recheck of a candidate needs closed-loop evidence covering both contact assumptions and the competing bow, spear and ballista guards.
+
+### Lead's note
+The brief's 29 hits and 287 HP counted `ChariotSuicide` only and left out `ChariotSuicideElite`; the report's 37 and 366 are the right totals.
