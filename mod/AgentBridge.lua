@@ -1545,9 +1545,9 @@ function Sections.fishing(obs, _, run)
     local room = CurrentDeathAreaRoom
     local active = (MapState and MapState.ActiveObstacles or {})[chefId]
     local chef = room and active and not active.IsInvisible and liveId(chefId) and houseObject(chefId)
-    if chef then
+    if chef and cueOnScreen(chef.x, chef.y) then
       chef.promptTarget = fishingPrompt(chefId, "Fishing_ChefInteract")
-      chef.notice = fishing.chefIcon == room and cueOnScreen(chef.x, chef.y)
+      chef.notice = fishing.chefIcon == room
       if fishing.chefScene == room then
         chef.serving = not fishing.chefFinished
         chef.turnedIn = fishing.chefFinished == true
@@ -1567,14 +1567,22 @@ function Sections.fishing(obs, _, run)
   local bobber = fishing.bobber
   if bobber then
     local x, y = loc(bobber.id)
-    if liveId(bobber.id) and cueOnScreen(x, y) then
+    -- The engine chains a false dip and the bobber's return back to idle
+    -- without a Lua call (Fx.sjson), so the graphic itself is asked too. The
+    -- real dip is not chained: its last frame may end before he pulls.
+    local okG, graphic = pcall(GetAnimationName, { Id = bobber.id })
+    if liveId(bobber.id) and cueOnScreen(x, y) and okG and graphic ~= bobber.graphic
+      and bobberPoses[graphic or ""] then
+      row.bobber = { pose = bobberPoses[graphic] }
+    elseif liveId(bobber.id) and cueOnScreen(x, y) then
       row.bobber = { pose = bobber.pose, age = ageOf(bobber.drawn) }
     else
       fishing.bobber = nil  -- an unseen dip cannot be reacquired
     end
   end
   row.phase = fishing.phase
-  if liveId(fishing.resultId) then row.result = fishing.result end
+  -- DisplayUnlockText fades the title after 3 s and destroys it 1 s later.
+  if liveId(fishing.resultId) and (ageOf(fishing.resultAt) or 0) < 3 then row.result = fishing.result end
   if next(row) then obs.fishing = row end
 end
 
@@ -2433,7 +2441,7 @@ observe("SetAnimation", nil, function(_, args)
       if cueOnScreen(x, y) then fishing.phase = "casting" end
     elseif fishing.room == run.CurrentRoom and fishing.phase == "casting" and bobberPoses[name] then
       local x, y = loc(id)
-      fishing.bobber = cueOnScreen(x, y) and { id = id, pose = bobberPoses[name], drawn = now() } or nil
+      fishing.bobber = cueOnScreen(x, y) and { id = id, graphic = name, pose = bobberPoses[name], drawn = now() } or nil
     elseif id == chefId and name == "ChefGhostChopOnion2_Start" then
       fishing.chefScene, fishing.chefFinished = CurrentDeathAreaRoom, nil
     elseif id == fishing.spot then
@@ -2480,13 +2488,22 @@ observe("SetAlpha", nil, function(_, args)
 end)
 
 -- The presentation releases movement after the catch banner or chef tally.
--- Close only an observed presentation and use no control-lock state as input.
-observe("UnfreezePlayerUnit", nil, function(_, name)
-  if name ~= "Fishing" then return end
+-- Something else may still hold him then (UIScripts.lua, FreezeInputKeys): he
+-- is free, as a player finds out by moving, once nothing does.
+local function fishingReleased()
+  if not (fishing.phase or fishing.chefScene) then return end
+  local hero = CurrentRun and CurrentRun.Hero
+  if not hero or next(hero.FreezeInputKeys or {}) then return end
   if fishing.phase == "casting" or fishing.phase == "reeling" then
     fishing.bobber, fishing.phase = nil, "ready"
   end
   if fishing.chefScene and fishing.chefScene == CurrentDeathAreaRoom then fishing.chefFinished = true end
+end
+observe("UnfreezePlayerUnit", nil, fishingReleased)
+-- A hit ends the cast (Combat.lua:1158); early on no banner and no release follow.
+observe("CancelFishing", nil, function()
+  if fishing.phase == "casting" then fishing.bobber, fishing.phase = nil, "reeling" end
+  fishingReleased()
 end)
 
 observe("Flash", nil, function(_, args)
@@ -2518,7 +2535,7 @@ local function readMenuText(_, args)
   if label == "UseFishingPoint" or label == "Fishing_ChefInteract" then
     fishing.promptId, fishing.promptLabel = id, label
   elseif fishingTitles[label] and (fishing.phase == "casting" or fishing.phase == "reeling") then
-    fishing.resultId, fishing.result = id, fishingTitles[label]
+    fishing.resultId, fishing.result, fishing.resultAt = id, fishingTitles[label], now()
   end
   local aspectScreen = (ScreenAnchors or {}).WeaponUpgradeScreen
   if aspectScreen then

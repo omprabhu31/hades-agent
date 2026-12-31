@@ -1148,7 +1148,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             break
                         continue
                     chef = house.get("chef") or {}
-                    chef_due = (fishing_enabled and chef and visits.pending("chef")
+                    chef_due = (fishing_enabled and house.get("map") == HALL and visits.pending("chef")
                                 and (fish_to_turn_in or chef.get("notice") or chef.get("promptTarget")))
                     rod_due = (fishing_enabled and house.get("map") == HALL and sword_rank == MAX_RANK
                                and not rod_confirmed and visits.pending("contractor"))

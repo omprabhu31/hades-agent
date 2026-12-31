@@ -34,6 +34,7 @@ function Destroy(a)
 end
 animationNames, animationChains, animationLoops = {}, {}, {}
 function GetAnimationName(a) return animationNames[a.Id] end
+function CancelFishing() end
 function GetBaseDataValue(a)
   assert(a.Type == "Animation")
   if a.Property == "ChainTo" then return animationChains[a.Name] end
@@ -359,6 +360,58 @@ def test_chef_reports_only_the_drawn_cue_and_turn_in_presentation(lua):
     assert lua.eval("chefRow().notice") is False and lua.eval("chefRow().serving") is True
     lua.execute('UnfreezePlayerUnit("Fishing")')
     assert lua.eval("chefRow().turnedIn") is True
+    lua.execute("locs[423399].X = 2200")
+    assert lua.eval("chefRow()") is None  # out of the picture nothing is said of him
+
+
+def fishing_cast(lua):
+    lua.execute(r'''
+      topScreen = "InGameUI"
+      locs[70], locs[71] = { X = 180, Y = 110 }, { X = 180, Y = 110 }
+      liveIds[81] = true
+      CurrentRun.Hero.FreezeInputKeys = { Fishing = {} }
+      function fishRow() return AgentBridge.Snapshot().fishing end
+      SetAnimation({ DestinationId = 70, Name = "FishingPointActive" })
+      SetAlpha({ Id = 70, Fraction = 0 })
+      SetAnimation({ DestinationId = 1, Name = "ZagreusInteractionFishing_Start" })
+      SetAnimation({ DestinationId = 71, Name = "FishingBobberFakeDunkA" })
+    ''')
+
+
+def test_a_bobber_is_what_is_drawn_now(lua):
+    fishing_cast(lua)
+    assert lua.eval("fishRow().bobber.pose") == "false_dip"
+    lua.execute('animationNames[71] = "FishingBobberIdle"')  # chained by the engine
+    assert dict(lua.eval("fishRow().bobber")) == {"pose": "idle"}
+    lua.execute('SetAnimation({ DestinationId = 71, Name = "FishingBobberDunk" }); animationNames[71] = nil')
+    assert lua.eval("fishRow().bobber.pose") == "dip"  # its last frame is over, he is still down
+
+
+def test_he_is_ready_only_once_nothing_holds_him(lua):
+    fishing_cast(lua)
+    lua.execute('CurrentRun.Hero.FreezeInputKeys = { Other = {} }; UnfreezePlayerUnit("Fishing")')
+    assert lua.eval("fishRow().phase") == "casting"
+    lua.execute('CurrentRun.Hero.FreezeInputKeys = {}; UnfreezePlayerUnit("Other")')
+    assert lua.eval("fishRow().phase") == "ready"
+
+
+def test_a_hit_ends_the_cast(lua):
+    fishing_cast(lua)
+    lua.execute("CancelFishing()")
+    assert dict(lua.eval("fishRow()")) == {"phase": "reeling"}  # the end of the presentation still holds him
+    lua.execute('CurrentRun.Hero.FreezeInputKeys = {}; UnfreezePlayerUnit("Fishing")')
+    assert lua.eval("fishRow().phase") == "ready"
+    fishing_cast(lua)
+    lua.execute("CurrentRun.Hero.FreezeInputKeys = {}; CancelFishing()")
+    assert lua.eval("fishRow().phase") == "ready"  # too early for any presentation
+
+
+def test_the_banner_is_gone_when_its_title_has_faded(lua):
+    fishing_cast(lua)
+    lua.execute('_worldTime = 5; CreateTextBox({ Id = 81, Text = "Fishing_FailedTitle" }); _worldTime = 7')
+    assert lua.eval("fishRow().result") == "failed"
+    lua.execute("_worldTime = 8.1")
+    assert lua.eval("fishRow().result") is None
 
 
 def test_camera_queries_and_script_requests_are_logging_only(lua):

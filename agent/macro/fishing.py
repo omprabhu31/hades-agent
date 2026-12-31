@@ -15,10 +15,16 @@ _WALK_SECONDS = 6.0
 _FISH_SECONDS = 30.0
 _START_SECONDS = 3.0
 _POLL_SECONDS = 0.025
-_MIN_REEL_AGE = 0.205
-_MAX_REEL_AGE = 0.595
+# A person needs 0.20 s from the dip they see. The age counts from the game's order
+# for the graphic, a frame or two before it is drawn, so he waits a little longer.
+# The game takes a press up to 0.68 s; the rest is for the way of the key.
+_MIN_REEL_AGE = 0.25
+_MAX_REEL_AGE = 0.50
 _SPOT_RADIUS = 120.0
 _CHEF_SECONDS = 25.0
+# Where the chef always stands, like the contractor's desk (DeathArea, id 423399). The
+# bridge shows him only while he is on the screen.
+CHEF = 3409.5, 5844.2
 
 
 def _unsafe(obs):
@@ -174,17 +180,16 @@ def turn_in_fish(macro, bridge, *, deadline=None):
 
     safe()
     obs = bridge.policy_obs() or {}
-    chef = (obs.get("house") or {}).get("chef")
-    if not chef or not in_world(obs, HALL) or time.monotonic() >= end:
+    if not in_world(obs, HALL) or time.monotonic() >= end:
         return {"status": "chef_unavailable"}
     try:
         with macro._input_stop(end):
             if not prompt(obs):
-                if not walk_hall(macro, bridge, (chef["x"], chef["y"]), until=prompt, deadline=end):
+                if not walk_hall(macro, bridge, CHEF, until=prompt, deadline=end):
                     return {"status": "chef_unreachable"}
                 left = end - time.monotonic()
                 if left > 0 and not prompt(bridge.policy_obs() or {}):
-                    macro.walk_to(chef["x"], chef["y"], radius=90, timeout=min(6.0, left),
+                    macro.walk_to(*CHEF, radius=90, timeout=min(6.0, left),
                                   until=prompt, abort=lambda frame: not in_world(frame, HALL))
             safe()
             if not prompt(bridge.policy_obs() or {}) or time.monotonic() >= end:

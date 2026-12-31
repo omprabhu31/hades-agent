@@ -49,3 +49,6 @@ The commands below ran from the task worktree through the shared 353 lock, with 
 ### Live validation
 
 Start with the first clear room showing a fishing point at 1.0 speed. Compare the room clip with `fishing.jsonl` for the prompt approach, visible real dip, input latency, displayed catch banner and movement returning before the door. Confirm that the camera inset does not hide a clearly visible bobber during its zoom. On the next Hall visit, compare `house.jsonl` with the Contractor's Purchased row and the chef's actual tally. The native prompt geometry, frame delivery delay and in-game catch and turn-in remain unmeasured.
+
+## Reviews
+Codex (fresh session): merge after fixes. Taken by the lead, tested, not re-reviewed: the chef's row only while he is on the screen (a remembered catch leads to where he always stands, as to the contractor's desk); "ready" only once nothing holds the hero, also after a hit early in the cast; the bobber's pose is the graphic drawn now, as the engine chains a false dip back to idle by itself; the banner's result ends with its title; the press between 0.25 and 0.50 s of the game's order for the graphic (before: 0.205 to 0.595), for the frame until it is drawn and the way of the key. How late the flash is drawn and the key arrives is not measured: compare the first `reel` row with its clip.

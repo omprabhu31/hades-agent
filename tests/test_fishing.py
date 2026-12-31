@@ -75,7 +75,7 @@ def test_reels_only_after_the_real_dip_and_waits_for_the_result(monkeypatch, ste
 
     pier = Pier(monkeypatch, step, rows)
     result, events = run(pier)
-    assert len(pier.presses) == 2 and 0.20 <= pier.presses[1] - 3 < 0.60
+    assert len(pier.presses) == 2 and 0.24 <= pier.presses[1] - 3 < 0.52
     assert [fields["pose"] for event, fields in events if event == "bobber"] == ["false_dip", "dip"]
     assert result["shown_result"] == "good" and result["status"] == "finished" and result["seconds"] >= 5
 
@@ -165,6 +165,6 @@ def test_chef_walks_to_the_prompt_and_waits_for_the_tally(monkeypatch, reachable
     monkeypatch.setattr(fishing, "walk_hall", walk)
     monkeypatch.setattr("agent.macro.mirror.time", fishing.time)
     assert fishing.turn_in_fish(pier, pier)["status"] == ("turned_in" if reachable else "chef_unreachable")
-    assert walks == [(20, 30)] and pier.presses == ([0] if reachable else [])
+    assert walks == [fishing.CHEF] and pier.presses == ([0] if reachable else [])
     if reachable:
         assert pier.now >= 1
