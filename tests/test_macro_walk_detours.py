@@ -278,7 +278,7 @@ def test_a_shop_screen_is_closed_not_interacted_with():
 
 
 def _run_loop_on(monkeypatch, tmp_path, frames, rec=None, env=None, macro=None, episode_fn=None,
-                 door_attempt_s=None, runs=0):
+                 door_attempt_s=None, runs=0, no_fishing=False):
     """Drive scripts.run_agent._loop over a list of (frame, obs) with fakes;
     return the macro calls and the printed lines. The per-attempt door cap is
     lifted unless `door_attempt_s` is given, so the room-window accounting
@@ -304,6 +304,8 @@ def _run_loop_on(monkeypatch, tmp_path, frames, rec=None, env=None, macro=None, 
     calls = []
 
     class FakeMacro:
+        fishing_tried = False
+
         def __init__(self, *a):
             pass
 
@@ -352,7 +354,8 @@ def _run_loop_on(monkeypatch, tmp_path, frames, rec=None, env=None, macro=None, 
     monkeypatch.setattr(ra, "Macro", FakeMacro)
     monkeypatch.setattr(ra.time, "sleep", lambda s: None)
     monkeypatch.setattr("builtins.print", lambda *a, **k: printed.append(" ".join(map(str, a))))
-    args = types.SimpleNamespace(max_minutes=1, rooms=99, runs=runs, speed=1.0, max_episodes=0, seed=0, use_special=False)
+    args = types.SimpleNamespace(max_minutes=1, rooms=99, runs=runs, speed=1.0, max_episodes=0, seed=0,
+                                 use_special=False, no_fishing=no_fishing)
     rec = rec or types.SimpleNamespace(dir=tmp_path, start_visit=lambda room: None, end_visit=lambda: None,
                                        cut_clip=lambda: None, start_capture=lambda: None, poll=lambda: None)
     bridge = Bridge()
@@ -365,6 +368,43 @@ def _run_loop_on(monkeypatch, tmp_path, frames, rec=None, env=None, macro=None, 
 def _scene(name, depth, screens):
     return {"room": {"name": name, "depth": depth, "combat": False}, "hero": {"x": 0, "y": 0, "angle": 0},
             "screens": screens, "doors": []}
+
+
+@pytest.mark.parametrize("disabled", [False, True])
+def test_runner_fishes_once_before_cutting_the_door_clip(monkeypatch, tmp_path, disabled):
+    import json
+    import scripts.run_agent as ra
+
+    room = _scene("A_Combat09", 2, [])
+    room["room"]["biome"] = "Tartarus"
+    room["doors"] = [{"id": 7, "x": 100, "y": 20, "lit": True, "reward": "Boon"}]
+    room["fishing"] = {"spot": {"id": 21, "x": 45, "y": 50, "promptTarget": True}}
+    arrived = _scene("A_Combat10", 3, [])
+    calls, clock, allowances = [], [50.0], []
+    monkeypatch.setattr(ra.time, "monotonic", lambda: clock[0])
+
+    def fish(macro, spot, log):
+        macro.fishing_tried = True
+        calls.append("fish")
+        clock[0] += 27.0
+        log("end", status="timeout", shown_result=None)
+
+    def exit_room(*, budget, before_press):
+        allowances.append(budget)
+        calls.append("door")
+        before_press()
+        return room["doors"][0]
+
+    monkeypatch.setattr(ra, "fish", fish)
+    _run_loop_on(monkeypatch, tmp_path, [(1, room), (2, room), (3, arrived)],
+                 macro={"take_door": exit_room}, no_fishing=disabled)
+    assert calls == (["door"] if disabled else ["fish", "door"])
+    assert allowances == [ra.ROOM_STALL_S]
+    log = tmp_path / "fishing.jsonl"
+    if disabled:
+        assert not log.exists()
+    else:
+        assert json.loads(log.read_text())["status"] == "timeout"
 
 
 def test_runner_logs_confirmed_pickups_only(monkeypatch, tmp_path):

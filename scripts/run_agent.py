@@ -37,13 +37,14 @@ from agent.input.watchdog import CombatInputWatchdog
 from agent.macro import characters, planner, styx
 from agent.macro.broker import HALL, MARKET, broker_budget, buy_titan_blood
 from agent.macro.contractor import buy_work_orders
+from agent.macro.fishing import fish, fishing_spot, turn_in_fish
 from agent.macro.driver import TALK_RING_MOVED, Macro, collectable_pickups, is_ware
 from agent.macro.house import SPEARPOINT, equip_keepsake, gift_nectar
 from agent.macro.house_company import NECTAR_RESERVE, HallCompany, advance_hall_dialogue, company_due
 from agent.macro.hades_bedroom import HADES_BEDROOM, enter as enter_hades_bedroom, look_at_portrait, wait_for_exit
 from agent.macro.house_route import HouseVisits, HudWait, gift_done, hall_way, mirror_done, rack_done, ready_for_action
 from agent.macro.mirror import spend_darkness
-from agent.macro.sword_aspect import aspect_pedestal, buy_sword_ranks
+from agent.macro.sword_aspect import MAX_RANK, aspect_pedestal, buy_sword_ranks
 from agent.macro.well import SEEK_SECONDS as WELL_SEEK_S, VISIT_SECONDS as WELL_VISIT_S, buy_at_well, may_visit, seek_well, well_target
 from agent.macro.weapons import (
     ASPECT_SCREEN, COURTYARD, RAIL, SWORD, next_unlock, pedestal_closed, remaining_weapon_keys, restore_sword,
@@ -300,6 +301,7 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--name", default="heuristic")
     p.add_argument("--no-clips", action="store_true")
+    p.add_argument("--no-fishing", action="store_true", help="skip the rod, fishing spots and the House chef")
     p.add_argument("--max-episodes", type=int, default=0, help="stop after this many combat episodes (0 = no limit)")
     p.add_argument("--whiff-penalty", type=float, default=0.0,
                    help="reward cost per attack with no enemy damage within 0.5 s (0 = off)")
@@ -712,6 +714,9 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
     hall_talk = 0.0, 0.0  # in a dialogue of the Hall: when a click was last sent, and last seen
     mirror_survey = {}  # "swaps": whether the Mirror offers second sides (263)
     sword_rank = None  # Learned only from the drawn aspect screen.
+    fishing_enabled = not getattr(a, "no_fishing", False)
+    fish_to_turn_in = False  # A catch seen in this session can guide him back to the chef.
+    rod_confirmed = False
     broker_blood_pending = False  # Recheck the sword menu after a confirmed Blood purchase.
     weapon_key_reserve = remaining_weapon_keys({})  # Assume no unlocks until the courtyard is seen.
     bedroom_shut = False  # the door out of the Great Hall did not open (handoff 388)
@@ -1059,10 +1064,16 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                    darkness_before=house.get("darkness"), darkness_after=after)
 
                     def do_contractor():
+                        nonlocal rod_confirmed
                         # Reserve before any input so STOP or a frozen stream
                         # cannot repeat a possibly committed transaction.
                         visits.record("contractor", True)
-                        result = buy_work_orders(macro, bridge)
+                        buy_rod = fishing_enabled and sword_rank == MAX_RANK and not rod_confirmed
+                        if buy_rod:
+                            result = buy_work_orders(macro, bridge, buy_rod=True, sword_rank=sword_rank)
+                            rod_confirmed = any(p["name"] == "FishingUnlockItem" for p in result["purchases"])
+                        else:
+                            result = buy_work_orders(macro, bridge)
                         print("contractor", result, flush=True)
                         _house_log(rec, runs_started, visit=visits.visit, contractor=result)
 
@@ -1136,6 +1147,11 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             print("the Pact menu does not start an escape; stopping", flush=True)
                             break
                         continue
+                    chef = house.get("chef") or {}
+                    chef_due = (fishing_enabled and chef and visits.pending("chef")
+                                and (fish_to_turn_in or chef.get("notice") or chef.get("promptTarget")))
+                    rod_due = (fishing_enabled and house.get("map") == HALL and sword_rank == MAX_RANK
+                               and not rod_confirmed and visits.pending("contractor"))
                     if screens:
                         pass  # dialogue in the House: handled by the overlay branch below
                     elif boat_return and name == HALL and time.monotonic() - visit_since < REUNION_WAIT_S:
@@ -1145,7 +1161,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         # start it, so `boat_return` holds until he leaves.
                         time.sleep(0.2)
                         continue
-                    elif runs_started >= a.runs and not boat_return:
+                    elif runs_started >= a.runs and not (boat_return or chef_due or rod_due):
                         print("in the House and run budget used; stopping", flush=True)
                         break
                     elif not ready_for_action(o, hud_wait.given_up):
@@ -1182,6 +1198,13 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             continue
                         if house.get("map") == "DeathArea" and visits.pending("contractor"):
                             do_contractor()
+                            continue
+                        if chef_due:
+                            visits.record("chef", True)
+                            result = turn_in_fish(macro, bridge, deadline=deadline)
+                            if result["status"] == "turned_in":
+                                fish_to_turn_in = False
+                            _house_log(rec, runs_started, visit=visits.visit, chef=result)
                             continue
                         if (chosen_weapon == SWORD and house.get("map") == HALL
                                 and house.get("broker") and visits.pending("broker")
@@ -1863,6 +1886,13 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         macro.seek_conversation(exit_door["x"], exit_door["y"])
                     continue
                 if any(d.get("lit") for d in o.get("doors") or []):
+                    if (fishing_enabled and (o.get("fishing") or {}).get("phase") in ("casting", "reeling")
+                            and time.monotonic() < macro.fishing_until):
+                        # An interrupted cast can still be on screen when the run resumes.
+                        started = time.monotonic()
+                        time.sleep(0.05)
+                        stall_since += time.monotonic() - started
+                        continue
                     after_boss = "PostBoss" in (room.get("name") or "")
                     if (not well_tried and (o.get("well") or after_boss) and ROOM_STALL_S
                             - (time.monotonic() - stall_since) >= WELL_SEEK_S + WELL_VISIT_S + DOOR_ATTEMPT_S):
@@ -1897,6 +1927,22 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                 # Recheck rewards and overlays before the door, including a
                                 # purchase that placed a consumable under the hero.
                                 continue
+                    if (fishing_enabled and budget_room is None and (spot := fishing_spot(o))
+                            and not macro.fishing_tried):
+                        started = time.monotonic()
+
+                        def log_fishing(event, **fields):
+                            nonlocal fish_to_turn_in
+                            if fields.get("shown_result") in ("good", "perfect"):
+                                fish_to_turn_in = True
+                            _run_log(rec, "fishing", event=event, room=room.get("name"),
+                                     depth=room.get("depth"), **fields)
+
+                        try:
+                            fish(macro, spot, log_fishing)
+                        finally:
+                            stall_since += time.monotonic() - started
+                        continue  # Refresh the frame before choosing the door.
                     start = room.get("name")
                     # The clip boundary is marked just before the press, once the
                     # capture has footage, so the press and the transition are on

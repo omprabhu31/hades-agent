@@ -1518,6 +1518,66 @@ function Sections.contractor(obs)
   obs.contractor = menu
 end
 
+-- RoomPresentation.lua draws the point, the bobber and the hero's cast.
+-- Keep their presentation separate from the game's fishing logic.
+local fishing = {}
+local chefId = 423399  -- DeathLoopData.lua, Great Hall
+local bobberPoses = {
+  FishingBobberIdle = "idle", FishingBobberFakeDunkA = "false_dip",
+  FishingBobberDunk = "dip", FishingBobberResurface = "resurface",
+}
+local fishingTitles = {
+  Fishing_SuccessPerfectTitle = "perfect", Fishing_SuccessGoodTitle = "good",
+  Fishing_FailedTitle = "failed",
+}
+
+local function fishingPrompt(id, label)
+  local prompts = (ScreenAnchors or {}).UsePrompts or {}
+  local prompt = prompts[id]
+  return liveId(prompt) and fishing.promptId == prompt and fishing.promptLabel == label
+    and next(prompts) == id and next(prompts, id) == nil
+end
+
+function Sections.fishing(obs, _, run)
+  if obs.screen ~= "InGameUI" or #obs.screens ~= 0 then return end
+  if obs.house then
+    if obs.house.map ~= "DeathArea" then return end
+    local room = CurrentDeathAreaRoom
+    local active = (MapState and MapState.ActiveObstacles or {})[chefId]
+    local chef = room and active and not active.IsInvisible and liveId(chefId) and houseObject(chefId)
+    if chef then
+      chef.promptTarget = fishingPrompt(chefId, "Fishing_ChefInteract")
+      chef.notice = fishing.chefIcon == room and cueOnScreen(chef.x, chef.y)
+      if fishing.chefScene == room then
+        chef.serving = not fishing.chefFinished
+        chef.turnedIn = fishing.chefFinished == true
+      end
+      obs.house.chef = chef
+    end
+    return
+  end
+  if fishing.room ~= run.CurrentRoom then return end
+  local row = {}
+  local id = fishing.spot
+  local spot = liveId(id) and houseObject(id)
+  if spot and cueOnScreen(spot.x, spot.y) then
+    spot.promptTarget = fishingPrompt(id, "UseFishingPoint")
+    row.spot = spot
+  end
+  local bobber = fishing.bobber
+  if bobber then
+    local x, y = loc(bobber.id)
+    if liveId(bobber.id) and cueOnScreen(x, y) then
+      row.bobber = { pose = bobber.pose, age = ageOf(bobber.drawn) }
+    else
+      fishing.bobber = nil  -- an unseen dip cannot be reacquired
+    end
+  end
+  row.phase = fishing.phase
+  if liveId(fishing.resultId) then row.result = fishing.result end
+  if next(row) then obs.fishing = row end
+end
+
 local function giftPrompt(unit)
   local label = houseUseLabels[unit]
   if label == nil or label.amount == nil or label.gift == nil then return nil end
@@ -1697,7 +1757,7 @@ function Sections.runCharacters(obs, info, run)
 end
 
 local SectionOrder = { "hero", "room", "units", "interactables", "doors", "pickups", "screens", "well", "house", "mirror", "houseGifts",
-                       "houseWeapons", "swordAspect", "contractor", "broker", "runCharacters" }
+                       "houseWeapons", "swordAspect", "contractor", "broker", "runCharacters", "fishing" }
 
 AB.MagmaLandings = nil
 AB.SplitShotEvents = {}
@@ -1927,6 +1987,7 @@ end
 resetWare()
 observe("LoadMap", function()
   resetWare()
+  fishing = {}
   AB.CameraTrace = nil
   AB.MagmaLandings = nil
   AB.SplitShotEvents = {}
@@ -2360,6 +2421,27 @@ end
 
 observe("SetAnimation", nil, function(_, args)
   eachDestination(args, drawAnimation, true)
+  local id, name = args.DestinationId, args.Name
+  local run = CurrentRun
+  if id and run and run.Hero then
+    if name == "FishingPointActive" or name == "FishingPointActive_NoShadow" then
+      fishing.room, fishing.spot = run.CurrentRoom, id
+      fishing.phase, fishing.bobber, fishing.resultId = nil, nil, nil
+    elseif fishing.room == run.CurrentRoom and id == run.Hero.ObjectId
+      and name == "ZagreusInteractionFishing_Start" then
+      local x, y = loc(id)
+      if cueOnScreen(x, y) then fishing.phase = "casting" end
+    elseif fishing.room == run.CurrentRoom and fishing.phase == "casting" and bobberPoses[name] then
+      local x, y = loc(id)
+      fishing.bobber = cueOnScreen(x, y) and { id = id, pose = bobberPoses[name], drawn = now() } or nil
+    elseif id == chefId and name == "ChefGhostChopOnion2_Start" then
+      fishing.chefScene, fishing.chefFinished = CurrentDeathAreaRoom, nil
+    elseif id == fishing.spot then
+      fishing.spot = nil
+    elseif fishing.bobber and id == fishing.bobber.id then
+      fishing.bobber = nil
+    end
+  end
   local screen = (ScreenAnchors or {}).WeaponUpgradeScreen
   if screen and args.DestinationId and (args.Name == "EquippedIcon" or args.Name == "Blank") then
     local labels = AB.AspectMenuLabels[screen] or {}
@@ -2369,6 +2451,9 @@ observe("SetAnimation", nil, function(_, args)
 end)
 observe("CreateAnimation", nil, function(_, args)
   eachDestination(args, drawAnimation, false)
+  if args.DestinationId == chefId and args.Name == "StatusIconWantsToTalk" then
+    fishing.chefIcon = CurrentDeathAreaRoom
+  end
   local kits = MapState and MapState.WeaponKits
   if kits and args.Name == "WeaponTitanBlood" and kits[args.DestinationId] then
     AB.AspectKitIcons[kits] = args.DestinationId
@@ -2377,10 +2462,31 @@ end)
 observe("StopAnimation", nil, function(_, args)
   if args.Name then eachDestination(args, stopAnimation, args.Name) end
   for _, name in pairs(args.Names or {}) do eachDestination(args, stopAnimation, name) end
+  if args.DestinationId == chefId and args.Name == "StatusIconWantsToTalk" then
+    fishing.chefIcon = nil
+  end
   local kits = MapState and MapState.WeaponKits
   if kits and args.Name == "WeaponTitanBlood" and AB.AspectKitIcons[kits] == args.DestinationId then
     AB.AspectKitIcons[kits] = nil
   end
+end)
+
+observe("SetAlpha", nil, function(_, args)
+  if args.Fraction ~= 0 then return end
+  if args.Id == fishing.spot then fishing.spot = nil end
+  if fishing.bobber and args.Id == fishing.bobber.id then
+    fishing.bobber, fishing.phase = nil, "reeling"
+  end
+end)
+
+-- The presentation releases movement after the catch banner or chef tally.
+-- Close only an observed presentation and use no control-lock state as input.
+observe("UnfreezePlayerUnit", nil, function(_, name)
+  if name ~= "Fishing" then return end
+  if fishing.phase == "casting" or fishing.phase == "reeling" then
+    fishing.bobber, fishing.phase = nil, "ready"
+  end
+  if fishing.chefScene and fishing.chefScene == CurrentDeathAreaRoom then fishing.chefFinished = true end
 end)
 
 observe("Flash", nil, function(_, args)
@@ -2409,6 +2515,11 @@ observe("FinishTargetMarker", nil, function(_, enemy) AB.TargetMarkers[enemy] = 
 local function readMenuText(_, args)
   local id, label, value = args.Id, args.Text, args.LuaValue
   if not id then return end
+  if label == "UseFishingPoint" or label == "Fishing_ChefInteract" then
+    fishing.promptId, fishing.promptLabel = id, label
+  elseif fishingTitles[label] and (fishing.phase == "casting" or fishing.phase == "reeling") then
+    fishing.resultId, fishing.result = id, fishingTitles[label]
+  end
   local aspectScreen = (ScreenAnchors or {}).WeaponUpgradeScreen
   if aspectScreen then
     local labels = AB.AspectMenuLabels[aspectScreen] or {}
@@ -2460,11 +2571,19 @@ observe("UpdateCostText", nil, function(_, object, textExists)
 end)
 
 observe("DestroyTextBox", nil, function(_, args)
-  if args.Id then AB.WareLabels[args.Id] = nil end
-  for _, id in pairs(args.Ids or {}) do AB.WareLabels[id] = nil end
+  local function forget(id)
+    AB.WareLabels[id] = nil
+    if id == fishing.promptId then fishing.promptId = nil end
+    if id == fishing.resultId then fishing.resultId = nil end
+  end
+  if args.Id then forget(args.Id) end
+  for _, id in pairs(args.Ids or {}) do forget(id) end
 end)
 
 local function forgetDrawnId(id)
+  if id == fishing.spot then fishing.spot = nil end
+  if fishing.bobber and id == fishing.bobber.id then fishing.bobber = nil end
+  if id == chefId then fishing.chefIcon, fishing.chefScene = nil, nil end
   AB.WareLabels[id] = nil
   AB.FountainReady[id], AB.DuoFrames[id], AB.ChaosTitles[id] = nil, nil, nil
   AB.KeySubtitles[id], AB.UnlockLabels[id], AB.RerollLabels[id] = nil, nil, nil

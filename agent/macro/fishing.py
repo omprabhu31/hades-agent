@@ -1,0 +1,202 @@
+"""Optional post-reward fishing and the House chef's drawn interaction."""
+from __future__ import annotations
+
+import time
+
+from agent.input.controller import InputStopped
+
+from . import planner
+from .driver import MacroError, collectable_pickups
+from .house_route import HALL, walk_hall
+from .mirror import _safety, _wait_for
+from .weapons import in_world
+
+_WALK_SECONDS = 6.0
+_FISH_SECONDS = 30.0
+_START_SECONDS = 3.0
+_POLL_SECONDS = 0.025
+_MIN_REEL_AGE = 0.205
+_MAX_REEL_AGE = 0.595
+_SPOT_RADIUS = 120.0
+_CHEF_SECONDS = 25.0
+
+
+def _unsafe(obs):
+    room, hero = obs.get("room") or {}, obs.get("hero") or {}
+    return (obs.get("screen") not in (None, "InGameUI") or obs.get("screens") or obs.get("boonMenu")
+            or room.get("combat") or obs.get("enemies") or obs.get("spawns")
+            or hero.get("dead") or hero.get("lava") or hero.get("poisoned") or hero.get("petrified"))
+
+
+def fishing_spot(obs):
+    room = obs.get("room") or {}
+    # Leave timed, poisoned and boss chambers to their normal exit logic.
+    if (room.get("biome") not in ("Tartarus", "Asphodel", "Elysium")
+            or "Boss" in (room.get("name") or "").replace("PostBoss", "")
+            or _unsafe(obs) or obs.get("pickupsComplete") is False or collectable_pickups(obs)
+            or not any(door.get("lit") for door in obs.get("doors") or ())):
+        return None
+    return (obs.get("fishing") or {}).get("spot")
+
+
+def _stand_safe(macro, obs):
+    grid, mirror = macro._geometry_view(obs)
+    here = macro._obs_xy(obs)
+    if grid is None or None in here:
+        return False
+    here = planner.transform(here, mirror)
+    zones = planner.transform_zones(planner.live_zones(obs), mirror)
+    return grid.walk_clear(here, here, zones) and not any(grid.lava_intervals(here, here))
+
+
+def fish(macro, spot, log):
+    """A single attempt. STOP and manual override propagate to the runner."""
+    macro.fishing_tried = True
+    log("spot_seen", spot=spot)
+    started = time.monotonic()
+    safe = _safety(macro)
+    outcome, result = "bridge_lost", None
+    try:
+        safe()
+        first = macro.obs()
+        visit = macro._geometry_visit(first)
+        hp = (first.get("hero") or {}).get("hp")
+
+        def problem(obs):
+            current_hp = (obs.get("hero") or {}).get("hp")
+            if hp is not None and current_hp is not None and current_hp < hp:
+                return "hit"
+            if macro._geometry_visit(obs) != visit or _unsafe(obs):
+                return "room_or_screen_changed"
+            return None
+
+        def at_prompt(obs):
+            row = (obs.get("fishing") or {}).get("spot") or {}
+            return row.get("id") == spot["id"] and row.get("promptTarget") and _stand_safe(macro, obs)
+
+        candidate = fishing_spot(first)
+        if candidate is None or candidate["id"] != spot["id"]:
+            outcome = "spot_unavailable"
+            return
+        walk_end = started + _WALK_SECONDS
+        if not at_prompt(first):
+            # Use the pickup planner's foot routes and clearance checks. A
+            # missing map or a route needing a dash is a reason to skip the spot.
+            with macro._input_stop(walk_end):
+                macro._walk_geometry(
+                    spot["x"], spot["y"], _SPOT_RADIUS, walk_end, until=at_prompt,
+                    walk_ok=lambda point: True, lava_walks=False, retry=True,
+                    rescue_lava=False, abort=problem,
+                )
+        safe()
+        current, _, speed, received = macro._snapshot()
+        abort = problem(current)
+        outcome = abort or "prompt_unavailable"
+        if (abort or not at_prompt(current) or time.monotonic() >= walk_end
+                or time.monotonic() - received > 0.15):
+            return
+        if speed is not None and _MIN_REEL_AGE * speed > _MAX_REEL_AGE:
+            outcome = "reaction_window_unavailable"
+            return
+        log("reached")
+        safe()
+        current, frame, _, received = macro._snapshot()
+        abort = problem(current)
+        if (abort or not at_prompt(current) or time.monotonic() >= walk_end
+                or time.monotonic() - received > 0.15):
+            outcome = abort or "prompt_lost"
+            return
+        opened = time.monotonic()
+        if not macro.interact():
+            outcome = "cast_refused"
+            return
+        macro.fishing_until = opened + _FISH_SECONDS
+        outcome = "timeout"
+        started_cast, pulled = False, False
+        last_pose, last_age = None, None
+        while time.monotonic() < macro.fishing_until:
+            safe()
+            obs, newer, speed, received = macro._snapshot()
+            if abort := problem(obs):
+                outcome = abort
+                return
+            row = obs.get("fishing") or {}
+            if (newer is None or frame is None or newer > frame) and time.monotonic() - received <= 0.15:
+                frame = newer
+                result = row.get("result") or result
+                phase = row.get("phase")
+                bobber = row.get("bobber") or {}
+                pose, age = bobber.get("pose"), bobber.get("age")
+                started_cast = started_cast or phase in ("casting", "reeling") or bool(bobber)
+                if started_cast and phase == "ready":
+                    outcome = "finished"
+                    return
+                if pose in ("false_dip", "dip", "resurface") and (
+                    pose != last_pose or (age is not None and last_age is not None and age < last_age)
+                ):
+                    log("bobber", pose=pose, age=age)
+                last_pose, last_age = pose, age
+                speed = speed if isinstance(speed, (int, float)) and speed > 0 else 1.0
+                if (pose == "dip" and age is not None and not pulled
+                        and age >= _MIN_REEL_AGE * max(1.0, speed)):
+                    # Age is rounded to centiseconds by the bridge. Allow
+                    # for delivery time and the rounding error before pressing.
+                    press_age = age + (time.monotonic() - received) * speed
+                    if press_age <= _MAX_REEL_AGE:
+                        if not macro.interact():
+                            outcome = "reel_refused"
+                            return
+                        pulled = True
+                        log("reel", dip_age=round(press_age, 3), frame_age=age)
+            if not started_cast and time.monotonic() >= opened + _START_SECONDS:
+                outcome = "cast_unconfirmed"
+                return
+            time.sleep(_POLL_SECONDS)
+    except InputStopped:
+        outcome = "interrupted"
+        raise
+    except MacroError:
+        outcome = "bridge_lost"
+    finally:
+        log("end", status=outcome, shown_result=result, seconds=time.monotonic() - started)
+
+
+def turn_in_fish(macro, bridge, *, deadline=None):
+    """Use the chef's sole drawn prompt and let the visible tally finish."""
+    safe = _safety(macro)
+    end = time.monotonic() + _CHEF_SECONDS
+    if deadline is not None:
+        end = min(end, deadline)
+
+    def prompt(obs):
+        chef = (obs.get("house") or {}).get("chef") or {}
+        return in_world(obs, HALL) and chef.get("promptTarget")
+
+    safe()
+    obs = bridge.policy_obs() or {}
+    chef = (obs.get("house") or {}).get("chef")
+    if not chef or not in_world(obs, HALL) or time.monotonic() >= end:
+        return {"status": "chef_unavailable"}
+    try:
+        with macro._input_stop(end):
+            if not prompt(obs):
+                if not walk_hall(macro, bridge, (chef["x"], chef["y"]), until=prompt, deadline=end):
+                    return {"status": "chef_unreachable"}
+                left = end - time.monotonic()
+                if left > 0 and not prompt(bridge.policy_obs() or {}):
+                    macro.walk_to(chef["x"], chef["y"], radius=90, timeout=min(6.0, left),
+                                  until=prompt, abort=lambda frame: not in_world(frame, HALL))
+            safe()
+            if not prompt(bridge.policy_obs() or {}) or time.monotonic() >= end:
+                return {"status": "chef_unreachable"}
+            if not macro.interact():
+                return {"status": "turn_in_refused"}
+    except MacroError:
+        return {"status": "chef_unreachable"}
+
+    def finished(frame):
+        return not in_world(frame, HALL) or (frame.get("house", {}).get("chef") or {}).get("turnedIn")
+
+    frame = _wait_for(bridge, finished, max(0.0, end - time.monotonic()), safe=safe) or {}
+    confirmed = in_world(frame, HALL) and (frame["house"].get("chef") or {}).get("turnedIn")
+    return {"status": "turned_in" if confirmed else "turn_in_unconfirmed"}

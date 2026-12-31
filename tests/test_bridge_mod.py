@@ -48,6 +48,8 @@ function SetAnimation(a, ...)
 end
 function CreateAnimation(a) end
 function StopAnimation(a) end
+function SetAlpha(a) end
+function UnfreezePlayerUnit(name) end
 function Flash(a) end
 function CreateTextBox(a) end
 function ModifyTextBox(a) end
@@ -264,6 +266,99 @@ def messages(rt):
         assert m is not None and m.kind != "bad_json", s
         out.append(m)
     return out
+
+
+def test_fishing_rows_follow_the_drawn_assets_and_prompt(lua):
+    lua.execute(r'''
+      topScreen = "InGameUI"
+      locs[70], locs[71] = { X = 180, Y = 110 }, { X = 180, Y = 110 }
+      liveIds[80], liveIds[81] = true, true
+      ScreenAnchors = { UsePrompts = { [70] = 80 } }
+      CurrentRun.CurrentRoom.FishingPointId = 70
+      CurrentRun.Hero.FishingState = "Perfect"
+      CurrentRun.Hero.FishingInput = true
+      function fishRow()
+        local obs = AgentBridge.Snapshot()
+        return obs.fishing
+      end
+    ''')
+    assert lua.eval("fishRow()") is None  # The room's hidden ID and phase reveal nothing.
+    lua.execute('SetAnimation({ DestinationId = 70, Name = "FishingPointActive_NoShadow" })')
+    assert dict(lua.eval("fishRow().spot")) == {"id": 70, "x": 180, "y": 110, "promptTarget": False}
+    lua.execute('CreateTextBox({ Id = 80, Text = "UseFishingPointLocked" })')
+    assert lua.eval("fishRow().spot.promptTarget") is False
+    lua.execute('CreateTextBox({ Id = 80, Text = "UseFishingPoint" })')
+    assert lua.eval("fishRow().spot.promptTarget") is True
+    lua.execute('ScreenAnchors.UsePrompts[7] = 81')
+    assert lua.eval("fishRow().spot.promptTarget") is False
+    lua.execute("locs[70].X = 2200")
+    assert lua.eval("fishRow()") is None
+    lua.execute(r'''
+      SetAlpha({ Id = 70, Fraction = 0 })
+      SetAnimation({ DestinationId = 1, Name = "ZagreusInteractionFishing_Start" })
+      SetAnimation({ DestinationId = 71, Name = "FishingBobberIdle" })
+      _worldTime = 2
+      SetAnimation({ DestinationId = 71, Name = "FishingBobberFakeDunkA" })
+      _worldTime = 2.22
+    ''')
+    assert dict(lua.eval("fishRow().bobber")) == {"pose": "false_dip", "age": 0.22}
+    lua.execute(r'''
+      SetAnimation({ DestinationId = 71, Name = "FishingBobberDunk" })
+      _worldTime = 2.43
+    ''')
+    assert dict(lua.eval("fishRow().bobber")) == {"pose": "dip", "age": 0.21}
+    assert set(lua.eval("fishRow()").keys()) == {"phase", "bobber"}
+    lua.execute('locs[71].X = 2200')
+    assert lua.eval("fishRow().bobber") is None
+    lua.execute('locs[71].X = 180')
+    assert lua.eval("fishRow().bobber") is None
+    lua.execute(r'''
+      SetAnimation({ DestinationId = 71, Name = "FishingBobberResurface" })
+    ''')
+    assert lua.eval("fishRow().bobber.pose") == "resurface"
+    lua.execute(r'''
+      SetAlpha({ Id = 71, Fraction = 0 })
+      CreateTextBox({ Id = 81, Text = "Fishing_SuccessGoodTitle" })
+    ''')
+    assert dict(lua.eval("fishRow()")) == {"phase": "reeling", "result": "good"}
+    lua.execute('UnfreezePlayerUnit("Fishing")')
+    assert lua.eval("fishRow().phase") == "ready"
+    lua.execute('topScreen = "PauseScreen"')
+    assert lua.eval("fishRow()") is None
+    lua.execute('topScreen = "InGameUI"; LoadMap({})')
+    assert lua.eval("fishRow()") is None
+
+
+def test_chef_reports_only_the_drawn_cue_and_turn_in_presentation(lua):
+    lua.execute(r'''
+      topScreen = "InGameUI"
+      function GetMapName() return "DeathArea" end
+      CurrentDeathAreaRoom = {}
+      MapState.ActiveObstacles = { [423399] = { Name = "ChefGhost01" } }
+      locs[423399] = { X = 180, Y = 110 }
+      liveIds[80] = true
+      ScreenAnchors = { UsePrompts = { [423399] = 80 } }
+      GameState = { CaughtFish = { HiddenFish = 7 } }
+      function chefRow()
+        local obs = AgentBridge.Snapshot()
+        return obs.house.chef
+      end
+    ''')
+    assert dict(lua.eval("chefRow()")) == {"id": 423399, "x": 180, "y": 110,
+                                          "notice": False, "promptTarget": False}
+    lua.execute(r'''
+      CreateAnimation({ Name = "StatusIconWantsToTalk", DestinationId = 423399 })
+      CreateTextBox({ Id = 80, Text = "Fishing_ChefInteract" })
+    ''')
+    assert lua.eval("chefRow().notice") is True and lua.eval("chefRow().promptTarget") is True
+    lua.execute(r'''
+      StopAnimation({ Name = "StatusIconWantsToTalk", DestinationId = 423399 })
+      ScreenAnchors.UsePrompts = {}
+      SetAnimation({ DestinationId = 423399, Name = "ChefGhostChopOnion2_Start" })
+    ''')
+    assert lua.eval("chefRow().notice") is False and lua.eval("chefRow().serving") is True
+    lua.execute('UnfreezePlayerUnit("Fishing")')
+    assert lua.eval("chefRow().turnedIn") is True
 
 
 def test_camera_queries_and_script_requests_are_logging_only(lua):

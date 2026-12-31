@@ -28,4 +28,24 @@ Game scripts (`Contents/Resources/Content/Scripts`, read only; quote short excer
 ## Acceptance
 Tests with a fake bridge: false dips not answered, the real one answered between 0.20 and 0.60 s after it is drawn at decision steps of 0.05 to 0.11 s, a hit, a menu, a STOP and a timeout in the middle; the purchase rules; the chef. The mod's tests for the rows, and that no hidden field is exported. pyflakes clean. State what only a live session can show, and what to look at there first.
 ## Report
-(owner)
+
+### Implementation
+
+- The Contractor scans the ordinary Work Orders first, then buys and confirms the one-Diamond rod when the sword aspect has been seen at rank 5. The broker's remaining Titan Blood chain can spend Diamonds while the rank is below 5. An unknown rank therefore defers the rod. A final Hall visit can finish the purchase after the courtyard has shown the rank.
+- The bridge follows the point's active graphic and live Use text, the four bobber graphics, and the catch banner. It tracks when the observed cast or chef tally releases movement. The chef exposes the visible notice and Use prompt. Future dips, fish holdings, fish identity, spawn chances and game fishing state are excluded from the observation. The policy encoder is unchanged.
+- The runner tries once per visit after collecting the reward. The approach uses the pickup geometry planner with guarded foot movement on mapped floor and a six-second limit. It skips bosses, all of Styx, missing geometry and unsafe or occupied rooms. The cast has a 30-second limit and checks STOP and observation freshness throughout. Its time is excluded from the room stall watchdog. The door still owns the clip cut.
+- After the Contractor, the chef is approached with a catch remembered from this session or a visible chef cue. An existing catch can go unclaimed while the chef is off screen and there is no remembered catch. The turn-in is bounded by the visit and session clocks.
+- `--no-fishing` disables the purchase, room detour and chef. `fishing.jsonl` records the sighting, prompt reached, dip observations, reel age as estimated from the received frame, and displayed result. Purchases and chef outcomes are in `house.jsonl`.
+
+### Offline verification
+
+The commands below ran from the task worktree through the shared 353 lock, with stdin closed. The first combined regression run exposed legacy runner callers that omit the new option. The default now covers those callers, and the reruns below passed. The first Lua run also caught two missing stub initialisations, which were corrected.
+
+- `-m pytest -q -p no:cacheprovider --tb=short tests/test_fishing.py tests/test_contractor.py tests/test_macro_walk_detours.py` passed 252 tests. The fake bridge covers 0.05–0.11 s decision steps, false dips, the real dip, hits, menus, STOP, loss of observations, timeouts, purchase ordering, chef reachability and the runner's clip and stall accounting.
+- `-m pytest -q -p no:cacheprovider --tb=short tests/test_bridge_mod.py` passed 250 tests.
+- `-m pytest -q -p no:cacheprovider --tb=short tests/test_blocking_pickups.py tests/test_house_mirror_stalls.py tests/test_interruption_pause.py` passed 165 tests.
+- `-m pyflakes scripts agent` and `git diff --check` passed.
+
+### Live validation
+
+Start with the first clear room showing a fishing point at 1.0 speed. Compare the room clip with `fishing.jsonl` for the prompt approach, visible real dip, input latency, displayed catch banner and movement returning before the door. Confirm that the camera inset does not hide a clearly visible bobber during its zoom. On the next Hall visit, compare `house.jsonl` with the Contractor's Purchased row and the chef's actual tally. The native prompt geometry, frame delivery delay and in-game catch and turn-in remain unmeasured.
