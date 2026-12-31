@@ -25,6 +25,7 @@ from agent.env.observations import (
 )
 
 from agent.policy import alecto_saws
+from agent.policy import assassin
 from agent.policy import bomb_bursts
 from agent.policy import brimstones
 from agent.policy import bull_sweep
@@ -3005,6 +3006,7 @@ class HeuristicPolicy:
 
     def _reset(self, approach: CombatApproach) -> None:
         self._combat_approach = approach
+        self._assassin_stab = assassin.StabTell()
         self._call = self._call_room = None
         self._call_protected = self._call_frozen = self._call_danger = self._call_now = False
         self._call_zones = []  # what is on him, for whether a walk gets clear
@@ -3409,6 +3411,7 @@ class HeuristicPolicy:
         room = _room_visit(raw_obs)
         if room != self._frame_room:
             self._frame_room = room
+            self._assassin_stab.reset()
             self._dash_from = None  # he is somewhere else now, not carried there by a dash
             self._alecto_saws.reset()
             self._chariot_samples.clear()
@@ -4253,6 +4256,8 @@ class HeuristicPolicy:
         self.known_enemies = raw_obs.get("enemies")
         self._follow_search()
         self._observe_frame(raw_obs)
+        if room == assassin.ROOM:
+            self._watch_assassin(raw_obs, position)
         self._hydra_dart_dodge = False
         if position is not None and room.startswith("B_Boss"):
             if not self._hero_trail or self._hero_trail[-1][0] < self._game_now:
@@ -13672,6 +13677,61 @@ class HeuristicPolicy:
         self.reflex_movement = True
         return chosen + 1, IDLE, aim
 
+    def _watch_assassin(self, obs, position):
+        if (position is None or not obs["room"].get("combat") or obs.get("screens")
+                or obs.get("loading") or obs.get("screen") not in (None, "InGameUI")):
+            self._assassin_stab.reset()
+            return
+        sight = None
+        for enemy in obs.get("enemies") or ():
+            if enemy.get("name") != assassin.ENEMY or enemy.get("lastSeen"):
+                continue
+            place = unit_position(enemy)
+            if self._cue_view.drawn(place):
+                sight = enemy.get("id"), place
+                break
+        self._assassin_stab.observe(self._game_now, sight, position,
+                                    lambda place: self._cue_view.drawn(place, before=True))
+
+    def _answer_assassin(self, obs, position, fuses, ranged):
+        tell = self._assassin_stab
+        age = tell.age(self._game_now)
+        if age is None or position is None:
+            return None
+        _, centre, _ = tell.last
+        aim = aim_sector(math.atan2(position[1] - centre[1], centre[0] - position[0]))
+        away = position[0] - centre[0], position[1] - centre[1]
+
+        def outward(move):
+            dx, dy = combat_direction(move - 1)
+            return dx * away[0] + dy * away[1]
+
+        if tell.dashed:
+            return 0, IDLE, aim  # leave the dash protected until the blade passes
+        if (assassin.DASH_AFTER <= age <= assassin.DASH_UNTIL
+                and self._protective_dash_ready and self._previous_button != DASH):
+            # Stay near enough to punish the long recovery. The shared
+            # guards can reject either flank or send him farther out.
+            short = self.config.dash_distance * _LANDING_FRACTIONS[0]
+
+            def flank(move):
+                distance = math.dist(centre, LavaView.end(position, move, short))
+                return (max(0, assassin.CLEAR_LANDING - distance), distance, move != self._previous_move)
+
+            dash = self._safe_dash(obs, position, flank, allowed=lambda move: outward(move) >= -1e-6)
+            if dash:
+                tell.dashed = True
+                return dash, DASH, aim
+        # Let the sword go and open a little distance before the dash. The
+        # same walk is the fallback when the dash or its landing is blocked.
+        for move in sorted(range(1, AIM_SECTORS + 1), key=outward, reverse=True):
+            if (outward(move) > 0 and move not in self._failed_moves
+                    and not self._enters_shot(position, move)
+                    and self._heading_clear(obs, position, move, COMBAT_GUARD_STEP, fuses, (), ranged)
+                    and self._dash_clears_pits(obs, position, move, reach=COMBAT_GUARD_STEP)):
+                return move, IDLE, aim
+        return 0, IDLE, aim
+
     def _choose(
         self, obs: dict, hero: dict, hud: dict, position: tuple[float, float] | None,
     ) -> tuple[int, int, int]:
@@ -14144,6 +14204,11 @@ class HeuristicPolicy:
         if dodge is not None:
             self.reflex_movement = self._emergency_move = True
             return dodge
+        if self._frame_room[0] == assassin.ROOM:
+            dodge = self._answer_assassin(obs, position, fuses, drawn)
+            if dodge is not None:
+                self.reflex_movement = True
+                return dodge
 
         def check_dodge(action):
             """Also not into what only a later step looks at, or none does (reviews of 200).
