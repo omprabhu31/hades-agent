@@ -2076,8 +2076,12 @@ _PUDDLE_SIDE = 1.0  # seconds without a step round a puddle, after which either 
 _PUDDLE_WALK = 90.0  # units to the edge of a puddle, from which on he dashes
 # Its prompt shows from 170. From some sides the map lets him no nearer than 147 (D_Mini03).
 _POOL_REACH = 120.0, 150.0
+# So many units before the next turn of his way he dashes: with a free way, and past brutes that bar it.
+_POOL_RUSH, _POOL_LEAP = 400.0, 250.0
 _POOL_REPLAN = 1.0
 _POOL_PATIENCE = 1.5  # without getting nearer, or at the prompt without a cure
+_POOL_AT_MOST = 4.0  # without getting nearer than ever before
+_POOL_DASH_REST = 0.3  # after a dash on the way that a bomb or a beam forbade
 _POOL_REST = 1.0  # then he leaves that pool alone for so long
 _POOL_REFILL = 3.05  # a used pool is full again after 3 s (CooldownDuration, ObstacleData.lua; 6 of 6 recorded)
 _POOL_BODY = 90.0
@@ -3095,7 +3099,9 @@ class HeuristicPolicy:
         self._pools_spent: dict = {}  # those of them that were used up when he last saw them: since when he knows
         self._pool_route = None  # to a cure pool: its id, the way there, when it was planned, the traps
         # and puddles then, and whether a way was found; the id goes with whether a pit lies between
-        self._pool_try = None  # its id, how much of the way was left at best and how long he has tried since
+        # Its id, how much of the way was left at best since the last setback and how long he has tried
+        # since, and the same without regard to setbacks.
+        self._pool_try = None
         self._pools_left = {}  # pools given up: until when
         self._shield_side = 0  # which way round Theseus he walks
         self._shield_since = 0.0
@@ -3166,6 +3172,8 @@ class HeuristicPolicy:
         self._pit, self._pit_visit, self._pit_steps, self._crossing = pits.PitCrossing(), None, 0, False
         self._pool_step = None  # (movement, button) on the way over a pit to a cure pool, checked
         self._pit_dash = 0  # the heading of the dash over a pit he means to make in this decision
+        self._pool_walk = None  # the step (0: none) that a dash on the way to a pool took the place of
+        self._pool_dash_rest = -math.inf  # game time until which he offers no such dash: a bomb or beam forbade one
         self._pit_counted = False  # and whether `_pit_steps` counts it
         self._pit_since = 0.0  # game time from which every enemy has been on another bank
         self._over_ways = None  # the room's ways over its pits
@@ -3487,7 +3495,7 @@ class HeuristicPolicy:
             self._shield_side, self._shield_blocked = 0, {}
             self._styx.reset()
             self._styx_due, self._styx_walk, self._pool_route = False, 0, None
-            self._pool_try, self._pools_left = None, {}
+            self._pool_try, self._pools_left, self._pool_dash_rest = None, {}, -math.inf
             self._pools_seen, self._pools_spent = set(), {}
             self._puddle_side = 0, -math.inf
             self._blades = {}
@@ -4347,7 +4355,7 @@ class HeuristicPolicy:
         self._adjacent_turn_move = 0
         self.reflex_movement = self._crossing = False
         self._far_move = 0
-        self._pool_step = None
+        self._pool_step = self._pool_walk = None
         if self._pit_counted and self._previous_button != DASH:
             self._pit_steps -= 1  # something held the dash back: it says nothing about the way over
         self._pit_dash, self._pit_counted = 0, False
@@ -4635,6 +4643,12 @@ class HeuristicPolicy:
         if (position is not None and self._pit_dash and (movement, button) == (self._pit_dash, DASH)
                 and self._fire_beyond_pit(raw_obs, position, movement)):
             movement, button, self._crossing, self.reflex_movement = 0, IDLE, False, False
+        if (position is not None and self._pool_walk is not None and self._pool_step == (movement, button)
+                and self._fire_beyond_pit(raw_obs, position, movement)):
+            # The bombs and beams are known only now. He walks on instead, and out of them;
+            # where he can not, the next looks let him fight.
+            movement, button, self._crossing, self.reflex_movement = self._pool_walk, IDLE, False, False
+            self._pool_step, self._pool_dash_rest = None, self._game_now + _POOL_DASH_REST
         if position is not None and not self._call_protected and self._in_styx() and self._fans.fans:
             movement, button = self._out_of_fans(raw_obs, position, movement, button)
         if position is not None and room == _STADIUM:
@@ -4740,7 +4754,8 @@ class HeuristicPolicy:
                 # and the navigator may not dash instead.
                 self.reflex_movement = True
         if self._pool_step == (movement, DASH) and button not in (DASH, CALL):
-            movement = self._previous_move = 0  # without its dash this is a walk into the pit
+            # Without its dash this is a walk into the pit, or on open floor the walk it took the place of.
+            movement = self._previous_move = self._pool_walk or 0
         self._previous_button = button
         if rail_held:
             self._rail.note(self._game_now, button == ATTACK)
@@ -8910,6 +8925,8 @@ class HeuristicPolicy:
                 since = self._pools_spent.pop(row.get("id"), self._game_now)
                 if not row.get("ready"):  # it was emptied no later than he first saw it so
                     self._pools_spent[row.get("id")] = since if self._game_now - since < _POOL_REFILL else self._game_now
+                    if self._pool_try is not None and self._pool_try[0] == row.get("id"):
+                        self._pool_try = None  # the way to it was made: the next one begins anew
 
     def _pools_near(self, obs, hero, position):
         """The cure pools worth a walk now."""
@@ -8991,10 +9008,18 @@ class HeuristicPolicy:
             if way is not None:
                 left = sum(math.dist(*pair) for pair in zip(way, way[1:]))
                 best = self._pool_try
-                if best is None or best[0] != ident or left < best[1] - 40.0:
-                    best = self._pool_try = ident, left, 0.0
-                self._pool_try = *best[:2], best[2] + self._decision_seconds  # of trying, not of dodging
-                if best[2] <= _POOL_PATIENCE:
+                if best is None or best[0] != ident:
+                    best = ident, left, 0.0, left, 0.0
+                _, near, tried, nearest, since = best
+                if left < near - 40.0:
+                    near, tried = left, 0.0
+                elif left > near + 40.0:
+                    near = left  # a dodge took him back: what he then makes good again is progress too,
+                if left < nearest - 40.0:
+                    nearest, since = left, 0.0  # but not for ever
+                step = self._decision_seconds  # of trying, not of dodging
+                self._pool_try = ident, near, tried + step, nearest, since + step
+                if tried <= _POOL_PATIENCE and since <= _POOL_AT_MOST:
                     if pool.get("usePrompt"):
                         return 0, IDLE, aim_sector(facing)  # it takes one press
                     step = (dash, DASH) if dash else (self._step_to_pool(obs, position, way[1]), IDLE)
@@ -9005,6 +9030,12 @@ class HeuristicPolicy:
                             return *step, aim_sector(facing)
                         if dash:
                             return None  # he fights on until the far bank is safe
+                    if now >= self._pool_dash_rest and math.dist(position, way[1]) > (_POOL_RUSH if move else _POOL_LEAP):
+                        leap = self._dash_on_way(obs, position, way[1], threats, 1 if move else 3)
+                        if leap:
+                            walk = move if move and self._pit_step_clear(obs, position, (move, IDLE), threats) else 0
+                            self._pool_step, self._pool_walk, self._pool_route = (leap, DASH), walk, None
+                            return leap, DASH, aim_sector(facing)
                     # One step blocked is no reason to turn to another pool.
                     return (move, IDLE, aim_sector(facing)) if move else None
             # No way there, or he gets no farther on it: try the next one.
@@ -9048,6 +9079,21 @@ class HeuristicPolicy:
         if not points and not there:
             return None
         return [position, *(planner.transform(point, mirror) for point in points), place]
+
+    def _dash_on_way(self, obs, position, goal, threats, headings):
+        """The dash towards that point by one of so many nearest headings, or 0.
+
+        It goes through the brutes: standing before them he takes one dose after the other (handoff 397)."""
+        if not self._combat_approach.terrain_view(obs)[2][0]:
+            return 0  # no wall is known here
+        dx, dy = goal[0] - position[0], goal[1] - position[1]
+
+        def off(move):
+            x, y = combat_direction(move - 1)
+            return -(x * dx + y * dy) / math.hypot(x, y)
+        return next((move for move in sorted(range(1, AIM_SECTORS + 1), key=off)[:headings]
+                     if self._open_walk(obs, position, [move], pits.LANDINGS[False][1])
+                     and self._pit_step_clear(obs, position, (move, DASH), threats)), 0)
 
     def _step_to_pool(self, obs, position, goal):
         """The heading towards that point past walls and the enemies he sees, or 0."""

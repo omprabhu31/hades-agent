@@ -148,7 +148,7 @@ def test_a_bite_comes_before_the_pool():
     for ago in (0.2, 0.3, 0.4):
         move, button, _ = act(policy, unit("RatThug", (150.0, 0.0), pose="EnemyRatThugAttackBite_Start", ago=ago),
                               room="D_Combat01", interactables=[pool], hero={"poisoned": True})
-        assert (move, button) != (1, IDLE)
+        assert move != 1
 
 
 def test_a_wind_up_out_of_view_is_not_known():

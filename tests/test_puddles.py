@@ -1,12 +1,14 @@
 """The poison puddles of the Styx's rat brutes (handoff 279)."""
 import math
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from agent.env.actions import ATTACK, CAST, DASH, IDLE
+from agent.env.actions import ATTACK, CAST, DASH
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
+from agent.policy.heuristic import _RangedZone
 from agent.policy.puddles import _LASTS, _SHAKEN, CLEAR, Y_SCALE, Puddles
 
 VISIT = ("D_Nowhere", 46)
@@ -220,7 +222,7 @@ def test_from_the_edge_he_swings_at_whom_he_reaches():
 def test_with_the_poison_fresh_he_walks_to_a_pool_farther_off():
     pool = (-780.0, 0.0)
     acts = fight(lambda t: [], seconds=4.0, pool=pool)  # seen at the start, 780 units off
-    assert math.dist(acts[-1][1], pool) < 200
+    assert min(math.dist(place, pool) for _, place, *_ in acts) < 200
     policy = HeuristicPolicy()
     policy._pools_seen = {9}
     row = {"id": 9, "kind": "curePool", "ready": True, "x": 1200.0, "y": 0.0}
@@ -271,6 +273,121 @@ def test_the_shaken_ground_counts_only_without_a_pool_to_go_to(monkeypatch):
     last = [fight(lambda t: [], poisoned_at=0, seconds=1.0, pool=pool)[-1][1] for pool in (None, (790.0, 0.0))]
     assert depth(last[0], shake, _SHAKEN) <= 1
     assert last[1][0] > 250  # through it, to the pool
+
+
+class Floor:
+    """An open floor without a wall."""
+
+    def terrain_step_clear(self, *args, **kwargs):
+        return True
+
+    attack_clear = walk_clear = zones_clear = terrain_step_clear
+
+    def plan(self, start, goal, *args, **kwargs):
+        return [SimpleNamespace(point=goal)]
+
+
+def to_the_pool(far, ready=True, enemies=(), threats=(), floor=True, monkeypatch=None):
+    policy = HeuristicPolicy()
+    if floor:
+        policy._combat_approach.terrain_view = lambda obs: (("x", 1), Floor(), (True, None))
+    monkeypatch.setattr(HeuristicPolicy, "_protective_dash_ready", ready)
+    obs = {"room": {"name": "D_Nowhere", "depth": 46, "combat": True}, "enemies": list(enemies), "traps": [],
+           "hero": {"x": 0.0, "y": 0.0, "angle": 0, "hp": 100, "maxHp": 100, "poisoned": True},
+           "interactables": [{"id": 9, "kind": "curePool", "ready": True, "x": far, "y": 0.0}],
+           "view": {"x": 0.0, "y": 0.0, "halfWidth": 1066, "halfHeight": 600}}
+    policy._pools_seen, policy._frame_room = {9}, ("D_Nowhere", 46)
+    return policy, policy._to_cure_pool(obs, obs["hero"], (0.0, 0.0), 0.0, threats)
+
+
+def test_past_brutes_that_bar_the_way_to_the_pool_he_dashes(monkeypatch):
+    """Two of them side by side on the way, as in the fatal visit of live145."""
+    pair = [brute(x=100.0, y=-45.0), brute(x=100.0, y=45.0, ident=6), brute(x=20.0, y=-80.0, ident=7),
+            brute(x=20.0, y=80.0, ident=8)]
+    policy, step = to_the_pool(380.0, enemies=pair, monkeypatch=monkeypatch)
+    assert step[:2] == (1, DASH) and policy._pool_step == (1, DASH) and policy._pool_walk == 0
+    assert to_the_pool(380.0, ready=False, enemies=pair, monkeypatch=monkeypatch)[1] is None
+
+
+def test_on_a_free_way_he_dashes_only_while_it_is_long_and_only_straight_on(monkeypatch):
+    assert to_the_pool(700.0, monkeypatch=monkeypatch)[1][:2] == (1, DASH)
+    assert to_the_pool(380.0, monkeypatch=monkeypatch)[1][:2] == (1, 0)
+    assert to_the_pool(700.0, ready=False, monkeypatch=monkeypatch)[1][:2] == (1, 0)
+    assert to_the_pool(700.0, floor=False, monkeypatch=monkeypatch)[1][:2] == (1, 0)  # walls unknown
+    landing = _RangedZone((300.0, 0.0), 100.0)
+    assert to_the_pool(700.0, threats=[landing], monkeypatch=monkeypatch)[1][:2] == (1, 0)
+
+
+@pytest.mark.parametrize("fire", [False, True])
+def test_no_dash_on_the_way_lands_under_a_bomb_or_in_a_beam(monkeypatch, fire):
+    """They are observed only after the way was chosen (first review of 397): then he walks it."""
+    policy = HeuristicPolicy()
+    policy._combat_approach.terrain_view = lambda obs: (("x", 1), Floor(), (True, None))
+    monkeypatch.setattr(HeuristicPolicy, "_fire_beyond_pit", lambda self, obs, position, move: fire)
+    for tick in range(3):
+        move, button, _ = map(int, policy.act({
+            "room": {"name": "D_Nowhere", "depth": 46, "combat": True, "biome": "Styx"}, "screen": "InGameUI",
+            "hud": True, "hero": {"x": 0.0, "y": 0.0, "angle": 0, "hp": 100, "maxHp": 100, "castAmmo": 0, "traits": [],
+                                  "poisoned": tick == 2},
+            "enemies": [{**brute(x=-600.0, y=300.0), "los": True, "hpFrac": 1.0, "angle": 180}], "doors": [],
+            "traps": [], "breakables": [], "elapsed_frames": 6, "camera": {"time": tick / 10},
+            "interactables": [{"id": 9, "kind": "curePool", "ready": True, "x": 700.0, "y": 0.0}],
+            "view": {"x": 0.0, "y": 0.0, "halfWidth": 1066, "halfHeight": 600}}))
+        policy.note_applied_movement(move)
+        policy.note_applied_button(button)
+    assert (move, button) == (1, 0 if fire else DASH)
+    assert (policy._pool_dash_rest > policy._game_now) is fire
+
+
+def test_the_walk_kept_for_a_refused_dash_leads_into_nothing_drawn(monkeypatch):
+    """A dash passes over a small zone just ahead; the walk in its place would not (second review of 397)."""
+    policy, step = to_the_pool(700.0, threats=[_RangedZone((75.0, 0.0), 30.0)], monkeypatch=monkeypatch)
+    assert step[:2] == (1, DASH) and policy._pool_walk == 0
+    assert to_the_pool(700.0, monkeypatch=monkeypatch)[0]._pool_walk == 1
+
+
+def test_after_a_refused_dash_he_fights_the_brutes_in_his_way(monkeypatch):
+    pair = [brute(x=100.0, y=-45.0), brute(x=100.0, y=45.0, ident=6), brute(x=20.0, y=-80.0, ident=7),
+            brute(x=20.0, y=80.0, ident=8)]
+    policy, step = to_the_pool(380.0, enemies=pair, monkeypatch=monkeypatch)
+    assert step[1] == DASH
+    policy._pool_dash_rest = policy._game_now + 0.1
+    obs = {"room": {"name": "D_Nowhere", "depth": 46, "combat": True}, "enemies": pair, "traps": [],
+           "hero": {"poisoned": True}, "interactables": [{"id": 9, "kind": "curePool", "ready": True, "x": 380.0, "y": 0.0}]}
+    assert policy._to_cure_pool(obs, obs["hero"], (0.0, 0.0), 0.0) is None
+
+
+def test_a_spent_pool_ends_the_count_of_the_way_to_it():
+    policy = HeuristicPolicy()
+    policy._pool_try = 99, 300.0, 1.0, 300.0, 3.0
+    obs = scene((7600.0, 8250.0), pools=((7700.0, 8250.0),), ready=False)  # poisoned anew before a clean look
+    policy._frame_room = "D_Mini08", 54
+    policy._cue_view.apply(obs, 0.1)
+    policy._note_pools(obs)
+    assert policy._pools_spent and policy._pool_try is None
+
+
+def tries(monkeypatch, places):
+    policy = HeuristicPolicy()
+    policy._pools_seen, policy._decision_seconds = {9}, 0.1
+    policy._frame_room = "D_Nowhere", 46
+    policy._puddles._dosed = 0.0
+    monkeypatch.setattr(HeuristicPolicy, "_protective_dash_ready", False)
+    obs = {"room": {"name": "D_Nowhere", "depth": 46, "combat": True}, "enemies": [], "hero": {"poisoned": True},
+           "traps": [], "interactables": [{"id": 9, "kind": "curePool", "ready": True, "x": 0.0, "y": 0.0}]}
+    for tick, far in enumerate(places):
+        if policy._to_cure_pool(obs, obs["hero"], (far, 0.0), 0.0) is None:
+            return tick
+    return None
+
+
+def test_ground_lost_to_a_dodge_does_not_use_up_his_patience_with_the_pool(monkeypatch):
+    """Thrown back from 500 units to 700, he makes the way good again: that is progress."""
+    assert tries(monkeypatch, (500.0, *[700.0] * 11, 650.0, 600.0, 550.0, 500.0, 450.0)) is None
+
+
+def test_to_and_fro_before_a_pool_he_does_not_go_on_for_ever(monkeypatch):
+    assert 35 <= tries(monkeypatch, [500.0, 600.0] * 100) <= 45
 
 
 @pytest.mark.parametrize("far, puddle", [(600.0, 450.0), (900.0, 600.0)])
@@ -344,7 +461,7 @@ def test_he_sees_the_glow_of_a_pool_near_the_top_of_the_picture():
     policy = HeuristicPolicy(infer_stalls=False)
     obs = scene(at, room="D_Combat02", pools=(pool, edge))
     obs["view"] = {"x": at[0], "y": at[1], "halfWidth": 1000.0, "halfHeight": 660.0}
-    assert tuple(policy.act(obs)[:2]) == (3, IDLE)
+    assert tuple(policy.act(obs)[:2]) in ((3, 0), (3, DASH))
     assert policy._pools_seen == {99}
 
 
