@@ -347,10 +347,27 @@ def wave(age, x=6500, y=9000):
     return {"kind": SEA, "x": x, "y": y, "age": age}
 
 
-def test_of_all_his_gods_only_poseidons_marks_are_shown():
-    assert {kind for kind in THESEUS_STRIKES if kind in VISIBLE_AGE} == {SEA}
+def test_of_all_his_gods_only_poseidons_and_athenas_marks_are_shown():
+    assert {kind for kind in THESEUS_STRIKES if kind in VISIBLE_AGE} == {SEA, KIND}
     assert visible_lightning([wave(0.29), wave(0.30), wave(0.74), wave(0.75), wave(0.4, x=9000)], HERO, VIEW) == [
         wave(0.30), wave(0.74)]
+    assert visible_lightning([warning(0.44), warning(0.45), warning(0.74), warning(0.75)], HERO, VIEW) == [
+        warning(0.45), warning(0.74)]
+
+
+@pytest.mark.parametrize("off", [(0, 0), (150, 0), (0, 90), (-120, -60)])
+def test_from_the_moment_athenas_mark_is_surely_drawn_he_still_gets_out_of_it(monkeypatch, off):
+    """Handoff 398: 0.30 s are left, enough for a dash from its middle."""
+    monkeypatch.setattr(planner, "load", lambda *args, **kwargs: None)
+    policy = HeuristicPolicy()
+    monkeypatch.setattr(policy, "_choose", lambda *args: (0, ATTACK, 0))
+    obs = {"hero": dict(HERO), "room": {"name": "C_Boss01", "depth": 36, "combat": True}, "screen": "InGameUI",
+           "view": VIEW, "enemies": [],
+           "groundWarnings": visible_lightning([warning(0.45, HERO["x"] + off[0], HERO["y"] + off[1])], HERO, VIEW)}
+    movement, button = policy.act(obs)[:2]
+    x, y = combat_direction(movement - 1)
+    way = 290.0 if button == DASH else 540.0 * 0.25
+    assert movement and ((x * way - off[0]) / 250) ** 2 + ((y * way - off[1]) / 150) ** 2 > 1
 
 
 def played(monkeypatch, ages, traits=(), at=AT, action=(0, ATTACK, 0), view=VIEW, shown=lambda age: age < 0.75, **more):
