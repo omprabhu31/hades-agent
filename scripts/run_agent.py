@@ -121,7 +121,7 @@ DOOR_IDLE_RETRY_S = 2.0  # fresh, stationary room observations after a door pres
 DOOR_EXIT_MOVE = 5.0  # world units, above small position changes while settling
 DOOR_PRESS_WAIT_S = 15.0  # full wait when there is no early refusal evidence
 DOOR_REFUSAL_STOP_S = MAX_DOOR_FAILURES * DOOR_PRESS_WAIT_S  # preserve the old 90 s window
-REUNION_WAIT_S = 60.0
+REUNION_WAIT_S = 30.0  # in the Hall after the boat, for the family's dialogue to open
 HADES_OUTRO_WAIT_S = 60.0  # the narrated outro (about 33 s) and the death (about 13 s) before the House
 DOOR_LOAD_WAIT_S = 60.0  # once a LoadScreen shows, wait this long for the next room before carrying on
 CLIP_FAILED = 4  # exit status: a run that requires clips (evaluation, PPO) has an episode without a good one
@@ -743,7 +743,6 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
         walking["macro"] = macro
         boat_return = False
         boat_talk = False  # a dialogue was open in this boat ride
-        reunion_since = None  # waiting in the Hall for the family
         stall_place, stall_since = None, time.monotonic()
         dialog_clicks = 0
         boon_pending = False
@@ -1134,13 +1133,11 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         continue
                     if screens:
                         pass  # dialogue in the House: handled by the overlay branch below
-                    elif boat_return and name == HALL:
+                    elif boat_return and name == HALL and time.monotonic() - visit_since < REUNION_WAIT_S:
                         # The boat lands within range of the automatic reunion.
-                        # Wait there until its dialogue takes him to the bedroom,
-                        # or go on as usual when none opens.
-                        reunion_since = reunion_since or time.monotonic()
-                        if time.monotonic() - reunion_since > REUNION_WAIT_S:
-                            boat_return, reunion_since = False, None
+                        # Wait there until its dialogue takes him to the bedroom.
+                        # When none opens he goes on as usual; the walk may still
+                        # start it, so `boat_return` holds until he leaves.
                         time.sleep(0.2)
                         continue
                     elif runs_started >= a.runs and not boat_return:
