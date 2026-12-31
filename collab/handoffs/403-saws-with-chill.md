@@ -18,4 +18,4 @@ By session with a boon: live133 (8 blades: 6, 12), live135 (10: 6, 10), live141 
 ## Change
 `SawTrapWeapon` joins `CHECKED_WITH_CHILL` in `agent/env/shot_view.py`. The six gates of 163 and the slowing traits are as they were: the user's decision of 27 December (`AGENTS.md`) covers a weapon that passes this check.
 ## Live check
-`runtime/analysis/403/chill.py LIVE`: hits per launch in visits with a boon of hers that does not slow. Base 14 in 89. After 60 launches pass at 4 or fewer, revert at 10 or more, else go on to 120. Without a boon of hers it stays near 5 in 232.
+`runtime/analysis/403/chill.py LIVE`: hits per launch in visits with a boon of hers that does not slow. Base 14 in 89. After 60 launches pass at 4 or fewer, revert at 10 or more, else go on to 120: there pass at 10 or fewer, else revert. Without a boon of hers it stays near 5 in 232.

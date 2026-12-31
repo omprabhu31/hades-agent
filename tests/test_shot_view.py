@@ -401,6 +401,16 @@ def test_gate_5_each_slowing_boon_hides_every_shot(grid, name):
     assert not any(Game(launch(), traits=[{"name": name, "god": "Demeter"}]).until(12).values())
 
 
+@pytest.mark.parametrize("name", sorted(SLOWING_TRAITS))
+def test_gate_5_a_slowing_boon_taken_in_flight_ends_a_saws_rows(grid, name):
+    game = Game({**launch(weapon="SawTrapWeapon", x=-700), "projectile": "SawTrapWeapon"}, traits=CHILL)
+    assert game.until(10.4)[10.4]
+    game.hero["traits"] = [*CHILL, {"name": name}]
+    assert not game.step()
+    game.hero["traits"] = CHILL
+    assert not game.step()
+
+
 def test_her_colder_chill_counts_as_slowing():
     assert "MaximumChillBonusSlow" in SLOWING_TRAITS
 
