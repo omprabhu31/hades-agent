@@ -513,7 +513,7 @@ def test_combat_resumes_same_record_and_skips_training_callback(
     monkeypatch.setattr(run_agent, "running_game_pids", lambda: [1] if not records else [])
     monkeypatch.setattr(run_agent, "HadesCombatEnv", lambda *args, **kwargs: Env())
     monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
-        new_visit=lambda: None, pause_shop_budget=lambda _: None))
+        new_visit=lambda: None, fishing_until=0.0, pause_shop_budget=lambda _: None))
     monkeypatch.setattr(run_agent.subprocess, "run", lambda *args, **kwargs: None)
     vars(rig.args).update(max_minutes=1, max_episodes=0, rooms=1, seed=0)
 
@@ -704,7 +704,7 @@ def test_macro_replans_from_new_screen_after_pause(rig, monkeypatch, tmp_path):
     monkeypatch.setattr(run_agent.subprocess, "run", lambda *args, **kwargs: None)
     monkeypatch.setattr(run_agent, "HadesCombatEnv", lambda *args, **kwargs: None)
     monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
-        new_visit=lambda: None, pause_shop_budget=lambda _: None, click_ui=click_dialog, close_screen=close_shop))
+        new_visit=lambda: None, fishing_until=0.0, pause_shop_budget=lambda _: None, click_ui=click_dialog, close_screen=close_shop))
     rec = SimpleNamespace(dir=tmp_path, start_capture=lambda: None, poll=lambda: None, start_visit=lambda _: None)
     vars(rig.args).update(max_minutes=1, max_episodes=0, rooms=1, seed=0)
 
@@ -738,7 +738,7 @@ def test_house_dialogue_is_clicked_although_the_hero_counts_as_dead(rig, monkeyp
     monkeypatch.setattr(run_agent, "HadesCombatEnv", lambda *args, **kwargs: None)
     monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
         new_visit=lambda: None, reset_boon_rerolls=lambda: None,
-        pause_shop_budget=lambda _: None, click_ui=lambda *at: clicks.append(at)))
+        fishing_until=0.0, pause_shop_budget=lambda _: None, click_ui=lambda *at: clicks.append(at)))
     rec = SimpleNamespace(dir=tmp_path, start_capture=lambda: None, poll=lambda: None, start_visit=lambda _: None,
                           end_visit=lambda: None)
     vars(rig.args).update(max_minutes=1, max_episodes=0, rooms=1, runs=1, seed=0)
@@ -778,7 +778,7 @@ def test_a_hud_hidden_for_good_does_not_hold_the_hero_in_the_bedroom(rig, monkey
                         lambda *args, **kwargs: logged.append(kwargs["hud"]) if "hud" in kwargs else None)
     monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
         new_visit=lambda: None, reset_boon_rerolls=lambda: None,
-        pause_shop_budget=lambda _: None, wake_hud=wakes.append,
+        fishing_until=0.0, pause_shop_budget=lambda _: None, wake_hud=wakes.append,
         hero_xy=lambda: (6033.0, 5010.0), interact=lambda: presses.append(1),
         walk_with_detours=lambda x, y, **kwargs: walks.append((x, y)) or True))
     rec = SimpleNamespace(dir=tmp_path, start_capture=lambda: None, poll=lambda: None, start_visit=lambda _: None,
@@ -840,7 +840,7 @@ def test_no_press_when_the_door_opened_during_the_walk(rig, monkeypatch, tmp_pat
     monkeypatch.setattr(run_agent, "_house_log", lambda *args, **kwargs: None)
     monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
         new_visit=lambda: None, reset_boon_rerolls=lambda: None,
-        pause_shop_budget=lambda _: None, hero_xy=lambda: (1915.0, 5293.0),
+        fishing_until=0.0, pause_shop_budget=lambda _: None, hero_xy=lambda: (1915.0, 5293.0),
         interact=press, walk_with_detours=walk))
     rec = SimpleNamespace(dir=tmp_path, start_capture=lambda: None, poll=lambda: None, start_visit=lambda _: None,
                           end_visit=lambda: None)
@@ -903,7 +903,7 @@ def test_he_talks_to_achilles_once_a_visit_until_he_owns_the_spearpoint(rig, mon
     monkeypatch.setattr(run_agent, "_house_log", lambda *args, **kwargs: None)
     monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
         new_visit=lambda: None, reset_boon_rerolls=lambda: None,
-        pause_shop_budget=lambda _: None, hero_xy=lambda: (0.0, 0.0),
+        fishing_until=0.0, pause_shop_budget=lambda _: None, hero_xy=lambda: (0.0, 0.0),
         interact=press, walk_with_detours=lambda *args, **kwargs: True))
     rec = SimpleNamespace(dir=tmp_path, start_capture=lambda: None, poll=lambda: None, start_visit=lambda _: None,
                           end_visit=lambda: None)
@@ -959,7 +959,7 @@ def test_he_talks_to_nyx_once_a_visit_until_the_mirror_can_be_turned(rig, monkey
     monkeypatch.setattr(run_agent, "_house_log", lambda *args, **kwargs: None)
     monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
         new_visit=lambda: None, reset_boon_rerolls=lambda: None,
-        pause_shop_budget=lambda _: None, hero_xy=lambda: (0.0, 0.0),
+        fishing_until=0.0, pause_shop_budget=lambda _: None, hero_xy=lambda: (0.0, 0.0),
         interact=press, walk_with_detours=lambda *args, **kwargs: True))
     rec = SimpleNamespace(dir=tmp_path, start_capture=lambda: None, poll=lambda: None, start_visit=lambda _: None,
                           end_visit=lambda: None)
@@ -1062,7 +1062,7 @@ def test_combat_observation_stall_in_frontmost_game(rig, monkeypatch, tmp_path, 
     monkeypatch.setattr(run_agent, "focus_game", focus_game)
     monkeypatch.setattr(run_agent, "running_game_pids", running_game_pids)
     monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
-        new_visit=lambda: None, pause_shop_budget=lambda _: None))
+        new_visit=lambda: None, fishing_until=0.0, pause_shop_budget=lambda _: None))
     monkeypatch.setattr(run_agent.subprocess, "run", lambda *args, **kwargs: None)
     vars(rig.args).update(max_minutes=1, max_episodes=0, rooms=1, seed=0, max_pause_minutes=0.2)
     if interruption == "revive-freeze":

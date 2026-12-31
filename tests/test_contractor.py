@@ -57,6 +57,40 @@ def test_selects_run_relevant_affordable_gem_work_in_priority_order():
     ]}) is None
 
 
+@pytest.mark.parametrize("rank", [None, 0, 1, 4, 5])
+def test_rod_spends_only_a_spare_diamond_after_the_aspect_is_maxed(rank):
+    rod = order("FishingUnlockItem", 1, currency="SuperGems")
+    assert contractor.fishing_rod({"workOrders": True, "rows": [rod]}, rank) == (rod if rank == 5 else None)
+    for invalid in ({"affordable": False}, {"currency": "Gems"}, {"cost": 2}, {"purchased": True}):
+        assert contractor.fishing_rod({"workOrders": True, "rows": [rod | invalid]}, 5) is None
+
+
+def test_rod_waits_for_normal_orders_on_later_pages_and_is_bought_once():
+    rod = order("FishingUnlockItem", 1, currency="SuperGems")
+    urns = order("BreakableValue1", 30, row_id=2)
+    bought_urns = order("BreakableValue1", None, row_id=3, purchased=True)
+    bought_rod = order("FishingUnlockItem", None, row_id=4, purchased=True)
+    up, down = {"x": 500, "y": 275}, {"x": 500, "y": 850}
+    first = menu([rod], down=down)
+    first_after = menu([rod], close_id=91, down=down)
+    second_after = menu([bought_urns], close_id=91, up=up)
+    house = House(first, [
+        menu([urns], up=up), first_after, second_after, first_after,
+        second_after, first_after, menu([bought_urns, bought_rod], close_id=92), hall(),
+    ])
+    result = contractor.buy_work_orders(house, house, buy_rod=True, sword_rank=5)
+    assert [purchase["name"] for purchase in result["purchases"]] == ["BreakableValue1", "FishingUnlockItem"]
+    assert result["rod"] is True
+    assert house.clicks.count((1, 345)) == 1 and house.clicks.index((2, 345)) < house.clicks.index((1, 345))
+
+
+def test_a_rod_bought_in_an_earlier_session_is_recognised():
+    done = order("FishingUnlockItem", None, purchased=True)
+    house = House(menu([done]), [hall()])
+    result = contractor.buy_work_orders(house, house, buy_rod=True, sword_rank=5)
+    assert result == {"status": "no_affordable_order", "purchases": [], "rod": True}
+
+
 def test_spare_gems_buy_the_obol_urns_only_once_nothing_better_is_offered():
     """The live108 page: both affordable orders were left out of the list."""
     urns, troves = order("BreakableValue1", 30), order("ChallengeSwitches1", 10)

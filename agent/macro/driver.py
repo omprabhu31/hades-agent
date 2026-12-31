@@ -405,6 +405,8 @@ class Macro:
     _check_observations = None
     use_special = False  # the policy's setting; run_agent sets it, boon ranking reads it
     nectar_given = False  # a gift was pressed during a run, once a session
+    fishing_tried = False
+    fishing_until = 0.0
 
     wanted_door = None  # id of a lit door the runner asks for, before the rules' choice
 
@@ -2436,7 +2438,7 @@ class Macro:
 
     def _planned_walk(self, x, y, radius, deadline, *, until=None, door=False, boat=False, goal_ok=None,
                       retry=False, walk_ok=None, world_goal=False, recover_unsnapped_start=False,
-                      recover_off_floor=False, lava_walks=True):
+                      recover_off_floor=False, lava_walks=True, abort=None):
         """Try local geometry, caching failed goals unless retries are enabled.
 
         `walk_ok` is always in world coordinates. `goal_ok` is in map coordinates
@@ -2491,7 +2493,7 @@ class Macro:
         def valid(current):
             return (self._geometry_visit(current) == visit and not (current.get("room") or {}).get("combat")
                     and not current.get("screens") and not (current.get("hero") or {}).get("dead")
-                    and None not in self._obs_xy(current))
+                    and None not in self._obs_xy(current) and (abort is None or not abort(current)))
 
         plan_options = {"report_unsnapped": True} if recover_unsnapped_start else {}
         if not lava_walks:
@@ -2667,6 +2669,17 @@ class Macro:
                     budget = min(remaining, 6.0)
                     near_lava = grid.lava_ids and grid.lava_clearance(leg.point, leg.point, 60) < 60
                     options = {"precise": True} if launch or near_lava or narrow else {}
+                    if abort is not None:
+                        options["abort"] = lambda current: not valid(current)
+                        options["sidestep"] = False
+
+                        def checked_step(seen, a, b):
+                            a, b = planner.transform(a, mirror), planner.transform(b, mirror)
+                            hazards = planner.transform_zones(planner.live_zones(seen), mirror)
+                            return valid(seen) and grid.walk_clear(a, b, hazards)
+
+                        options["step_ok"] = checked_step
+                        options["short_guarded"] = True
                     until_leg = arrived
                     walk_radius = 8 if launch else reach
                     if launch and not legs[i + 1].lava_walk:
@@ -2716,7 +2729,7 @@ class Macro:
                             break
                         return False
             current = self.obs()
-            if (valid(current) and arrived(current)) or (until is not None and until(current)):
+            if (valid(current) and arrived(current)) or (abort is None and until is not None and until(current)):
                 return True
         if valid(self.obs()) and time.monotonic() < deadline:
             remember_failure()
@@ -2923,6 +2936,8 @@ class Macro:
         self._pickup_tries = {}
         self._pickup_rings = {}
         self._pickup_restarts = 0
+        self.fishing_tried = False
+        self.fishing_until = 0.0
         self.__dict__.pop("_shop_deadline", None)
         self._ware_skipped = set()
         self._shop_counter = None

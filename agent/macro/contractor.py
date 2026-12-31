@@ -6,6 +6,7 @@ import time
 from .driver import MacroError
 from .house_route import walk_hall
 from .mirror import _safety, _wait_for
+from .sword_aspect import MAX_RANK
 
 # ConditionalItemData.lua. Locked jobs are absent from the game's offer list.
 _PRIORITY = (
@@ -18,6 +19,7 @@ _PRIORITY = (
 # Troves (ChallengeSwitches1) are left out, because he has no plan for the timed
 # fight that opens one.
 _SPARE_GEMS = ("BreakableValue1", "BreakableValue2", "BreakableValue3")
+_ROD = "FishingUnlockItem"
 # The hero enters the hall about 3,200 units from the desk and slides along a
 # wall on the way: live081 was 300 to 500 units short after 10 s.
 _WALK_TIMEOUT = 25.0
@@ -35,6 +37,17 @@ def choose_work_order(menu: dict) -> dict | None:
     if wanted or any(row.get("name") in _PRIORITY and not row.get("purchased") for row in menu.get("rows") or ()):
         return wanted
     return next((rows[name] for name in _SPARE_GEMS if name in rows), None)
+
+
+def fishing_rod(menu: dict, sword_rank: int | None) -> dict | None:
+    # A missing aspect reading is not evidence that the broker no longer
+    # needs Diamonds for its chain of trades towards Titan Blood.
+    if sword_rank != MAX_RANK or not menu.get("workOrders"):
+        return None
+    return next((row for row in menu.get("rows") or ()
+                 if row.get("name") == _ROD and row.get("currency") == "SuperGems"
+                 and row.get("cost") == 1 and row.get("affordable") and not row.get("purchased")
+                 and row.get("x") is not None and row.get("y") is not None), None)
 
 
 def _in_hall(obs: dict) -> bool:
@@ -61,11 +74,12 @@ def _prompt(obs: dict, desk_id: int) -> bool:
     return desk.get("id") == desk_id and bool(desk.get("promptTarget")) and not obs.get("screens")
 
 
-def buy_work_orders(macro, bridge) -> dict:
+def buy_work_orders(macro, bridge, *, buy_rod=False, sword_rank=None) -> dict:
     """Attempt one hall visit, reporting only purchases seen on a refreshed page."""
     safe = _safety(macro)
     deadline = time.monotonic() + _VISIT_SECONDS
     purchases = []
+    rod_owned = False
 
     def wait_for_menu(condition, timeout):
         obs = _wait_for(
@@ -89,7 +103,8 @@ def buy_work_orders(macro, bridge) -> dict:
             click(menu["close"])
             if not _wait_for(bridge, lambda obs: not _menu(obs), _PAGE_TIMEOUT, safe=safe):
                 status = "close_unconfirmed"
-        return {"status": status, "purchases": purchases}
+        result = {"status": status, "purchases": purchases}
+        return result | {"rod": True} if rod_owned else result
 
     safe()
     obs = bridge.policy_obs() or {}
@@ -125,12 +140,20 @@ def buy_work_orders(macro, bridge) -> dict:
     if not menu.get("workOrders"):
         return finish("menu_unavailable")
 
-    pending = None
+    pending, rod_page = None, None
+    # A resumed menu may start on a later page. The rod only goes ahead
+    # after the normal orders have been checked from the front.
+    if buy_rod and sword_rank == MAX_RANK:
+        while menu.get("up") and time.monotonic() < deadline:
+            menu = turn_page(menu, "up")
     while menu and time.monotonic() < deadline:
+        rod_owned = rod_owned or any(
+            row.get("name") == "FishingUnlockItem" and row.get("purchased") for row in menu["rows"])
         if pending:
             if any(row.get("name") == pending["name"] and row.get("purchased") for row in menu["rows"]):
                 purchases.append({key: pending[key] for key in ("name", "cost", "currency")})
                 pending = None
+                rod_page = None
                 # Previously purchased rows follow all offers. Return to the front.
                 while menu.get("up") and time.monotonic() < deadline:
                     menu = turn_page(menu, "up")
@@ -139,6 +162,15 @@ def buy_work_orders(macro, bridge) -> dict:
                 return finish("purchase_unconfirmed")
         else:
             choice = choose_work_order(menu)
+            if buy_rod and not choice and fishing_rod(menu, sword_rank):
+                rod_page = _page_key(menu)
+            if not choice and not menu.get("down") and rod_page is not None:
+                while menu.get("up") and _page_key(menu) != rod_page and time.monotonic() < deadline:
+                    menu = turn_page(menu, "up")
+                if menu and _page_key(menu) == rod_page:
+                    choice = choose_work_order(menu) or fishing_rod(menu, sword_rank)
+                if not choice or time.monotonic() >= deadline:
+                    return finish("rod_unavailable")
             if choice:
                 before = menu["close"]["id"]
                 click(choice)
