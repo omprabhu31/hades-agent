@@ -1,5 +1,5 @@
 # 373: rows for the Gorgons' petrifying shots, and a dodge for them
-Status: REVIEWED twice (Claude, Codex), fixes in; live check: 21 in 56, on to 80
+Status: REVIEWED twice (Claude, Codex), fixes in; live check PASSED: 46 hits in 96 launches (48%, base 69%)
 Owner: Claude (implementation subagent)
 ## Goal
 Ordinary Gorgons (`FreezeShotUnit` and its elite) turn him to stone less often, without fewer swings or casts.
