@@ -53,11 +53,11 @@ def test_gives_up_after_all_waypoints():
 def test_great_hall_waypoints_start_near_the_hero_and_lead_to_the_bedroom():
     from scripts.run_agent import house_waypoints
     exit_xy = (6204.0, 4741.0)
-    # From the Achilles side of the hall (live 2026-11-27): all three corridor points.
+    # From the Achilles side of the hall, round Cerberus and the desk.
     assert house_waypoints("DeathArea", "DeathAreaBedroom", 2899, 3210, *exit_xy) == [
-        (2830.0, 5040.0), (3670.0, 4720.0), (4570.0, 4540.0)]
+        (3241.0, 4262.0), (3670.0, 4720.0), (4570.0, 4540.0), (5400.0, 4720.0)]
     # Already past the middle: only the points still ahead.
-    assert house_waypoints("DeathArea", "DeathAreaBedroom", 4500, 4500, *exit_xy) == [(4570.0, 4540.0)]
+    assert house_waypoints("DeathArea", "DeathAreaBedroom", 4500, 4500, *exit_xy) == [(5400.0, 4720.0)]
     # Other rooms have no waypoints.
     assert house_waypoints("DeathAreaBedroom", "RoomPreRun", 0, 0, 100, 100) == []
 

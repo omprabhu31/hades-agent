@@ -1,0 +1,84 @@
+"""The story errand to Hades' bedroom (handoff 388), and the ways through the Great Hall."""
+import pytest
+
+from agent.macro import hades_bedroom as hb
+from agent.macro.house_route import hall_way
+
+ACHILLES, DESK, STALL, HADES, BEDROOM, ENTRY = (
+    (2970, 3363), (4971, 4142), (5114, 5691), (4229, 2733), (6204, 4741), (1900, 5300))
+
+
+@pytest.mark.parametrize("start, goal, way", [
+    (ENTRY, BEDROOM, [(2830, 5040), (3670, 4720), (4570, 4540), (5400, 4720)]),
+    (ACHILLES, DESK, [(3241, 4262), (3670, 4720), (4570, 4540)]),
+    ((4932, 4218), STALL, [(4570, 4540), (4830, 5100), (4740, 5390), (4960, 5530)]),
+    ((5040, 5566), BEDROOM, [(4740, 5390), (4830, 5100), (5400, 4720)]),
+    ((6050, 4800), ACHILLES, [(5400, 4720), (4570, 4540), (3670, 4720), (3241, 4262)]),
+    ((3000, 3400), HADES, []),
+    ((None, None), BEDROOM, []),
+])
+def test_ways_through_the_hall(start, goal, way):
+    assert hall_way(start, goal) == way
+
+
+class Game:
+    """A House where walking to a thing draws its prompt."""
+
+    def __init__(self, locked=False, frames_open=3):
+        self.map, self.near, self.log, self.screens = hb.HALL, None, [], []
+        self.locked, self.lines = locked, frames_open
+
+    def policy_obs(self):
+        house = {"map": self.map, "exits": [], "characters": []}
+        if self.map == hb.HALL:
+            house["exits"] = [{"id": 1, "x": 4229, "y": 2733, "to": hb.HADES_BEDROOM,
+                               "usePrompt": self.near == 4229 and not self.locked}]
+        else:
+            house["portrait"] = {"id": 2, "x": 6077, "y": 4541, "usePrompt": self.near == 6077}
+        return {"house": house, "screens": list(self.screens), "screen": "InGameUI", "hero": {"x": 3000, "y": 3400}}
+
+    def walk_with_detours(self, x, y, **kwargs):
+        self.near = x
+        return True
+
+    def walk_to(self, x, y, **kwargs):
+        return True
+
+    def interact(self):
+        self.log.append(("press", self.near))
+        if self.map == hb.HALL:
+            self.map = hb.HADES_BEDROOM
+        else:
+            self.screens = ["Dialog"]
+
+    def click_ui(self, x, y):
+        self.lines -= 1
+        if self.lines == 0:
+            self.screens = []
+
+
+@pytest.fixture(autouse=True)
+def quick(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr("agent.macro.house.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("agent.macro.house.time.sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(hb, "talk_to", lambda *a: {"status": "talked"})
+
+
+def test_he_goes_in_and_looks_at_the_portrait():
+    game = Game()
+    assert hb.enter(game, game) == {"achilles": "talked", "status": "left"}
+    assert hb.look_at_portrait(game, game) == {"status": "looked"}
+    assert game.log == [("press", 4229), ("press", 6077)] and game.screens == []
+
+
+def test_a_locked_door_gets_no_press():
+    game = Game(locked=True)
+    assert hb.enter(game, game)["status"] == "door_shut"
+    assert game.log == []
+
+
+def test_only_from_the_hall():
+    game = Game()
+    game.map = "RoomPreRun"
+    assert hb.enter(game, game) == {"status": "house_unavailable"}

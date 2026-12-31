@@ -38,6 +38,8 @@ class Courtyard(SpeedBridge):
 def play(rig, monkeypatch, tmp_path):
     def run(game, *, restore=None, on_cut=None, weapon=None, choose=None):
         def press():
+            if getattr(game, "map", "RoomPreRun") != "RoomPreRun":
+                return  # a shut door
             game.log.append(("press", game.weapon))
             game.left = True
 
@@ -192,3 +194,36 @@ def test_the_flag_takes_only_known_weapons_and_reaches_the_policy(monkeypatch):
     assert "weapon" not in seen  # the field's default is the sword
     with pytest.raises(SystemExit):
         run_agent.main(["--weapon", "Rail"])
+
+
+@pytest.mark.parametrize("opens_after_portrait", [True, False])
+def test_a_shut_bedroom_door_sends_him_to_the_portrait(play, monkeypatch, opens_after_portrait):
+    game = Courtyard()
+    game.map, seen = "DeathArea", []
+    yard = game.policy_obs
+
+    def policy_obs():
+        obs = yard()
+        if not game.left and game.map != "RoomPreRun":
+            to = "DeathAreaBedroom" if game.map == "DeathArea" else "DeathArea"
+            obs["house"] = {"map": game.map, "exits": [{"id": 1, "kind": "room", "to": to, "x": 0, "y": 0}]}
+            obs["room"]["name"] = game.map
+        return obs
+
+    def enter(macro, bridge):
+        seen.append("enter")
+        game.map = "DeathAreaBedroomHades"
+        return {"status": "left"}
+
+    def look(macro, bridge):
+        seen.append("look")
+        game.map = "RoomPreRun" if opens_after_portrait else "DeathAreaBedroomHades"
+        return {"status": "looked" if opens_after_portrait else "no_dialogue"}
+
+    game.policy_obs = policy_obs
+    monkeypatch.setattr(run_agent, "enter_hades_bedroom", enter)
+    monkeypatch.setattr(run_agent, "look_at_portrait", look)
+    monkeypatch.setattr(run_agent, "talk_to", lambda *a: {"status": "nothing_to_say"})
+    monkeypatch.setattr(run_agent, "buy_work_orders", lambda *a: {"status": "none"})
+    play(game)
+    assert seen == (["enter", "look"] if opens_after_portrait else ["enter", "look", "look"])

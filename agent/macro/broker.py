@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import time
 
+from .driver import MacroError
+from .house_route import HALL, walk_hall
 from .house_trade import click_purchase, close_menu, in_menu, wait_menu
 from .mirror import _safety, _wait_for
 from .sword_aspect import MAX_RANK
 from .weapons import approach_prompt, in_world
 
-HALL = "DeathArea"
 MARKET = "Market"
 # StoreData.lua:173-246. Each allowed offer gives exactly one item.
 _KEYS = ("SuperLockKeys", "LockKeys", 15, True)
@@ -155,6 +156,11 @@ def buy_titan_blood(macro, bridge, *, sword_rank: int | None, reserve: int, on_t
 
         # Approach the customer side of the visible stall (DeathLoopData.lua).
         approach = dict(target, x=target["x"] - 225, y=target["y"] - 100)
+        try:
+            if not prompt(obs):
+                walk_hall(macro, bridge, (approach["x"], approach["y"]))
+        except MacroError:
+            return dict(result, status="broker_prompt_unavailable")
         # The helper can use 25 s for a straight walk and 25 s for a detour.
         if not approach_prompt(macro, bridge, HALL, approach, prompt, timeout=25):
             return dict(result, status="broker_prompt_unavailable")

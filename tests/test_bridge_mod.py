@@ -919,8 +919,8 @@ def test_house_overrides_stale_room(lua):
     assert obs["room"] == {"name": "DeathArea", "house": True, "combat": False}
     assert obs["enemies"] == [] and obs["doors"] == []
     assert obs["house"]["exits"] == [
-        {"id": 60, "x": 10, "y": 20, "kind": "room", "to": "RoomPreRun"},
-        {"id": 61, "x": 30, "y": 40, "kind": "run"}]
+        {"id": 60, "x": 10, "y": 20, "kind": "room", "to": "RoomPreRun", "usePrompt": False},
+        {"id": 61, "x": 30, "y": 40, "kind": "run", "usePrompt": False}]
 
 
 def test_bridge_is_excluded_from_game_saves(lua):
@@ -3695,6 +3695,35 @@ def test_aspect_exports_only_drawn_sword_rank_balance_and_upgrade_control():
         assert(aspect.rank == 5 and aspect.upgrade == nil)
         menu.Components.PurchaseButton1.WeaponName = "BowWeapon"
         assert(AgentBridge.Snapshot().swordAspect == nil)
+    """)
+
+
+def test_hades_bedroom_gives_the_portrait_and_a_door_its_drawn_prompt():
+    rt = lupa52.LuaRuntime(unpack_returned_tuples=True)
+    rt.execute(STUBS + """
+        map = "DeathAreaBedroomHades"
+        function GetMapName() return map end
+        for id = 70, 75 do locs[id] = { X = id, Y = 40 } end
+        locs[555700] = { X = 6077.9, Y = 4541.8 }
+        ScreenAnchors = { UsePrompts = { [70] = 71 } }
+        CurrentDeathAreaRoom = { ObstacleData = { [70] = { OnUsedFunctionName = "DeathAreaSwitchRoom",
+                                                           OnUsedFunctionArgs = { Name = "DeathArea" } } } }
+        MapState = { ActiveObstacles = {} }
+        ActiveScreens = {}
+    """)
+    rt.execute(MOD.read_text())
+    rt.execute("""
+        local house = AgentBridge.Snapshot().house
+        assert(house.exits[1].to == "DeathArea" and house.exits[1].usePrompt)
+        assert(house.portrait.x == 6077.9 and not house.portrait.usePrompt)
+        ScreenAnchors.UsePrompts = { [555700] = 72 }
+        house = AgentBridge.Snapshot().house
+        assert(house.portrait.usePrompt and not house.exits[1].usePrompt)
+        ActiveScreens = { Dialog = true }
+        assert(AgentBridge.Snapshot().house.portrait == nil)
+        ActiveScreens = {}
+        map = "DeathArea"
+        assert(AgentBridge.Snapshot().house.portrait == nil)
     """)
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import time
 
 from .driver import MacroError
+from .house_route import walk_hall
 from .mirror import _safety, _wait_for
 
 # ConditionalItemData.lua. Locked jobs are absent from the game's offer list.
@@ -100,6 +101,7 @@ def buy_work_orders(macro, bridge) -> dict:
             return finish("desk_unavailable")
         if not _prompt(obs, desk["id"]):
             try:
+                walk_hall(macro, bridge, (desk["x"], desk["y"]))
                 macro.walk_to(
                     desk["x"], desk["y"], radius=110, timeout=_WALK_TIMEOUT,
                     until=lambda frame: _unexpected(frame) or bool(frame.get("screens"))
