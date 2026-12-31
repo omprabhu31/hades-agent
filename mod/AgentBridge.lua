@@ -1537,10 +1537,35 @@ local function giftPrompt(unit)
   if matched then return { resource = matched, amount = label.amount } end
 end
 
+-- Narrative.lua:649-715 builds and registers the actual on-screen buttons.
+-- The same Dialog screen flag is used for ordinary text and for choices.
+local dialogueChoiceIds
+local notifyOnInteract = NotifyOnInteract
+if type(notifyOnInteract) == "function" then
+  NotifyOnInteract = function(args, ...)
+    if type(args) == "table" and args.Notify == "NarrativeLineChoiceInput" then
+      dialogueChoiceIds = args.Ids
+    end
+    return notifyOnInteract(args, ...)
+  end
+end
+
 function Sections.houseGifts(obs, info, run)
   local house = obs.house
   if house == nil or obs.screen == "PauseScreen" then return end
   local anchors = ScreenAnchors or {}
+  if house.map == "DeathArea" and #obs.screens == 1 and obs.screens[1] == "Dialog"
+      and GameState and GameState.WaitingForChoice then
+    obs.houseDialogueChoosing = true
+    local choices = {}
+    for _, id in ipairs(dialogueChoiceIds or {}) do
+      if liveId(id) then
+        local button = houseObject(id)
+        if button then choices[#choices + 1] = button end
+      end
+    end
+    if #choices > 0 then obs.houseDialogueChoices = choices end
+  end
   if #obs.screens == 0 then
     -- An NPC must be a live, activated member of the game's NPC use group
     -- (RoomEvents.lua:162-197, RoomManager.lua:4041-4046, 4198-4199,

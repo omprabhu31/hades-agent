@@ -1226,7 +1226,11 @@ def test_without_a_reunion_he_goes_on_to_the_bedroom(play, batch, monkeypatch):
 
     monkeypatch.setattr(run_agent, "running_game_pids", pids)
     monkeypatch.setattr(run_agent, "buy_work_orders", lambda *a: {"status": "none"})
-    monkeypatch.setattr(run_agent, "talk_to", lambda *a: {"status": "nothing_to_say"})
+
+    def unexpected_company(*args, **kwargs):
+        pytest.fail("company must not start during the ending")
+
+    monkeypatch.setattr(run_agent.HallCompany, "visit", unexpected_company)
     monkeypatch.setattr(run_agent, "gift_nectar", lambda *a, **k: {"status": "no_eligible_target"})
     monkeypatch.setattr(run_agent, "wait_for_exit", lambda *a: False)
     monkeypatch.setattr(driver.Macro, "walk_with_detours", lambda *a, **k: True)

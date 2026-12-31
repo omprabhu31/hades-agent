@@ -1,4 +1,5 @@
 """The runner in the courtyard: weapon unlocks, the way back to the sword, and the escape press."""
+from contextlib import nullcontext
 import json
 from types import SimpleNamespace
 
@@ -72,8 +73,10 @@ def play(rig, monkeypatch, tmp_path):
         monkeypatch.setattr(run_agent, "restore_sword", restore_sword)
         monkeypatch.setattr(run_agent, "restore_weapon", restore_weapon)
         monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
+            _input_stop=lambda deadline: nullcontext(deadline), walk_to=lambda *a, **k: False,
             new_visit=lambda: None, reset_boon_rerolls=lambda: setattr(game, "reroll_presses", 0), pause_shop_budget=lambda _: None, hero_xy=lambda: (0, 0),
-            walk_with_detours=lambda *a, **k: game.log.append("exit walk") or True, interact=press))
+            walk_with_detours=lambda *a, **k: game.log.append("exit walk") or True, interact=press,
+            click_ui=getattr(game, "click_ui", None)))
         rec = SimpleNamespace(dir=tmp_path, start_capture=lambda: None, poll=lambda: None,
                               start_visit=lambda _: None, end_visit=lambda: None,
                               cut_clip=lambda: on_cut(game) if on_cut else None)
@@ -232,10 +235,11 @@ def test_a_shut_bedroom_door_sends_him_to_the_portrait_and_back(play, monkeypatc
     monkeypatch.setattr(run_agent, "enter_hades_bedroom", enter)
     monkeypatch.setattr(run_agent, "look_at_portrait", look)
     monkeypatch.setattr(run_agent, "wait_for_exit", door)
-    monkeypatch.setattr(run_agent, "talk_to", lambda *a: {"status": "nothing_to_say"})
     monkeypatch.setattr(run_agent, "buy_work_orders", lambda *a: {"status": "none"})
     monkeypatch.setattr(run_agent, "spend_darkness", lambda *a, **k: [])
-    log, _ = play(game)
+    log, rows = play(game)
+    # The first door attempt discovers the errand; the return visits skip company.
+    assert [row["visit"] for row in rows if "talk" in row] == [1]
     # The door itself is tried before every errand, and the count spans both rooms.
     looks = ["look"] if portrait_seen else ["look", "look"]
     assert seen == ["shut", "enter", *looks] * rounds
@@ -262,8 +266,43 @@ def test_a_door_that_never_opens_gets_two_errands_and_then_the_watchdog(play, mo
     game.policy_obs = policy_obs
     monkeypatch.setattr(run_agent, "enter_hades_bedroom", lambda *a: seen.append("enter") or {"status": "door_shut"})
     monkeypatch.setattr(run_agent, "wait_for_exit", shut)
-    monkeypatch.setattr(run_agent, "talk_to", lambda *a: {"status": "nothing_to_say"})
     monkeypatch.setattr(run_agent, "buy_work_orders", lambda *a: {"status": "none"})
     play(game)
     assert seen == ["enter", "enter"]
     assert '"event": "stall"' in (tmp_path / "stalls.jsonl").read_text()
+
+
+def test_a_choice_in_the_hall_without_reported_buttons_does_not_end_the_session(play, monkeypatch, rig):
+    game = Courtyard()
+    game.map, game.dialogue, clicks = "DeathArea", False, []
+    yard = game.policy_obs
+
+    def policy_obs():
+        obs = yard()
+        if not game.left and game.map == "DeathArea":
+            obs["house"] = {"map": "DeathArea", "exits": []}
+            obs["room"]["name"] = "DeathArea"
+            if game.dialogue:
+                obs.update(screens=["Dialog"], houseDialogueChoosing=True)
+        return obs
+
+    def visit(self, macro, bridge, visits, *, record, **_):
+        visits.record("company", True)
+        game.dialogue = True
+        record(gift={"status": "no_eligible_target"})
+        record(talk={"status": "dialogue_open"})
+
+    def click_ui(x, y, *, ready=None):
+        if ready is not None and not ready(game.policy_obs()):
+            return False
+        clicks.append((x, y))
+        if (x, y) != (1150, 850):  # only a choice closes it
+            game.dialogue, game.map = False, "RoomPreRun"
+        return True
+
+    game.policy_obs, game.click_ui = policy_obs, click_ui
+    monkeypatch.setattr(run_agent.HallCompany, "visit", visit)
+    monkeypatch.setattr(run_agent, "buy_work_orders", lambda *a: {"status": "none"})
+    log, _ = play(game)
+    assert log[-1] == ("press", SWORD) and clicks[-1] != (1150, 850)
+    assert rig.clock.now < 60  # long before the watchdog
