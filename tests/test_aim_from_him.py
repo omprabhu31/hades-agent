@@ -8,6 +8,7 @@ import pytest
 
 from agent.env import combat
 from agent.env.actions import AIM_RADIUS_FRACTION, ATTACK, aim_point, decode_action
+from agent.input.controller import Bounds
 from agent.macro.driver import Macro
 from tests.test_env_combat import FakeBridge, FakeClock, FakeController, HadesCombatEnv, scene
 
@@ -35,28 +36,55 @@ def test_the_stand_of_live152():
     assert heading(obs, decode_action((0, ATTACK, 0), WINDOW, obs).aim) == pytest.approx(0, abs=1e-9)
 
 
+def picture_half(obs, window):
+    view = obs["view"]
+    scale = min(window[0] / (2 * view["halfWidth"]), window[1] / (2 * view["halfHeight"]))
+    return view["halfWidth"] * scale, view["halfHeight"] * scale
+
+
+def placed(dx, dy):
+    return {"view": VIEW, "hero": {"x": VIEW["x"] + dx, "y": VIEW["y"] + dy}}
+
+
 @pytest.mark.parametrize("window", [WINDOW, (1920, 1080), (2560, 1080)])
-@pytest.mark.parametrize("place", [(0, 0), (344, 128), (-700, 300), (940, -520), (-955, 530)])
+@pytest.mark.parametrize("place", [(0, 0), (344, 128), (-700, 300), (840, -430), (-850, 440)])
 @pytest.mark.parametrize("sector", range(8))
 def test_every_heading_is_kept_wherever_he_is_drawn(window, place, sector):
-    obs = {"view": VIEW, "hero": {"x": VIEW["x"] + place[0], "y": VIEW["y"] + place[1]}}
-    aim = decode_action((0, ATTACK, sector), window, obs).aim
+    obs = placed(*place)
+    aim = Bounds(0, 0, *window).aim_point(decode_action((0, ATTACK, sector), window, obs).aim)  # as it is sent
     x, y = drawn(obs, window)
-    if all(0.03 <= at / side <= 0.97 for at, side in zip((x, y), window)):
-        assert all(0.03 - 1e-9 <= value <= 0.97 + 1e-9 for value in aim)
-    gap = math.hypot(aim[0] * window[0] - x, aim[1] * window[1] - y)
-    assert gap <= AIM_RADIUS_FRACTION * window[1] + 1e-6
-    if gap > 1:
-        assert math.remainder(heading(obs, aim, window) - sector * math.pi / 4, math.tau) == pytest.approx(0, abs=1e-6)
+    assert 40 <= math.hypot(aim[0] - x, aim[1] - y) <= AIM_RADIUS_FRACTION * window[1] + 2
+    got = math.atan2(y - aim[1], aim[0] - x)
+    assert abs(math.remainder(got - sector * math.pi / 4, math.tau)) < math.radians(2.5)
+    half = picture_half(obs, window)
+    assert abs(aim[0] - window[0] / 2) <= 0.94 * half[0] + 2 and abs(aim[1] - window[1] / 2) <= 0.94 * half[1] + 2
+
+
+@pytest.mark.parametrize("window", [WINDOW, (1920, 1080), (2560, 1080)])
+@pytest.mark.parametrize("place", [(940, 0), (-959, 0), (0, -539), (0, 530), (-940, 520), (955, -535), (902, 0)])
+@pytest.mark.parametrize("sector", range(8))
+def test_beside_the_edge_the_cursor_stays_in_the_picture_and_off_him(window, place, sector):
+    obs = placed(*place)
+    aim = Bounds(0, 0, *window).aim_point(decode_action((0, ATTACK, sector), window, obs).aim)
+    x, y = drawn(obs, window)
+    half = picture_half(obs, window)
+    assert abs(aim[0] - window[0] / 2) <= half[0] and abs(aim[1] - window[1] / 2) <= half[1]
+    assert math.hypot(aim[0] - x, aim[1] - y) >= 38
+    got = math.atan2(y - aim[1], aim[0] - x)
+    # A heading straight out turns to one along the edge. In a corner that is further round.
+    corner = abs(place[0]) > 900 and abs(place[1]) > 500
+    assert abs(math.remainder(got - sector * math.pi / 4, math.tau)) < math.radians(138 if corner else 93)
 
 
 @pytest.mark.parametrize("obs", [
     None, {}, {"view": None, "hero": {"x": 1, "y": 2}}, {"view": VIEW, "hero": {}},
     {"view": VIEW, "hero": {"x": VIEW["x"] + 1200, "y": VIEW["y"]}},  # not in the picture he should be in
+    {"view": VIEW, "hero": {"x": VIEW["x"] + 1000, "y": VIEW["y"]}},  # in the bars of a wide window
     {"view": VIEW | {"halfWidth": 0}, "hero": {"x": 7978, "y": 8141}},
 ])
 def test_without_his_place_in_a_picture_the_middle_counts(obs):
-    assert aim_point(1.0, WINDOW, obs) == aim_point(1.0, WINDOW)
+    for window in (WINDOW, (2560, 1080)):
+        assert aim_point(1.0, window, obs) == aim_point(1.0, window)
     assert aim_point(0.0, WINDOW)[0] == pytest.approx(0.5 + 0.25 * 982 / 1512)
 
 
