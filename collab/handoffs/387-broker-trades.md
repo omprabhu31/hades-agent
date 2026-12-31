@@ -1,5 +1,5 @@
 # 387: Titan Blood from the Wretched Broker
-Status: IN PROGRESS
+Status: DONE (merged; first live visit open)
 Owner: Codex (trades), Claude (lead: why the Broker is never seen, live probe)
 ## Goal
 The sword's Zagreus aspect reaches rank 5 (it is at 3) with resources that lie idle: each rank makes his swings and his walk 3% faster for good. The user allows every permanent upgrade a normal player can earn.
@@ -40,3 +40,7 @@ All Python commands used the live-session lock with stdin redirected from `/dev/
 - Confirm the stall and sole use prompt appear, the Market shows the priority prices and any limited Keys offer, and each logged debit and credit matches the HUD. Check that the first Diamond, Ambrosia or Blood counter appears after receiving one and stays readable when spent down to zero. Confirm a repeatable row stays clickable and the limited offer disappears.
 - Check that the visit closes the Market and reaches the bedroom door. In the same House trip, look for `sword_aspect` purchases matching the Blood bought, with the equipped aspect unchanged and the intended rank reached if funds covered it.
 - The existing stall visibility investigation and live validation remain open.
+
+### Cause of the unseen stall, reviews and the lead's fixes
+
+The game's `OnSpawn` sets the stall up a second time from its type (`ObstacleData.lua:1116`); that entry has no use function and replaces the first in `MapState.ActiveObstacles` (`RunManager.lua:2390-2455`). The Claude reviewer found this. The mod now takes the stall from the room's own `ObstacleData`. Both reviewers said "merge after fixes"; the lead made them (a later frame is needed before every purchase click, a deadline for each click, no visit at the top rank): tested, not re-reviewed. `info.brokerProbe` is a log-only aid, to be removed after the first live visit.
