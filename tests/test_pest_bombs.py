@@ -585,7 +585,7 @@ def test_one_bomb_does_not_drive_him_into_another_attack():
     assert policy._out_of_marks(obs, position, 0, IDLE, policy._pest_bombs, 1, 1, lambda move: True, 0.2, refused=2)[0]
 
 
-def in_poison(soonest, latest, puddle, *, poisoned, dash=True):
+def in_poison(soonest, latest, puddle, *, poisoned, dash=True, passes=True):
     """What he makes of a bomb on him, beside a puddle that `check_walk` lets no heading pass."""
     policy = HeuristicPolicy()
     obs, position = under(policy, (0.0, 0.0), 1.0)
@@ -595,7 +595,7 @@ def in_poison(soonest, latest, puddle, *, poisoned, dash=True):
         policy._dash_at, policy._dash_wait = now, 9
     return policy._out_of_marks(
         obs, position, 0, IDLE, policy._pest_bombs, 0.5, 1, lambda move: False, 0.2, refused=2,
-        spills=[_PuddleZone(puddle, 185.0, y_scale=0.5)], spilt=_BOMB_POISONED if poisoned else _BOMB_POISON)
+        spills=(lambda move: passes, [_PuddleZone(puddle, 185.0, y_scale=0.5)]), spilt=_BOMB_POISONED if poisoned else _BOMB_POISON)
 
 
 def test_beside_a_puddle_he_does_not_wait_for_the_bomb():
@@ -606,7 +606,92 @@ def test_beside_a_puddle_he_does_not_wait_for_the_bomb():
         assert in_poison(soonest, latest, (0.0, 0.0), poisoned=False)[1] == DASH
         assert in_poison(soonest, latest, (0.0, 0.0), poisoned=True, dash=False)[0]  # one more dose costs little
     # Any other attack still weighs two bombs, and so does what is on the ground beside the puddle's way.
-    assert in_poison(0.9, 2.6, (5000.0, 0.0), poisoned=False, dash=False) == (0, IDLE)
+    assert in_poison(0.9, 2.6, (0.0, 0.0), poisoned=True, dash=False, passes=False) == (0, IDLE)
+
+
+def evading(puddles, lands, *, plate=False, dash=True):
+    """What he makes of a bomb with only the way east open, by the real check of the evasion."""
+    from agent.macro import walkgraph
+    policy, position = HeuristicPolicy(), (0.0, 0.0)
+    obs, _ = under(policy, (150.0, 0.0), lands)
+    obs["hero"], obs["room"]["name"] = {"x": 0.0, "y": 0.0}, "D_Nowhere"
+    policy._pest_bombs._bombs[0].place = (-150.0, 0.0)
+    obs["traps"] = [{"name": "AxeTrapTrigger", "x": 145 + walkgraph.PLATE_TRIGGER, "y": 0.0}] if plate else []
+    policy._decision_seconds, policy._failed_moves = 0.2, set(range(2, 9))
+    if not dash:
+        policy._dash_at, policy._dash_wait = policy._game_now, 9
+    policy._evade_ranged([_PuddleZone(at, wide, y_scale=0.5) for at, wide in puddles],
+                         obs, position, 0, [], [], [], False, replan=True)
+    check = policy._ranged_walk_check
+    assert policy._spilt_walk[0] is check
+    return check(1), policy._spilt_walk[1](1), policy._out_of_marks(
+        obs, position, 0, IDLE, policy._pest_bombs, 0.51, 0.51, check, 0.2, refused=2,
+        spills=policy._spilt_walk[1:], spilt=0.2)
+
+
+def test_a_puddle_hides_no_trap_beyond_it():
+    # Reviews of 402: the walk's guard is longer than one step, and the trap at its end is no poison.
+    here = [((0.0, 0.0), 185.0)]
+    assert evading(here, 0.65, plate=True, dash=False)[1:] == (False, (0, IDLE))
+    assert evading(here, 0.65, dash=False)[1:] == (True, (1, IDLE))
+
+
+def test_a_dash_that_may_overshoot_into_poison_pays_for_it():
+    between, beyond = ((100.0, 0.0), 70.0), ((390.0, 0.0), 50.0)
+    policy = HeuristicPolicy()
+    obs, position = under(policy, (0.0, 0.0), 0.2)
+    policy._failed_moves = set(range(2, 9))
+
+    def dashes(puddles, spilt):
+        zones = [_PuddleZone(at, wide, y_scale=0.5) for at, wide in puddles]
+        return policy._out_of_marks(obs, position, 0, IDLE, policy._pest_bombs, 0.51, 0.51, lambda move: True, 0.2,
+                                    refused=2, spills=(lambda move: True, zones), spilt=spilt)[1] == DASH
+    assert dashes([between], 0.8)
+    assert not dashes([between, beyond], 0.8)
+    assert dashes([between, beyond], 0.2)  # poisoned already: the bomb is worse
+
+
+def test_the_poison_goes_with_its_own_check_alone(monkeypatch):
+    for own in (True, False):
+        policy, seen = HeuristicPolicy(), []
+        obs, _ = under(policy, (0.0, 0.0), 0.85)
+        monkeypatch.setattr(policy._pest_bombs, "observe", lambda *a, **k: None)
+        monkeypatch.setattr(policy._puddles, "zones", lambda *a, **k: [((0.0, 0.0), 185.0, 0.5)])
+        real, marked = policy._evade_ranged, policy._out_of_marks
+
+        def evade(*rest, **more):
+            action = real(*rest, **more)
+            if not own and policy._ranged_walk_check:
+                check = policy._ranged_walk_check
+                policy._ranged_walk_check = lambda move: check(move)  # wrapped, as for a stone he fetches
+            return action
+        monkeypatch.setattr(policy, "_evade_ranged", evade)
+        monkeypatch.setattr(policy, "_out_of_marks", lambda *a, **k: seen.append(k.get("spills")) or marked(*a, **k))
+        policy.act(obs)
+        assert bool(seen[-1]) is own
+
+
+def test_a_walk_out_of_something_else_does_not_go_on_under_a_likely_bomb():
+    policy = HeuristicPolicy()
+    obs, position = under(policy, (-160.0, 0.0), 0.0)
+    bomb, = policy._pest_bombs._bombs
+    policy._dash_at, policy._dash_wait = policy._game_now, 9
+    bomb.soonest, bomb.latest = policy._game_now + 0.1, policy._game_now + 1.1
+    bomb.place = (position[0] + 160.0, position[1])
+    policy.reflex_movement = True
+    move, _ = policy._out_of_marks(obs, position, 1, IDLE, policy._pest_bombs, 0.51, 0.51, None, 0.2, refused=2)
+    assert move != 1
+
+
+def test_a_bomb_whose_time_he_knows_counts_whole_and_an_open_one_by_its_share():
+    bombs, here = PestBombs(), (0.0, 0.0)
+    bombs._bombs = [Bomb(here, 0.7, 0.7)]
+
+    def leaves(at):
+        return here if at < 0.6 else (400.0, 0.0)
+    assert bombs.strikes(0.0, leaves, 1.3) == 0 and bombs.strikes(0.0, leaves, 1.3, early=0.2) == 1
+    bombs._bombs = [Bomb(here, 0.2, 2.2)]
+    assert 0 < bombs.strikes(0.0, leaves, 1.3) < 0.6 and bombs.strikes(0.0, lambda at: here, 1.3) == 1
 
 
 def test_the_hold_after_a_dash_through_a_bomb_ends_with_the_decision():

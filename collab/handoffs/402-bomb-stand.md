@@ -26,5 +26,22 @@ Inputs: the drawn rings, puddles and the poison on him, all used before.
 At 20 HP a spell the extra poison costs 12 to 28 HP a fight. The puddles of the model come at random and more often than in most rooms, the Pests are the only enemies, and nothing strikes him for standing elsewhere: the size of the gain in a session is not known. Without puddles (`306/sim2.py`, D_Combat03, out of view, 16 fights): 10.9 HP before, 3.1 after.
 
 Tests: 390 and 859 in the 17 test files that touch the changed code passed. The full suite is still to run.
+## Review by Codex (merge after fixes) and what was done
+1. High: a puddle hid a trap, wall or pit farther along the same heading. The evasion now says itself whether a heading passes its check but for the poison (`_spilt_walk`); anything else still weighs two bombs.
+2. High: a dash was judged by its nominal landing alone, and not at all if the short walk was clear. It now pays if any landing in its range (0.75 to 1.3 of its length) is in poison. What he does after landing is judged at the next decision.
+3. Medium: the discount could go with another check (a stone he fetches). It now holds only for the very check it was made with.
+4. Medium: shares changed thresholds. A bomb whose time he knows counts whole again, with the early margin too. A dash must save, and a walk out of something else may cost, 0.51 bombs (more than a tight way out) instead of 1. The share stays one of the time within the look-ahead, on purpose: a bomb that may come later still counts as if it came now. Standing pays the early margin as walking does.
+The cap on repeated casts (1.5 s) has a test. Tested by the lead, not reviewed again.
+
+The same fights after these fixes (`sim.py 12 [f=100] marks puddles [far] ROOM two`; seeds 0 to 11, new ones 100 to 111):
+
+| Room, start | Bomb HP a fight | bombs that hit | Poison spells |
+|---|---:|---|---:|
+| D_Combat03, in view | 33.3 | 16 of 387 | 21 |
+| D_Combat03, out of view | 14.6 | 7 of 375 | 25 |
+| D_Combat03, in view, new seeds | 31.2 | 15 of 407 | 20 |
+| D_Mini10, in view, new seeds | 170.8 | 82 of 346 | 24 |
+
+Without puddles (`sim.py 16 marks far D_Combat03 two`): 9.4 HP a fight, 6 of 277. 1,734 tests in the 27 files that touch the changed code passed.
 ## Live check
 `bombs.py LIVE ROOM` for each room with a hit by `GrenadierWeapon`. Base: 6 hits in one visit in live146, 3 in live128 to live145. After 30 bombs whose ring lay on him (`306/known.py LIVE`): pass at 3 hits or fewer, revert at 7. In no hit does he stand on the ring for 0.5 s with a dash ready. Poison spells begun by a step out of a ring: look at each that costs over 40 HP. For the third part: `stalls.jsonl` no longer than before.

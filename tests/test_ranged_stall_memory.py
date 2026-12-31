@@ -101,3 +101,16 @@ def test_a_cast_that_holds_him_closes_no_heading():
                 policy._root_since = max(policy._root_since, policy._game_now - 0.1 * tick)
         return policy._failed_moves
     assert failed(False) and not failed(True)
+
+
+def test_casts_without_a_break_do_not_hide_a_wall_for_good():
+    from agent.policy.heuristic import _CAST_ROOTS_LONGEST
+    policy = HeuristicPolicy()
+    policy._root_since, policy._previous_position, policy._previous_move = 0.0, (0.0, 0.0), 1
+    for tick in range(30):
+        policy._game_now = tick / 10
+        policy._cast_at, policy._was_rooted = policy._game_now - 0.1, True
+        policy._note_stall(("ranged", "test"), (0.0, 0.0))
+        if policy._failed_moves:
+            break
+    assert policy._failed_moves == {1} and policy._game_now <= _CAST_ROOTS_LONGEST + 0.1

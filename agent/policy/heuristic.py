@@ -351,6 +351,7 @@ _FAN_SWING = 1  # burns that a swing may cost
 _FAN_DODGE = 4  # burns that must be at stake to turn another dodge (a burn is 2 HP)
 _FAN_DOSE, _GAS_DOSES = 10.0, 0.8  # burns that a dose of poison counts for, seconds between two (a dose takes up to 50 HP)
 _BOMB_POISON, _BOMB_POISONED = 0.8, 0.2  # bombs (25 HP) that a step into poison counts for (29 spells: 20 HP), and if he has it already
+_BOMB_OVER = 0.51  # bombs that a dash must save, or a walk out of another attack may cost: more than a tight way out
 _BOMB_EARLY = 0.2  # seconds to spare when he leaves a bomb's ring: his way out bends and stops (handoff 325)
 _BOMB_LANDED = 0.75  # seconds from the order of a dash until he can be out of a ring he landed in
 _FAN_BOMB = 12.0  # burns that a Pest's bomb counts for (25 HP)
@@ -3362,7 +3363,7 @@ class HeuristicPolicy:
         self._pellets: list[tuple[float, float, float, float]] = []  # for pellet_timing
         self._pellet_lanes: list[_RangedZone] = []
         self._lob_zones: list[tuple[tuple, _RangedZone, float]] = []
-        self._ranged_walk_check, self._evaded = None, ()
+        self._ranged_walk_check = self._spilt_walk = None
         self._ranged_terrain_unknown = False
         self._previous_terrain_unknown = False
         self._splitter_only_guard = False
@@ -4376,7 +4377,7 @@ class HeuristicPolicy:
         self._bow_walk_score = self._bow_dash_score = None
         self._bow_dash_eligible, self._bow_stride = False, 0
         self._launch_dash = None
-        self._ranged_walk_check, self._evaded = None, ()
+        self._ranged_walk_check = self._spilt_walk = None
         self._ranged_magma_check = None
         # The stall check in _evade_ranged runs after this reset, so keep the
         # terrain state of the decision whose input it judges.
@@ -4684,10 +4685,10 @@ class HeuristicPolicy:
             bombs = self._pest_bombs
             if not self._call_protected and bombs.live(self._game_now):
                 meant = movement, button
-                zones = self._evaded
-                spills = zones if all(isinstance(zone, _PuddleZone) for zone in zones) else ()
+                # Another check than the one of the evasion refuses for reasons of its own.
+                spills = self._spilt_walk[1:] if self._spilt_walk and self._spilt_walk[0] is check_walk else ()
                 movement, button = self._out_of_marks(
-                    raw_obs, position, movement, button, bombs, 0.5 if spills else 1, 1, check_walk, _BOMB_EARLY,
+                    raw_obs, position, movement, button, bombs, _BOMB_OVER, _BOMB_OVER, check_walk, _BOMB_EARLY,
                     refused=2, spills=spills, spilt=_BOMB_POISONED if hero.get("poisoned") else _BOMB_POISON)
                 dodging |= (movement, button) != meant
         shielded = (self._dash_through and self._dash_at is not None
@@ -11130,7 +11131,10 @@ class HeuristicPolicy:
             rank = walk_score(move)
             return rank is not None and rank >= start
 
-        self._ranged_walk_check, self._evaded = walk_clear, tuple(threats)
+        self._ranged_walk_check = walk_clear
+        # If poison is all he evades: that check, whether a heading passes it but for the poison, and the puddles.
+        self._spilt_walk = ((walk_clear, lambda move: walk_score(move, pairs=()) is not None, tuple(threats))
+                            if threats and all(isinstance(zone, _PuddleZone) for zone in threats) else None)
         if room.get("name") == "C_MiniBoss02" and aligned and not terrain_unknown:
             self._bow_walk_score = lambda move: walk_score(move) if move else start
             self._bow_dash_score = dash_score
@@ -13330,9 +13334,9 @@ class HeuristicPolicy:
         a swing fits in when he can still leave its marks in time. With `early`
         a way that is clear so many seconds sooner is better than one that is
         just in time, by half a strike. No dash goes along a heading that
-        `dash_clear` refuses, and none at all without `may_dash`. `spills` are the
-        zones `check_walk` stands for if all of them are poison: a way into one
-        weighs `spilt`."""
+        `dash_clear` refuses, and none at all without `may_dash`. `spills`, if
+        all that `check_walk` evades is poison: whether a heading passes it but
+        for the poison, and the puddles. A way into one weighs `spilt`."""
         frame = obs.get("room") or {}
         if (button == DASH or frame.get("combat") is not True or obs.get("screen") not in (None, "InGameUI")
                 or self._emergency_move):
@@ -13361,16 +13365,16 @@ class HeuristicPolicy:
         stride = max(COMBAT_GUARD_STEP, _HERO_SPEED * self._decision_seconds)
 
         def other(move, dash=False):
-            if check_walk is None or check_walk(move):
-                return 0
-            if not spills:
+            clear = check_walk is None or check_walk(move)
+            if not spills or check_walk is None:
+                return 0 if clear else over if refused is None else refused
+            passes, puddles = spills
+            if not clear and not passes(move):  # a trap, a wall or a pit, whatever poison there is
                 return over if refused is None else refused
-            # Only poison bars the way, unless it is some other thing on the ground. A dash passes over it.
-            reach = self.config.dash_distance if dash else stride + COMBAT_GUARD_STEP - _RANGED_WALK_STRIDE
-            end = LavaView.end(position, move, reach)
-            if dash:
-                return spilt if any(zone.clearance(end, end) < 1 for zone in spills) else 0
-            return spilt if any(zone.clearance(position, end) < 1 for zone in spills) else over if refused is None else refused
+            if dash:  # over the poison, but not into it, wherever in its range he lands
+                ends = [LavaView.end(position, move, self.config.dash_distance * part) for part in _LANDING_FRACTIONS]
+                clear = all(zone.clearance(end, end) >= 1 for zone in puddles for end in ends)
+            return 0 if clear else spilt
 
         def cost(first, turn_at, shielded=None, along=0, stands=False):
             """The strikes on `first` until `turn_at`, then on the best way from there.
@@ -13381,12 +13385,16 @@ class HeuristicPolicy:
             def then(move):
                 after = leg(place, move, turn_at)
                 return lambda at: first(at) if at <= turn_at else after(at)
-            least = marks.strikes(now, first, ahead, shielded) if stands and spills else math.inf
-            for move in sorted(range(1, AIM_SECTORS + 1), key=lambda move: move != along):
-                hits = marks.strikes(now, then(move), ahead, shielded) + (other(move) if stands and spills else 0)
+
+            def weigh(way, least, more=0):
+                hits = marks.strikes(now, way, ahead, shielded) + more
                 if early and hits < least:
-                    hits += 0.5 * min(1, marks.strikes(now, then(move), ahead, shielded, early))
-                least = min(least, hits)
+                    hits += 0.5 * min(1, marks.strikes(now, way, ahead, shielded, early))
+                return min(least, hits)
+
+            least = weigh(first, math.inf) if stands and spills else math.inf
+            for move in sorted(range(1, AIM_SECTORS + 1), key=lambda move: move != along):
+                least = weigh(then(move), least, other(move) if stands and spills else 0)
                 if not least:
                     break
             return least
