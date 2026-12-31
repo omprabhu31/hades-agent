@@ -364,7 +364,7 @@ def test_stalled_walker_aims_at_pot_or_sidesteps_on_an_old_frame(monkeypatch, ro
     if swings:
         macro.c.tap.assert_called_once_with("attack", hold_s=0.06)
         aims = [call.args[0].aim for call in macro.c.apply.call_args_list if call.args[0].aim]
-        assert aims == [macro._aim_towards(0, 0, POT["x"], POT["y"])]
+        assert aims == [macro._aim_towards({}, 0, 0, POT["x"], POT["y"])]
     else:
         macro.c.tap.assert_not_called()
 

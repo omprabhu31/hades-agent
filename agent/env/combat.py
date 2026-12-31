@@ -933,7 +933,7 @@ class HadesCombatEnv(gym.Env):
             if applied[1] == CALL and (visible_hud(visible).get("callPips") or 0) < 1:
                 applied = np.array([applied[0], IDLE, applied[2]])
             decoded = (Action(movement=MOVEMENTS[int(applied[0])]) if bank_guard is not None
-                       else decode_action(applied, self.window_size))
+                       else decode_action(applied, self.window_size, visible))
             pulse = None
             self._held_walk_frame = None
             if applied[0]:

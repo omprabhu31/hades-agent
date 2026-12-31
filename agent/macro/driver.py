@@ -8,6 +8,7 @@ import time
 
 from agent.input.timing import wait as _spin_wait
 
+from agent.env.actions import aim_point
 from agent.input import Action
 from agent.input.controller import InputOverride, InputStopped
 
@@ -850,7 +851,7 @@ class Macro:
                             return False
                         pot = blocking_pot(obs, hx, hy, x, y)
                         if pot is not None and not self._past_walk_stop():  # no swing after a shop deadline
-                            self.c.apply(Action(aim=self._aim_towards(hx, hy, pot["x"], pot["y"])))
+                            self.c.apply(Action(aim=self._aim_towards(obs, hx, hy, pot["x"], pot["y"])))
                             seen["hold_until"] = None  # movement released for the swing
                             self.c.tap("attack", hold_s=0.06)
                             _wait(0.25 / max(1.0, seen["speed"]))
@@ -1016,11 +1017,9 @@ class Macro:
         if check is not None:
             check()
 
-    def _aim_towards(self, hx, hy, tx, ty) -> tuple[float, float]:
+    def _aim_towards(self, obs, hx, hy, tx, ty) -> tuple[float, float]:
         theta = math.atan2(-(ty - hy), tx - hx)
-        r = 0.25 * self.bounds.height
-        return (0.5 + r * math.cos(theta) / self.bounds.width,
-                0.5 - r * math.sin(theta) / self.bounds.height)
+        return aim_point(theta, (self.bounds.width, self.bounds.height), {**obs, "hero": {"x": hx, "y": hy}})
 
     def wake_hud(self, movement: str = "down") -> None:
         """Take one short step. The House hides the combat HUD while the hero
