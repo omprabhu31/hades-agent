@@ -24,21 +24,39 @@ def wait_menu(macro, bridge, map_name: str, screen: str, condition, timeout: flo
     return obs if in_menu(obs, map_name, screen) and condition(obs) else {}
 
 
-def click_purchase(macro, bridge, button: dict, still_drawn) -> bool:
+def _newer_obs(bridge, safe, timeout: float = 0.6) -> dict | None:
+    """The observation of a frame later than the latest one: that one may have
+    been drawn before the cursor settled. None if none comes in time."""
+    latest = getattr(bridge, "latest_obs", None)
+    if latest is None:
+        return bridge.policy_obs()
+    until = time.monotonic() + timeout
+    while time.monotonic() < until:
+        safe()
+        newer = bridge.latest_obs
+        if (newer.frame or 0) > (latest.frame or 0):
+            return newer.data.get("obs")
+        time.sleep(0.01)
+    return None
+
+
+def click_purchase(macro, bridge, button: dict, still_drawn, *, deadline: float | None = None) -> bool:
     """Recheck the exact offer after moving the cursor and before pressing."""
     safe = _safety(macro)
     safe()
-    if not still_drawn(bridge.policy_obs() or {}):
+    if not still_drawn(bridge.policy_obs() or {}) or (deadline is not None and time.monotonic() >= deadline):
         return False
     aim = ui_to_window(button["x"], button["y"], macro.bounds.width, macro.bounds.height)
     macro.c.apply(Action(aim=aim))
-    deadline = time.monotonic() + 0.15  # allow hover to settle, as in Macro.click_ui
-    while time.monotonic() < deadline:
+    hover_until = time.monotonic() + 0.15  # allow hover to settle, as in Macro.click_ui
+    if deadline is not None:
+        hover_until = min(hover_until, deadline)
+    while time.monotonic() < hover_until:
         safe()
         time.sleep(0.025)
-    safe()
-    if not still_drawn(bridge.policy_obs() or {}):
+    if not still_drawn(_newer_obs(bridge, safe) or {}) or (deadline is not None and time.monotonic() >= deadline):
         return False
+    safe()
     macro.c.tap("attack", hold_s=0.06)
     return True
 

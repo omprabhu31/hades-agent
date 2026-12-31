@@ -711,6 +711,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
     known_keepsakes = None  # from the last rack survey; gifting waits for one (task 013)
     mirror_survey = {}  # "swaps": whether the Mirror offers second sides (263)
     sword_rank = None  # Learned only from the drawn aspect screen.
+    broker_blood_pending = False  # Recheck the sword menu after a confirmed Blood purchase.
     weapon_key_reserve = remaining_weapon_keys({})  # Assume no unlocks until the courtyard is seen.
     sword_missing_since = None  # when the courtyard was first seen without the wanted weapon in hand
     chosen_weapon = getattr(a, "weapon", SWORD)
@@ -1041,11 +1042,12 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         _house_log(rec, runs_started, visit=visits.visit, contractor=result)
 
                     def do_aspect():
-                        nonlocal sword_rank
+                        nonlocal sword_rank, broker_blood_pending
                         visits.record("sword_aspect", True)
                         sword_rank = None  # An interrupted purchase may have taken effect.
                         result = buy_sword_ranks(macro, bridge)
                         sword_rank = result.get("rank")
+                        broker_blood_pending = False
                         print("sword aspect", result, flush=True)
                         _house_log(rec, runs_started, visit=visits.visit, sword_aspect=result)
 
@@ -1056,17 +1058,23 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
 
                     def do_broker():
                         visits.record("broker", True)
-                        result = buy_titan_blood(macro, bridge, sword_rank=sword_rank, reserve=weapon_key_reserve)
+
+                        def log_trade(trade):
+                            nonlocal broker_blood_pending
+                            if trade["status"] != "purchase_target_changed" and trade["offer"]["buy"] == "SuperLockKeys":
+                                broker_blood_pending = True
+                            _house_log(rec, runs_started, visit=visits.visit, broker_trade=trade)
+
+                        result = buy_titan_blood(macro, bridge, sword_rank=sword_rank,
+                                                 reserve=weapon_key_reserve, on_trade=log_trade)
                         print("broker", result, flush=True)
                         _house_log(rec, runs_started, visit=visits.visit, broker=result)
 
-                    if house.get("map") == HALL and screens == [MARKET] and visits.pending("broker"):
-                        if runs_started < a.runs and broker_budget(o, sword_rank, weapon_key_reserve):
-                            do_broker()
-                        else:
-                            visits.record("broker", True)
-                            macro.close_screen()
-                            time.sleep(0.8)
+                    # A page left open otherwise is closed below, with a limit (CLOSE_SCREENS).
+                    if (house.get("map") == HALL and screens == [MARKET] and visits.pending("broker")
+                            and chosen_weapon == SWORD and runs_started < a.runs
+                            and broker_budget(o, sword_rank, weapon_key_reserve)):
+                        do_broker()
                         continue
 
                     if house.get("map") == COURTYARD and screens == [ASPECT_SCREEN]:
@@ -1154,7 +1162,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         if house.get("map") == "DeathArea" and visits.pending("contractor"):
                             do_contractor()
                             continue
-                        if (house.get("map") == HALL and house.get("broker") and visits.pending("broker")
+                        if (chosen_weapon == SWORD and house.get("map") == HALL
+                                and house.get("broker") and visits.pending("broker")
                                 and broker_budget(o, sword_rank, weapon_key_reserve)):
                             do_broker()
                             continue
@@ -1194,7 +1203,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                 continue
                             sword_missing_since = None
                             if (chosen_weapon == SWORD and visits.pending("sword_aspect")
-                                    and aspect_pedestal(o, sword_rank)):
+                                    and aspect_pedestal(o, None if broker_blood_pending else sword_rank)):
                                 do_aspect()
                                 continue
                             if visits.pending("unlock_weapon") and next_unlock(o):
