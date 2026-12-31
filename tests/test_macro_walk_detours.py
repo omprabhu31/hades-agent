@@ -278,7 +278,7 @@ def test_a_shop_screen_is_closed_not_interacted_with():
 
 
 def _run_loop_on(monkeypatch, tmp_path, frames, rec=None, env=None, macro=None, episode_fn=None,
-                 door_attempt_s=None, runs=0, no_fishing=False):
+                 door_attempt_s=None, runs=0, no_fishing=False, no_run_gifts=False):
     """Drive scripts.run_agent._loop over a list of (frame, obs) with fakes;
     return the macro calls and the printed lines. The per-attempt door cap is
     lifted unless `door_attempt_s` is given, so the room-window accounting
@@ -356,7 +356,7 @@ def _run_loop_on(monkeypatch, tmp_path, frames, rec=None, env=None, macro=None, 
     monkeypatch.setattr(ra.time, "sleep", lambda s: None)
     monkeypatch.setattr("builtins.print", lambda *a, **k: printed.append(" ".join(map(str, a))))
     args = types.SimpleNamespace(max_minutes=1, rooms=99, runs=runs, speed=1.0, max_episodes=0, seed=0,
-                                 use_special=False, no_fishing=no_fishing)
+                                 use_special=False, no_fishing=no_fishing, no_run_gifts=no_run_gifts)
     rec = rec or types.SimpleNamespace(dir=tmp_path, start_visit=lambda room: None, end_visit=lambda: None,
                                        cut_clip=lambda: None, start_capture=lambda: None, poll=lambda: None)
     bridge = Bridge()
@@ -2825,56 +2825,146 @@ def test_talk_to_circles_until_his_prompt_shows(monkeypatch):
     assert screens == ["Dialog"] and far_side(pos[-1])
 
 
-@pytest.mark.parametrize("offer, answers", [
-    ({"resource": "GiftPoints", "amount": 1}, True), ({"resource": "GiftPoints", "amount": 1}, False),
-    ({"resource": "GiftPoints", "amount": 2}, True), ({"resource": "SuperGiftPoints", "amount": 1}, True),
-    (None, True)])
-def test_talk_to_gives_one_nectar_in_place_of_the_talk(monkeypatch, offer, answers):
-    # Patroclus cannot be used again after his talk (264), so the gift comes
-    # first, on a drawn offer of one Nectar only, and is pressed once.
+def test_talk_to_gifts_then_resumes_the_original_talk(monkeypatch):
     from types import SimpleNamespace
+    from agent.macro.run_gifts import RunGifts
+
     clock = [0.0]
-    macro, pos, screens, _ = _talk_fixture(monkeypatch, lambda p: True, clock)
-    from agent.macro import driver
-    monkeypatch.setattr(driver, "_wait", lambda s: clock.__setitem__(0, clock[0] + s))
-    plain, taps, talks = macro.obs, [], []
+    macro, _, screens, _ = _talk_fixture(monkeypatch, lambda p: True, clock)
+    plain, actions, rows = macro.obs, [], []
 
     def obs():
         seen = plain()
-        seen["npcs"][0]["giftPrompt"] = offer
-        return seen
+        seen["npcs"][0]["giftPrompt"] = {"resource": "GiftPoints", "amount": 1}
+        return {**seen, "screen": "InGameUI"}
+
+    macro.obs = obs
+    macro.c = SimpleNamespace(tap=lambda key: actions.append(key))
+    macro.interact = lambda: (actions.append("talk"), screens.append("Dialog"))
+    macro.run_gifts = RunGifts(lambda **row: rows.append(row))
+    assert macro.talk_to(370001, 0.0, 0.0, timeout=12, gift=True)
+    assert actions == ["gift"]
+    clock[0] += 4.0
+    assert not macro.run_gifts.poll(macro, obs(), exclude_time=lambda _: None)
+    assert macro.talk_to(370001, 0.0, 0.0, timeout=12, gift=True)
+    assert actions == ["gift", "talk"]
+    assert rows[0]["after"] == "talk_opened"
+
+
+def test_run_loop_gives_patroclus_one_nectar_a_session_without_his_keepsake(monkeypatch, tmp_path):
+    import scripts.run_agent as ra
+    calls, made = [], []
+
+    class Gifts(ra.RunGifts):
+        def __init__(self, log):
+            super().__init__(log)
+            made.append(self)
+
+    def talk_to(npc_id, x, y, timeout=None, gift=False):
+        calls.append(gift)
+        made[0].spearpoint_attempted |= gift
+        return True
+
+    monkeypatch.setattr(ra, "RunGifts", Gifts)
+    monkeypatch.setattr(ra, "_house_log", lambda *a, **k: None)
+    monkeypatch.setattr(ra, "equip_keepsake", lambda *a: {"status": "already_equipped", "owned": []})
+    monkeypatch.setattr(ra, "gift_nectar", lambda *a, **k: {"status": "no_eligible_target", "target": None})
+    monkeypatch.setattr(ra, "HOUSE_ROUTE", {})
+    courtyard = {"room": {"name": "RoomPreRun", "house": True, "combat": False}, "hero": {"dead": True},
+                 "house": {"map": "RoomPreRun", "exits": []}, "screens": [], "screen": "InGameUI", "hud": True}
+
+    def scene(depth):
+        room = _scene("C_Story01", depth, [])
+        room["room"]["exitsUnlocked"] = False
+        room["doors"] = [{"lit": False, "x": 900.0, "y": 0.0}]
+        room["npcs"] = [{"id": 1, "x": 50.0, "y": 0.0, "usePrompt": True}]
+        return [{**room, "npcs": [{**room["npcs"][0], "usePrompt": False}]}] * 16 + [room] * 12
+
+    frames = list(enumerate([courtyard] * 30 + scene(29) + scene(31), 1))
+    _run_loop_on(monkeypatch, tmp_path, frames, macro={"talk_to": talk_to, "hero_xy": lambda: (0.0, 0.0)}, runs=1)
+    assert len(calls) > 2 and calls[0] is True and not any(calls[1:])
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_run_loop_gives_the_nectar_then_takes_the_boon_and_leaves(monkeypatch, tmp_path, interrupted):
+    import json
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    import scripts.run_agent as ra
+    clock, calls, made, stop = [50.0], [], [], [interrupted]
+    monkeypatch.setattr(ra.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(ra, "ROOM_STALL_S", 3.0)  # less than the gift takes: its time does not count
+    room = {**_scene("A_Combat09", 2, []), "screen": "InGameUI",
+            "pickups": [{"id": 5, "kind": "loot", "name": "ZeusUpgrade", "x": 10, "y": 0, "blocking": True,
+                         "giftTarget": True, "giftPrompt": {"resource": "GiftPoints", "amount": 1}}]}
+    room["hero"]["hp"] = 50
+
+    class Gifts(ra.RunGifts):
+        def __init__(self, log):
+            super().__init__(log)
+            made.append(self)
 
     def tap(key):
-        taps.append(key)
-        if answers:
-            screens.append("Dialog")
+        calls.append(key)
+        room["screens"] = ["Dialog"]
 
-    macro.obs, macro.c = obs, SimpleNamespace(tap=tap)
-    macro._guard_observations = lambda: None
-    macro.interact = lambda: (talks.append(1), screens.append("Dialog"))
-    assert macro.talk_to(370001, 0.0, 0.0, timeout=12, gift=True)
-    nectar = offer == {"resource": "GiftPoints", "amount": 1}
-    assert taps == ["gift"] * nectar and macro.nectar_given is nectar
-    assert len(talks) == (not nectar)
+    def ensure_safe():
+        if made[0].active:
+            clock[0] += 0.5
+            if stop[0]:
+                stop[0] = False
+                raise ra.InputOverride("a call")
 
-    screens.clear()
-    taps.clear()
-    macro.talk_to(370001, 0.0, 0.0, timeout=12)
-    assert not taps  # an ordinary talk never gives anything
+    def click(x, y, ready):
+        assert ready(room)
+        calls.append("answer")
+        room["screens"] = []
+
+    def collect():
+        if made[0].at_prompt(SimpleNamespace(**macro), room, "boon", 5) is not False:
+            return 0
+        calls.append("boon")
+        room["pickups"] = []
+        room["doors"] = [{"id": 7, "x": 100, "y": 20, "lit": True, "reward": "Boon"}]
+        return 1
+
+    def door(**_):
+        calls.append("door")
+        room["room"] = {**room["room"], "name": "A_Combat10", "depth": 3}
+        room["doors"] = []
+        return {"id": 7, "x": 100, "y": 20, "reward": "Boon"}
+
+    def wait(self, reason, **context):
+        clock[0] += 40.0
+        return 40.0
+
+    macro = {"c": SimpleNamespace(tap=tap), "_ensure_safe": ensure_safe, "click_ui": click,
+             "_snapshot": lambda: (room, 1, 1.0, clock[0]), "_obs_xy": lambda obs: (0.0, 0.0),
+             "_geometry_visit": lambda obs: (obs["room"]["name"], obs["room"]["depth"]),
+             "_input_stop": lambda end: nullcontext(end), "collect_pickups": collect, "take_door": door,
+             "last_pass_pressed": lambda: False}
+    monkeypatch.setattr(ra, "RunGifts", Gifts)
+    monkeypatch.setattr(ra.InterruptionPause, "wait", wait)
+    _run_loop_on(monkeypatch, tmp_path, [(i, room) for i in range(1, 60)], macro=macro)
+    assert calls[:4] == ["gift", "answer", "boon", "door"] and calls.count("gift") == 1
+    row = json.loads((tmp_path / "gifts.jsonl").read_text().splitlines()[0])
+    assert row["status"] == "settled" and row["seconds"] < 10
 
 
-@pytest.mark.parametrize("owned, settle", [([], 0.0), ([], 1e6), (["ShieldAfterHitTrait"], 0.0), (None, 0.0)])
-def test_patroclus_gets_one_nectar_when_the_rack_lacks_his_keepsake(monkeypatch, tmp_path, owned, settle):
+@pytest.mark.parametrize("name, owned, disabled, expected", [
+    ("A_Story01", None, False, True), ("B_Story01", None, False, True),
+    ("C_Story01", [], False, True), ("C_Story01", ["ShieldAfterHitTrait"], False, True),
+    ("C_Story01", None, False, False), ("A_Story01", None, True, False),
+])
+def test_run_loop_gift_eligibility_follows_story_rooms_and_rack(monkeypatch, tmp_path, name, owned, disabled, expected):
     import scripts.run_agent as ra
     calls = []
 
     def talk_to(npc_id, x, y, timeout=None, gift=False):
         calls.append(gift)
-        macro["nectar_given"] = macro["nectar_given"] or gift
         return True
 
-    macro = {"talk_to": talk_to, "hero_xy": lambda: (0.0, 0.0), "nectar_given": False}
-    monkeypatch.setattr(ra, "GIFT_SETTLE_S", settle)
+    macro = {"talk_to": talk_to, "hero_xy": lambda: (0.0, 0.0)}
     monkeypatch.setattr(ra, "_house_log", lambda *a, **k: None)
     monkeypatch.setattr(ra, "equip_keepsake", lambda *a: {"status": "already_equipped", "owned": owned}
                         if owned is not None else {"status": "rack_unavailable"})
@@ -2882,18 +2972,14 @@ def test_patroclus_gets_one_nectar_when_the_rack_lacks_his_keepsake(monkeypatch,
     monkeypatch.setattr(ra, "HOUSE_ROUTE", {})
     courtyard = {"room": {"name": "RoomPreRun", "house": True, "combat": False}, "hero": {"dead": True},
                  "house": {"map": "RoomPreRun", "exits": []}, "screens": [], "screen": "InGameUI", "hud": True}
-    scene = _scene("C_Story01", 29, [])
+    scene = _scene(name, 29, [])
     scene["room"]["exitsUnlocked"] = False
     scene["doors"] = [{"lit": False, "x": 900.0, "y": 0.0}]
     scene["npcs"] = [{"id": 1, "x": 50.0, "y": 0.0, "usePrompt": True}]
     hidden = {**scene, "npcs": [{**scene["npcs"][0], "usePrompt": False}]}
     frames = list(enumerate([courtyard] * 30 + [hidden] * 16 + [scene] * 12, 1))
-    _run_loop_on(monkeypatch, tmp_path, frames, macro=macro, runs=1)
-    if settle:
-        assert calls == [True]  # the banner still holds him: no approach yet
-        return
-    assert len(calls) > 2
-    assert calls[:3] == [owned == [], False, False]  # once, then he talks
+    _run_loop_on(monkeypatch, tmp_path, frames, macro=macro, runs=1, no_run_gifts=disabled)
+    assert calls and all(call is expected for call in calls)
 
 
 @pytest.mark.parametrize("room, left, second", [
@@ -3008,7 +3094,7 @@ def test_failed_story_characters_take_turns(monkeypatch, tmp_path):
     # retry and Sisyphus's unfinished ring search never resumed.
     calls = []
 
-    def talk_to(npc_id, x, y, timeout=None):
+    def talk_to(npc_id, x, y, timeout=None, *, gift=False):
         calls.append(npc_id)
         return False
 
@@ -3028,7 +3114,7 @@ def test_a_chatty_character_does_not_keep_the_turn(monkeypatch, tmp_path):
     # without unlocking the exit; counting only failures kept choosing him.
     calls = []
 
-    def talk_to(npc_id, x, y, timeout=None):
+    def talk_to(npc_id, x, y, timeout=None, *, gift=False):
         calls.append(npc_id)
         return npc_id == 2  # Bouldy always "succeeds"
 

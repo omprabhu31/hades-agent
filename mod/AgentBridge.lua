@@ -1521,6 +1521,7 @@ end
 -- RoomPresentation.lua draws the point, the bobber and the hero's cast.
 -- Keep their presentation separate from the game's fishing logic.
 local fishing = {}
+local runGiftText, giftBanner = {}, nil
 local chefId = 423399  -- DeathLoopData.lua, Great Hall
 local bobberPoses = {
   FishingBobberIdle = "idle", FishingBobberFakeDunkA = "false_dip",
@@ -1603,6 +1604,38 @@ local function giftPrompt(unit)
     end
   end
   if matched then return { resource = matched, amount = label.amount } end
+end
+
+local function drawnRunGift(id, room)
+  local anchor = ((ScreenAnchors or {}).UsePrompts or {})[id]
+  local line = runGiftText[anchor]
+  if not line or line.room ~= room or line.target ~= id or not liveId(anchor) then return end
+  -- The gift key goes to the game's one use target: with two prompts drawn nobody can
+  -- tell which that is, so there is no offer.
+  local prompts = ScreenAnchors.UsePrompts
+  local only = next(prompts)
+  return next(prompts, only) == nil and line.offer or nil, true
+end
+
+function Sections.runGifts(obs, _, run)
+  if obs.house or not obs.inRun then return end
+  local room = run.CurrentRoom
+  if obs.screen ~= "PauseScreen" and giftBanner and giftBanner.room == room and liveId(giftBanner.id) then
+    obs.runGiftBanner = true
+  end
+  if obs.screen ~= "InGameUI" or #(obs.screens or {}) ~= 0 then return end
+  obs.runNectar = drawnHouseResource(obs, "GiftPoints")
+  for _, row in ipairs(obs.pickups or {}) do
+    local loot = (LootObjects or {})[row.id]
+    -- The god's emblem is drawn on the orb. Chaos and Hermes have their own
+    -- (LootData.lua: neither is GodLoot).
+    if loot and (loot.GodLoot or row.name == "TrialUpgrade" or row.name == "HermesUpgrade") and not row.ware then
+      row.giftPrompt, row.giftTarget = drawnRunGift(row.id, room)
+    end
+  end
+  for _, row in ipairs(obs.npcs or {}) do
+    if row.usePrompt then row.giftPrompt = drawnRunGift(row.id, room) end
+  end
 end
 
 -- Narrative.lua:649-715 builds and registers the actual on-screen buttons.
@@ -1751,8 +1784,6 @@ function Sections.runCharacters(obs, info, run)
       if row and (prompts[id] ~= nil or inWidePicture
           or (pictureOnly and cueOnScreen(row.x, row.y))) then
         row.usePrompt = prompts[id] ~= nil
-        -- The gift line of the drawn prompt, as for the House characters.
-        if row.usePrompt then row.giftPrompt = giftPrompt(unit) end
         if pictureOnly then row.kind = RunCharacterLooks[unit.Name] end
         rows[#rows + 1] = row
       end
@@ -1765,7 +1796,7 @@ function Sections.runCharacters(obs, info, run)
 end
 
 local SectionOrder = { "hero", "room", "units", "interactables", "doors", "pickups", "screens", "well", "house", "mirror", "houseGifts",
-                       "houseWeapons", "swordAspect", "contractor", "broker", "runCharacters", "fishing" }
+                       "houseWeapons", "swordAspect", "contractor", "broker", "runCharacters", "fishing", "runGifts" }
 
 AB.MagmaLandings = nil
 AB.SplitShotEvents = {}
@@ -1996,6 +2027,7 @@ resetWare()
 observe("LoadMap", function()
   resetWare()
   fishing = {}
+  runGiftText, giftBanner = {}, nil
   AB.CameraTrace = nil
   AB.MagmaLandings = nil
   AB.SplitShotEvents = {}
@@ -2569,8 +2601,53 @@ local function readMenuText(_, args)
     AB.ChaosTitles[id] = value.Blessing
   end
 end
-observe("CreateTextBox", nil, readMenuText)
-observe("ModifyTextBox", nil, readMenuText)
+-- Only the templates whose text draws the gift line (HelpText.en.sjson:5412-5425);
+-- plain "Use" gets the same data without drawing it.
+local runGiftTemplates = {
+  NPCInteractText = true,
+  GiftUseText = true, SuperGiftUseText = true,
+}
+observe("CreateTextBox", nil, function(_, args)
+  readMenuText(nil, args)
+  local id = args.Id
+  local room = CurrentRun and CurrentRun.CurrentRoom
+  if not id or not room then return end
+  if args.Text == "NewTraitUnlocked_Title" then
+    giftBanner = { id = id, room = room }
+  end
+  runGiftText[id] = nil
+  if args.LuaKey ~= "TempTextData" or not runGiftTemplates[args.Text] then return end
+  for target, anchor in pairs((ScreenAnchors or {}).UsePrompts or {}) do
+    if anchor == id then
+      local data = args.LuaValue
+      local label = type(data) == "table" and data.GiftAvailable
+      local amount = type(data) == "table" and data.GiftResourceAmount
+      local offer
+      if type(amount) == "number" then
+        for _, resource in ipairs({ "GiftPoints", "SuperGiftPoints" }) do
+          local icon = GiftIconData and GiftIconData[resource]
+          if icon and label == icon.GiftText then
+            offer = { resource = resource, amount = amount }
+            break
+          end
+        end
+      end
+      runGiftText[id] = { room = room, target = target, offer = offer }
+      break
+    end
+  end
+end)
+
+local function forgetGiftText(id)
+  runGiftText[id] = nil
+  if giftBanner and giftBanner.id == id then giftBanner = nil end
+end
+observe("ModifyTextBox", nil, function(_, args)
+  readMenuText(nil, args)
+  if args.Id and (args.Text ~= nil or args.LuaValue ~= nil) then
+    runGiftText[args.Id] = nil
+  end
+end)
 -- MarketScreen.lua:57-244 keeps the screen local and passes it to the input
 -- loop only after its offers have been drawn.
 observe("HandleScreenInput", function(screen)
@@ -2590,6 +2667,7 @@ end)
 observe("DestroyTextBox", nil, function(_, args)
   local function forget(id)
     AB.WareLabels[id] = nil
+    forgetGiftText(id)
     if id == fishing.promptId then fishing.promptId = nil end
     if id == fishing.resultId then fishing.resultId = nil end
   end
@@ -2598,6 +2676,7 @@ observe("DestroyTextBox", nil, function(_, args)
 end)
 
 local function forgetDrawnId(id)
+  forgetGiftText(id)
   if id == fishing.spot then fishing.spot = nil end
   if fishing.bobber and id == fishing.bobber.id then fishing.bobber = nil end
   if id == chefId then fishing.chefIcon, fishing.chefScene = nil, nil end

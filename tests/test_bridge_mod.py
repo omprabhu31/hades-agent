@@ -2237,6 +2237,8 @@ def test_a_run_characters_gift_line_is_exported_only_while_drawn(house_lua):
     house_lua.execute("""
       function GetMapName() return "C_Story01" end
       function IdExists(a) return locs[a.Id] ~= nil end
+      topScreen = "InGameUI"
+      locs[101] = { X = 960, Y = 1050 }
       ActiveEnemies[91].DrawnUseData.GiftAvailable = GiftIconData.GiftPoints.GiftText
       ActiveEnemies[91].DrawnUseData.GiftResourceAmount = 1
       ActiveEnemies[91].GiftText = nil
@@ -2245,16 +2247,81 @@ def test_a_run_characters_gift_line_is_exported_only_while_drawn(house_lua):
     follow_hero(house_lua, CLAMPS["rectangle"], 0)
     obs, _ = house_lua.eval("AgentBridge.Snapshot()")
     assert obs.house is None and obs.npcs[1].giftPrompt is None and obs.npcs[1].name is None
-    house_lua.execute("ScreenAnchors.UsePrompts[91] = 101")
+    house_lua.execute("""
+      ScreenAnchors.UsePrompts[91] = 101
+      function drawRunPrompt(data)
+        CreateTextBox({ Id = 101, Text = "NPCInteractText", LuaKey = "TempTextData", LuaValue = data })
+      end
+      drawRunPrompt(ActiveEnemies[91].DrawnUseData)
+    """)
     obs, _ = house_lua.eval("AgentBridge.Snapshot()")
     assert dict(obs.npcs[1].giftPrompt) == {"resource": "GiftPoints", "amount": 1}
     house_lua.execute("""
       ActiveEnemies[91].DrawnUseData.GiftAvailable = "Blank"
       ActiveEnemies[91].DrawnUseData.GiftResourceAmount = nil
-      GetUseData(ActiveEnemies[91])
+      drawRunPrompt(ActiveEnemies[91].DrawnUseData)
     """)
     obs, _ = house_lua.eval("AgentBridge.Snapshot()")
     assert obs.npcs[1].giftPrompt is None  # given: the line is gone
+
+
+def test_run_boon_gift_prompt_and_banner_require_live_drawn_text(lua):
+    lua.execute("""
+      topScreen = "InGameUI"
+      locs[80] = { X = 40, Y = 10 }
+      locs[81] = { X = 41, Y = 10 }
+      liveIds[82], liveIds[83], liveIds[84] = true, true, true
+      local loot = { Name = "ZeusUpgrade", GodLoot = true, CanReceiveGift = true }
+      LootObjects = { [80] = loot }
+      CurrentRun.GiftRecord = { ZeusUpgrade = true }
+      GameState = { Gift = { ZeusUpgrade = { Value = 5 } }, Resources = { GiftPoints = 27 } }
+      function CanReceiveGift() error("hidden eligibility") end
+      function GetNextGiftResource() error("hidden resource") end
+      GiftIconData = { GiftPoints = { GiftText = "GiftUseText" },
+                       SuperGiftPoints = { GiftText = "SuperGiftUseText" } }
+      ScreenAnchors = { UsePrompts = { [80] = 82 }, ResourceShowing = { GiftPoints = true },
+                        ResourceAnchorIds = { GiftPoints = 84 } }
+      function drawGift(label, amount, template)
+        CreateTextBox({ Id = 82, Text = template or "NPCInteractText", LuaKey = "TempTextData",
+                        LuaValue = { GiftAvailable = label, GiftResourceAmount = amount,
+                                     GiftRecord = "hidden", GiftLevel = 5, CanReceiveGift = true } })
+      end
+      function boon()
+        for _, row in ipairs(AgentBridge.Snapshot().pickups) do
+          if row.id == 80 then return row end
+        end
+      end
+    """)
+    assert lua.eval("boon().giftPrompt") is None and lua.eval("boon().giftTarget") is None
+    for template in ("unrecognised_template", "InGameUI_Use"):  # plain "Use" draws no gift line
+        lua.globals().drawGift("GiftUseText", 1, template)
+        assert lua.eval("boon().giftPrompt") is None
+    lua.execute('drawGift("GiftUseText", 1); ScreenAnchors.UsePrompts[81] = 83')
+    assert lua.eval("boon().giftPrompt") is None  # two prompts: whose key would it be?
+    lua.execute('ScreenAnchors.UsePrompts[81] = nil')
+    assert lua.eval("boon().giftPrompt.amount") == 1
+    for name, offered in (("HermesUpgrade", 1), ("WeaponUpgrade", None)):
+        lua.execute(f'LootObjects[80].Name, LootObjects[80].GodLoot = "{name}", false')
+        assert lua.eval("boon().giftPrompt and boon().giftPrompt.amount") == offered
+    lua.execute('LootObjects[80].Name, LootObjects[80].GodLoot = "ZeusUpgrade", true')
+    for label, amount, resource in [("GiftUseText", 1, "GiftPoints"), ("GiftUseText", 2, "GiftPoints"),
+                                    ("SuperGiftUseText", 1, "SuperGiftPoints")]:
+        lua.globals().drawGift(label, amount)
+        boon = dict(lua.eval("boon()"))
+        assert dict(boon["giftPrompt"]) == {"resource": resource, "amount": amount}
+        assert boon["giftTarget"] is True
+        assert set(boon) == {"id", "x", "y", "name", "kind", "blocking", "giftPrompt", "giftTarget"}
+    obs, _ = lua.eval("AgentBridge.Snapshot()")
+    assert obs.runNectar == 27 and obs.GiftRecord is None and obs.Gift is None
+    lua.execute('ScreenAnchors.ResourceShowing.GiftPoints = false; DestroyTextBox({ Id = 82 })')
+    assert lua.eval("boon().giftPrompt") is None
+    assert lua.eval("AgentBridge.Snapshot().runNectar") is None
+    lua.execute('drawGift("GiftUseText", 1); ScreenAnchors.UsePrompts = { [81] = 82 }')
+    assert lua.eval("boon().giftPrompt") is None
+    lua.execute('CreateTextBox({ Id = 83, Text = "NewTraitUnlocked_Title" })')
+    assert lua.eval("AgentBridge.Snapshot().runGiftBanner") is True
+    lua.execute('Destroy({ Id = 83 })')
+    assert lua.eval("AgentBridge.Snapshot().runGiftBanner") is None
 
 
 def test_the_damage_ledger_keeps_the_games_front_and_rear_flags(lua):

@@ -20,6 +20,7 @@ import json
 import math
 import subprocess
 import time
+from contextlib import closing
 from dataclasses import asdict
 from datetime import datetime, timezone
 
@@ -44,6 +45,7 @@ from agent.macro.house_company import NECTAR_RESERVE, HallCompany, advance_hall_
 from agent.macro.hades_bedroom import HADES_BEDROOM, enter as enter_hades_bedroom, look_at_portrait, wait_for_exit
 from agent.macro.house_route import HouseVisits, HudWait, gift_done, hall_way, mirror_done, rack_done, ready_for_action
 from agent.macro.mirror import spend_darkness
+from agent.macro.run_gifts import STORY_GIFT_ROOMS, RunGifts
 from agent.macro.sword_aspect import MAX_RANK, aspect_pedestal, buy_sword_ranks
 from agent.macro.well import SEEK_SECONDS as WELL_SEEK_S, VISIT_SECONDS as WELL_VISIT_S, buy_at_well, may_visit, seek_well, well_target
 from agent.macro.weapons import (
@@ -141,7 +143,6 @@ DIALOG_CLICKS_BEFORE_CHOICE = 6
 DIALOG_TOP_CHOICE = (960, 813)  # 1920x1080 UI: the first option of a three-choice dialogue (live probe)
 DIALOG_SECOND_CHOICE = (960, 873)  # the options are 60 apart (Narrative.lua:651-697)
 PATROCLUS_ROOM = "C_Story01"
-GIFT_SETTLE_S = 6.0  # the keepsake's banner holds the hero after the dialogue (GiftScripts.lua:89-99)
 # Close a Store opened outside the Well macro, or left open after its retries.
 # Live 2026-11-28 a Well stayed open for 240 s while the loop pressed interact.
 # The Pool of Purging after Meg
@@ -302,6 +303,7 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
     p.add_argument("--name", default="heuristic")
     p.add_argument("--no-clips", action="store_true")
     p.add_argument("--no-fishing", action="store_true", help="skip the rod, fishing spots and the House chef")
+    p.add_argument("--no-run-gifts", action="store_true", help="skip Nectar gifts during an escape attempt")
     p.add_argument("--max-episodes", type=int, default=0, help="stop after this many combat episodes (0 = no limit)")
     p.add_argument("--whiff-penalty", type=float, default=0.0,
                    help="reward cost per attack with no enemy damage within 0.5 s (0 = off)")
@@ -715,6 +717,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
     mirror_survey = {}  # "swaps": whether the Mirror offers second sides (263)
     sword_rank = None  # Learned only from the drawn aspect screen.
     fishing_enabled = not getattr(a, "no_fishing", False)
+    run_gifts_enabled = not getattr(a, "no_run_gifts", False)
     fish_to_turn_in = False  # A catch seen in this session can guide him back to the chef.
     rod_confirmed = False
     broker_blood_pending = False  # Recheck the sword menu after a confirmed Blood purchase.
@@ -732,7 +735,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
         _run_log(rec, "inputs", event=event, **fields)
 
     backend = QuartzBackend(wid)
-    with Controller(backend) as c:
+    with Controller(backend) as c, closing(RunGifts(lambda **row: _run_log(rec, "gifts", **row))) as run_gifts:
         env = macro = None
 
         def refocus(check_stop=None):
@@ -746,6 +749,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
             walking = {}
         pause = InterruptionPause(a, c, bridge, refocus, watchdog, log_input, walking)
         macro = Macro(bridge, c, bounds, pause.check_observations)
+        if run_gifts_enabled:
+            macro.run_gifts = run_gifts
         macro.use_special = a.use_special
         env = HadesCombatEnv(bridge, c, window_size=(bounds.width, bounds.height),
                              config=combat_cfg, input_watchdog=watchdog, check_observations=pause.check_observations,
@@ -756,9 +761,9 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
         stall_place, stall_since = None, time.monotonic()
         dialog_clicks = 0
         boon_pending = False
+        picked_subject = None
         boon_redraw_pending = False
         last_stands = None  # Death Defiance pips as last drawn
-        gift_settles = None  # when the hero can move again after giving Nectar
         closed_at = None  # bridge frame of the last Esc on a shop screen
         shop_closes = 0    # shop openings closed during this room visit
         shop_open = False  # an Esc was sent and the shop has not been seen closed since
@@ -896,6 +901,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
             deadline += seconds
             visit_since += seconds
             stall_since += seconds
+            run_gifts.pause(seconds)
             macro.fishing_until += seconds
             macro.pause_shop_budget(seconds)
             if sword_missing_since is not None:
@@ -904,6 +910,10 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                 # A pause is not time spent on the door (Antigravity review of 74a7bae).
                 first_door_refusal += seconds
             return seconds
+
+        def exclude_gift_time(seconds):
+            nonlocal stall_since
+            stall_since += seconds
 
         while True:
             try:
@@ -958,6 +968,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     fountain_retries = 0
                     well_tried = False
                     visit_since = time.monotonic()
+                    run_gifts.new_visit()
                     macro.new_visit()
                     if not (room.get("house") or o.get("house")):
                         rec.start_visit(room.get("name"))  # a clip of the whole visit
@@ -1009,6 +1020,10 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     shop_open = False
                 if rooms_left >= a.rooms and not ending:
                     break
+                run_gifts.enabled = run_gifts_enabled and budget_room is None
+                if run_gifts.poll(macro, o, exclude_time=exclude_gift_time):
+                    time.sleep(0.1)
+                    continue
                 # Progress is a change of what is on screen: room, House area,
                 # open screens, boon menu, pickups or lit doors (review: resetting
                 # on every handled screen let an unchanged overlay hold forever).
@@ -1527,6 +1542,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                 if boon_pending and _boon_menu_closed(o):
                     macro.boon_menu_closed()
                     boon_pending = False
+                    run_gifts.picked_boon(picked_subject)
+                    picked_subject = None
                     boon_redraw_pending = False
                 if o.get("boonMenu"):
                     boon_pending = True
@@ -1557,6 +1574,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             continue
                         break
                     boon_redraw_pending = False
+                    picked_subject = o["boonMenu"].get("subject")
                     # The menu takes a moment to close after a pick; only click
                     # again if it is still open after that (seen as double picks).
                     t0 = time.monotonic()
@@ -1575,14 +1593,14 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     if _boon_menu_closed(bridge.policy_obs() or {}):
                         macro.boon_menu_closed()
                         boon_pending = False
+                        run_gifts.picked_boon(picked_subject)
+                        picked_subject = None
                     macro.pause_shop_budget(time.monotonic() - menu_started)
                     continue
                 if (o.get("hero") or {}).get("lastStands") is not None:
                     last_stands = o["hero"]["lastStands"]  # the pips; a dialogue can hide them
                 if "Dialog" not in (o.get("screens") or ()):
                     dialog_clicks = 0
-                elif gift_settles is not None:
-                    gift_settles = time.monotonic() + GIFT_SETTLE_S  # from the end of his answer
                 if o.get("screens"):
                     # Dialogue advances with a left click (verified live); other
                     # overlays are logged so they can be handled explicitly later.
@@ -1699,7 +1717,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     # fountains and doors (Claude review of 1567bb8,
                     # Antigravity re-review of 1fc3f94).
                     after = macro.obs() or {}
-                    if (collected > 0 or ware_pressed or macro.last_pass_pressed()
+                    if (run_gifts.active or collected > 0 or ware_pressed or macro.last_pass_pressed()
                             or after.get("boonMenu") or after.get("screens")):
                         continue
                 if macro.use_interactable("fountain"):
@@ -1758,11 +1776,6 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     # usable and the exits locked until the hero talks to him
                     # (HandleThanatosEncounterReward, Interactables.lua:663;
                     # ThanatosExit unlocks them, RoomPresentation.lua:4983).
-                    if gift_settles is not None:
-                        if time.monotonic() < gift_settles:
-                            time.sleep(0.2)
-                            continue
-                        gift_settles = None
                     hx, hy = macro.hero_xy()
                     label = "story room" if story else "locked room"
                     key = (room.get("name"), room.get("depth"), runs_started)
@@ -1874,18 +1887,15 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         npc = min(npcs, key=rank)
                         npc_places.setdefault(npc.get("id"), (npc["x"], npc["y"]))
                         print(label + ": approaching character", npc.get("id"), flush=True)
-                        if (room.get("name") == PATROCLUS_ROOM and not macro.nectar_given
-                                and known_keepsakes is not None and SPEARPOINT not in known_keepsakes):
-                            # Before the talk: afterwards he cannot be used again.
+                        gift = (run_gifts.enabled and name in STORY_GIFT_ROOMS
+                                and (name != PATROCLUS_ROOM or known_keepsakes is not None
+                                     and (SPEARPOINT in known_keepsakes or not run_gifts.spearpoint_attempted)))
+                        if gift:
                             macro.talk_to(npc.get("id"), npc["x"], npc["y"], timeout=12, gift=True)
-                            if macro.nectar_given:
-                                gift_settles = time.monotonic() + GIFT_SETTLE_S
-                                print("Nectar given to Patroclus", flush=True)
-                                _house_log(rec, runs_started, room=room.get("name"),
-                                           gift={"target": "Patroclus", "status": "pressed"})
                         else:
                             macro.talk_to(npc.get("id"), npc["x"], npc["y"], timeout=12)
-                        tried[npc.get("id")] = tried.get(npc.get("id"), 0) + 1  # success too
+                        if not run_gifts.active:
+                            tried[npc.get("id")] = tried.get(npc.get("id"), 0) + 1  # success too
                     else:
                         exit_door = min(doors, key=lambda d: math.hypot(d["x"] - (hx or 0), d["y"] - (hy or 0)))
                         print("story room: seeking the character", flush=True)

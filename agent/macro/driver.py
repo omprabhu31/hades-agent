@@ -404,7 +404,7 @@ def door_in_range(here, target):
 class Macro:
     _check_observations = None
     use_special = False  # the policy's setting; run_agent sets it, boon ranking reads it
-    nectar_given = False  # a gift was pressed during a run, once a session
+    run_gifts = None
     fishing_tried = False
     fishing_until = 0.0
 
@@ -1255,9 +1255,8 @@ class Macro:
         only while his prompt shows, and only a dialogue counts (review: a
         press beside Bouldy or a well opened the wrong screen).
 
-        With `gift`, a drawn offer to give one Nectar is taken in place of the
-        talk, and `nectar_given` is set for the session: some characters cannot be used again
-        once they have talked (UseableOffSource)."""
+        With `gift`, the gift scene can take over before the talk. Some
+        characters cannot be used again once they have talked (UseableOffSource)."""
         deadline = time.monotonic() + timeout
         first = self.obs()
         had_pickups = bool(collectable_pickups(first))
@@ -1277,20 +1276,19 @@ class Macro:
             if (obs.get("screens") or self._geometry_visit(obs) != visit
                     or (obs.get("room") or {}).get("combat") or not prompt(obs)):
                 return False
-            offer = next((n.get("giftPrompt") for n in characters.policy_rows(obs)
-                          if n.get("id") == npc_id and n.get("usePrompt")), None) or {}
-            if gift and offer.get("resource") == "GiftPoints" and offer.get("amount") == 1:
-                self._guard_observations()  # a tap skips the check that interact makes
-                self.c.tap("gift")
-                self.nectar_given = True
-                # His answer opens after the gift's own animation of 1.2 s (EventPresentation.lua:607-617).
-                opens = time.monotonic() + 4.0
-                while not dialogue() and time.monotonic() < opens:
-                    _wait(0.1)
-                return True  # pressed: never a second time, whatever was seen
-            self.interact()
+            gifts = self.run_gifts
+            if gift and gifts is not None:
+                taken = gifts.at_prompt(self, obs, "character", npc_id)
+                if taken is not False:
+                    return bool(taken)
+            sent = self.interact()
+            if sent is not False and gifts is not None:
+                gifts.ordinary_press("character", npc_id)
             _wait(0.3)
-            return dialogue()
+            opened = dialogue()
+            if opened and gifts is not None:
+                gifts.followed("character", npc_id)
+            return opened
 
         def changed(obs) -> bool:
             # A reward appearing or the exits unlocking mid-walk is the run
@@ -2004,8 +2002,14 @@ class Macro:
                 return current, False
         if ware and self._past_walk_stop():
             return current, False
+        gifts = self.run_gifts
+        if not ware and row.get("giftTarget") and gifts is not None:
+            if gifts.at_prompt(self, current, "boon", row["id"]) is not False:
+                return current, False
         if self.interact() is False:
             return current, False
+        if gifts is not None and not ware:
+            gifts.ordinary_press("boon", pickup.get("id"))
         if ware:
             self._pressed_ware = True
         self._pressed_any = True
@@ -2028,6 +2032,8 @@ class Macro:
             if (fresh and isinstance(current.get("pickups"), list)
                     and current.get("pickupsComplete") is not False
                     and self._pickup_at(current, pickup) is None):
+                if gifts is not None and not ware:
+                    gifts.followed("boon", pickup.get("id"))
                 return current, True
             # A god boon stays in the room's loot list through its pick-up
             # presentation (about 1.8 s at 1x, live069 frames 89631-89667) or
@@ -2035,6 +2041,8 @@ class Macro:
             # the press means it was taken (Antigravity review of 1567bb8).
             opened = current.get("boonMenu") or {"BoonMenu", "Dialog"} & set(current.get("screens") or ())
             if fresh and menu_loot and opened:
+                if gifts is not None:
+                    gifts.followed("boon", pickup.get("id"))
                 return current, True
             if fresh and (current.get("screens") or current.get("boonMenu")):
                 return current, False
@@ -2337,6 +2345,8 @@ class Macro:
                 # (Claude review of 1567bb8).
                 if arrived or p.get("blocking"):
                     current, confirmed = self._press_pickup(p, visit)
+                    if self.run_gifts is not None and self.run_gifts.active:
+                        return n  # the gift spent no pickup try
                     n += int(confirmed)
                 else:
                     current = self.obs()
