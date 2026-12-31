@@ -1,6 +1,7 @@
 """Optional post-reward fishing and the House chef's drawn interaction."""
 from __future__ import annotations
 
+import math
 import time
 
 from agent.input.controller import InputStopped
@@ -20,7 +21,13 @@ _POLL_SECONDS = 0.025
 # The game takes a press up to 0.68 s; the rest is for the way of the key.
 _MIN_REEL_AGE = 0.25
 _MAX_REEL_AGE = 0.50
-_SPOT_RADIUS = 120.0
+# The game takes the press from up to 300 units (Gameplay.sjson, FishingPoint). The spot
+# lies out over the edge, so he walks to floor beside it, never to the spot itself.
+_CAST_REACH = 280.0
+_PLACE_STEP = 20
+_PLACES = 3
+_PLACES_APART = 100.0
+_PLACE_RADIUS = 30.0
 _CHEF_SECONDS = 25.0
 # Where the chef always stands, like the contractor's desk (DeathArea, id 423399). The
 # bridge shows him only while he is on the screen.
@@ -53,6 +60,28 @@ def _stand_safe(macro, obs):
     here = planner.transform(here, mirror)
     zones = planner.transform_zones(planner.live_zones(obs), mirror)
     return grid.walk_clear(here, here, zones) and not any(grid.lava_intervals(here, here))
+
+
+def _places(macro, obs, spot):
+    """Up to three free places beside the spot, the nearest to it first, or None without a map.
+
+    A walk to the spot itself is never planned: that asks for a clear line to it, and
+    the rail or edge it lies behind stops every one (live152, A_Combat03)."""
+    grid, mirror = macro._geometry_view(obs)
+    if grid is None:
+        return None
+    zones = planner.transform_zones(planner.live_zones(obs), mirror)
+    steps = range(-int(_CAST_REACH), int(_CAST_REACH) + 1, _PLACE_STEP)
+    near = sorted((math.hypot(dx, dy), spot["x"] + dx, spot["y"] + dy) for dx in steps for dy in steps)
+    places = []
+    for away, x, y in near:
+        if away > _CAST_REACH or len(places) == _PLACES:
+            break
+        point = planner.transform((x, y), mirror)
+        if (all(math.dist((x, y), place) >= _PLACES_APART for place in places)
+                and grid.walk_clear(point, point, zones) and not any(grid.lava_intervals(point, point))):
+            places.append((x, y))
+    return places
 
 
 def fish(macro, spot, log):
@@ -96,12 +125,18 @@ def fish(macro, spot, log):
         if not at_prompt(first):
             # Use the pickup planner's foot routes and clearance checks. A
             # missing map or a route needing a dash is a reason to skip the spot.
+            places = _places(macro, first, spot)
+            log("places", places=places)
             with macro._input_stop(walk_end):
-                macro._walk_geometry(
-                    spot["x"], spot["y"], _SPOT_RADIUS, walk_end, until=at_prompt,
-                    walk_ok=lambda point: True, lava_walks=False, retry=True,
-                    rescue_lava=False, abort=problem,
-                )
+                for x, y in places or ():
+                    macro._walk_geometry(
+                        x, y, _PLACE_RADIUS, walk_end, until=at_prompt,
+                        walk_ok=lambda point: True, lava_walks=False, retry=True,
+                        rescue_lava=False, abort=problem,
+                    )
+                    current = macro.obs()
+                    if at_prompt(current) or problem(current) or time.monotonic() >= walk_end:
+                        break
         safe()
         current, _, speed, received = macro._snapshot()
         abort = problem(current)

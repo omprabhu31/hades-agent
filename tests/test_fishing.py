@@ -1,3 +1,5 @@
+import itertools
+import math
 from contextlib import nullcontext
 from types import SimpleNamespace
 
@@ -138,14 +140,59 @@ def test_fishing_does_not_preempt_a_room_reward():
     assert fishing.fishing_spot(frame(pickups=[{"id": 42, "blocking": True}])) is None
 
 
-def test_unmapped_approach_sends_no_blind_walk_or_press(monkeypatch):
-    pier = Pier(monkeypatch, 0.07, lambda _: frame())
-    monkeypatch.setattr(fishing, "_stand_safe", lambda *args: False)
+def edge(blocked=lambda x, y: y < 100, lava=()):
+    """A map whose floor begins 85 units below the spot, seen from map coordinates."""
+    return SimpleNamespace(walk_clear=lambda start, end, zones: not blocked(*start),
+                           lava_intervals=lambda start, end: lava)
+
+
+def approach(monkeypatch, view, arrives=None):
+    """The walks ordered when the prompt shows only from the walk numbered `arrives`."""
+    pier = Pier(monkeypatch, 0.07, lambda _: frame(fishing={"phase": "ready"}))
+    pier.frame = frame(fishing={"spot": SPOT | {"promptTarget": False}})
+    pier._geometry_view = lambda obs: view
     calls = []
-    pier._walk_geometry = lambda *args, **kwargs: calls.append(kwargs)
-    result, _ = run(pier)
-    assert result["status"] == "prompt_unavailable" and pier.presses == []
-    assert len(calls) == 1 and calls[0]["lava_walks"] is False and calls[0]["rescue_lava"] is False
+
+    def walk(x, y, radius, deadline, **kwargs):
+        calls.append(((x, y), radius, kwargs))
+        if len(calls) == arrives:
+            pier.frame = frame()
+
+    pier._walk_geometry = walk
+    result, events = run(pier)
+    return pier, calls, result, events
+
+
+def test_unmapped_approach_sends_no_walk_or_press(monkeypatch):
+    pier, calls, result, _ = approach(monkeypatch, (None, None))
+    assert result["status"] == "prompt_unavailable" and pier.presses == [] and calls == []
+
+
+def test_he_walks_to_floor_beside_the_spot_and_casts_from_there(monkeypatch):
+    pier, calls, _, events = approach(monkeypatch, (edge(), None), arrives=1)
+    (place, radius, options), = calls
+    assert place == (10, 115) and radius <= 30  # the nearest floor, not the spot at (10, 15)
+    assert options["lava_walks"] is False and options["rescue_lava"] is False
+    assert "reached" in [event for event, _ in events] and pier.presses[0] >= 0
+
+
+def test_a_place_he_cannot_use_is_followed_by_others_apart_from_it(monkeypatch):
+    pier, calls, result, _ = approach(monkeypatch, (edge(), None))
+    places = [place for place, _, _ in calls]
+    assert len(places) == 3 and pier.presses == [] and result["status"] == "prompt_unavailable"
+    assert all(math.dist(a, b) >= 100 for a, b in itertools.combinations(places, 2))
+    assert all(math.dist(place, (10, 15)) <= 280 for place in places)
+
+
+def test_places_are_checked_in_the_coordinates_of_a_mirrored_map(monkeypatch):
+    # Mirrored about a sum of 1,000 the floor lies at map x of 1,090 or more: x of -90 or less in the room.
+    _, calls, _, _ = approach(monkeypatch, (edge(lambda x, y: x < 1090), 1000), arrives=1)
+    assert calls[0][0] == (-90, 15)
+
+
+def test_no_place_in_lava_or_out_of_reach(monkeypatch):
+    assert approach(monkeypatch, (edge(lava=[(0, 1)]), None))[1] == []
+    assert approach(monkeypatch, (edge(lambda x, y: y < 300), None))[1] == []
 
 
 @pytest.mark.parametrize("reachable", [True, False])
