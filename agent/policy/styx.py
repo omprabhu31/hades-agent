@@ -55,6 +55,8 @@ _SPIN_LUNGE, _SPIN_SPEED, _ARC_LUNGE = 405.0, 1350.0, 200.0  # the spin: at most
 _ARC_LUNGES = 0.28  # seconds of it: 108 to 125 units after 0.13 s, 155 to 192 after 0.24 (live121 to live128)
 _TURN = math.radians(1500)  # a second, between the throws and the thrust of his combo
 _BEAM_FIRES = 3.1
+# Recorded launches come up to 0.26 s after the wind-up's time (handoff 395). What he fires sooner is not the beams.
+_BEAM_EARLY, _BEAM_LATE = 0.1, 0.3
 _BEAM_WIDTH = 24.0 + HERO
 _BEAM_LEAD = 0.3  # seconds of his turning to keep ahead of
 _BEAM_TURN, _BEAM_TURN_ALL = math.radians(30), math.radians(22.5)  # a second, after the hero: three beams, eighteen
@@ -94,6 +96,7 @@ class _Attack:
     placed: float = -math.inf  # when `place` was last drawn after the wind-up
     turned: float = -math.inf  # his beams: when `axis` was last drawn or reckoned
     guess: bool = False  # back out of hiding, no pose seen yet: it may be any of his blows
+    reckoned: bool = False  # his beams: taken as launched by the wind-up's time, no launch seen
 
 
 @dataclass
@@ -212,12 +215,14 @@ class StyxFights:
             if self._second and self._half_gone:
                 wait *= _ENRAGED
             launch = began + wait
-            if now - self._back < _BACK + 0.2 and began < self._back + 0.2:
+            # The beam pose can enter the picture mid-charge, with its own clock.
+            if kind != "beam" and now - self._back < _BACK + 0.2 and began < self._back + 0.2:
                 launch = began + _FADE_IN + min(_LAST_WAIT, wait)
             if kind == "combo":
                 return self._combo_from(began, facing, place, position)
-            if kind == "cast":
-                axis = facing  # in his combo the two casts go off to his sides
+            if kind in ("cast", "beam"):
+                # Casts can go off to his sides.
+                axis = facing
             return _Attack(kind, name, began, launch, place, axis, all_round=all_round)
         if cue == _BITE and name in _RATS:
             return _Attack("bite", name, began, began + 0.5, place, facing)
@@ -282,14 +287,19 @@ class StyxFights:
             second = known.kind == "arc" and fired is not None and now - fired > known.launch + 0.2
             stone = (known.kind == "spin" and not known.guess
                      and fired is not None and now - fired < known.launch - _SPIN_EARLY)
-            if fired is not None and now - fired > known.began + 0.05 and not known.fired and not second and not stone:
+            # A boon's puddles leave him up to half a second before his beams do.
+            puddle = known.kind == "beam" and fired is not None and now - fired < known.launch - _BEAM_EARLY
+            if known.reckoned and fired is not None and 0 < now - fired - known.launch <= _BEAM_LATE:
+                known.launch, known.reckoned = now - fired, False  # the real one, seen after all
+            if (fired is not None and now - fired > known.began + 0.05 and not known.fired
+                    and not second and not stone and not puddle):
                 known.launch, known.fired, known.held = now - fired, True, False
                 if known.kind in ("spin", "arc", "cast") and unit.get("angle") is not None:
                     known.axis = math.radians(unit["angle"])
             elif known.held:
                 continue  # a frame can lie between pose and launch; known a while longer, still without a dodge
             elif not known.fired and now >= known.launch - 0.02:
-                known.fired = True
+                known.fired, known.reckoned = True, known.kind == "beam"
                 if known.kind == "arc" and unit.get("angle") is not None:
                     known.axis = math.radians(unit["angle"])  # both swings keep one line
             elif not known.fired and known.name != HADES and now < known.launch - step - 0.05:
@@ -303,6 +313,11 @@ class StyxFights:
             elif known.kind == "beam" and known.fired and unit.get("angle") is not None:
                 known.axis, known.turned = math.radians(unit["angle"]), now
         for ident, attack in list(self.attacks.items()):
+            # Without a launch look, the visible beam wind-up still gives a time to start tracking its turn.
+            if attack.kind == "beam" and ident not in seen and not attack.fired and now >= attack.launch:
+                attack.fired = attack.reckoned = True
+                # He turns with the hero up to the launch: within 3 degrees in 17 recorded casts (handoff 395).
+                attack.axis = _bearing(attack.place, position)
             if attack.kind == "beam" and attack.fired and attack.turned < now:
                 self._turn_beams(attack, now, position)
             # What has been thrown flies on without him.
@@ -330,7 +345,8 @@ class StyxFights:
     def _lasts(attack) -> float:
         if attack.name == "SatyrRangedMiniboss":
             return 1.5
-        return {"spin": 0.32, "thrust": 0.3, "combo": 0.3, "arc": 0.6, "beam": _BEAM_FIRES,
+        beams = _BEAM_FIRES + _BEAM_LATE * attack.reckoned  # they may have left him later than reckoned
+        return {"spin": 0.32, "thrust": 0.3, "combo": 0.3, "arc": 0.6, "beam": beams,
                 "cast": 1.8, "bite": 0.18, "dart": 0.75}[attack.kind]
 
     # What it covers ------------------------------------------------------

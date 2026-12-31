@@ -1456,3 +1456,97 @@ def test_his_other_blows_come_faster_too_with_his_bar_at_nothing(pose, wait):
         watch(unit(hpFrac=hp, windup={"kind": "pose", "name": pose, "ago": 0.0}))
         attack = watch.fights.attacks[1]
         assert attack.launch - attack.began == pytest.approx(0.8 * wait)
+
+
+@pytest.mark.parametrize("hp, wait, rate", [(0.4, 1.2, 22.5), (0.9, 2.0, 30.0)])
+def test_hades_beams_launch_on_schedule_after_he_leaves_the_picture(hp, wait, rate):
+    watch = Watch()
+    hero = (700.0, 0.0)
+    row = unit(at=(0.0, 0.0), angle=-45.0, hpFrac=hp)
+    watch(row | {"windup": {"name": "HadesBattleCastBeam_Start", "ago": wait - 0.2}}, at=hero)
+    launch = watch.fights.attacks[1].launch
+    box = (500.0, -500.0, 1500.0, 500.0)
+    while watch.now + STEP < launch - 1e-6:
+        watch(row, at=hero, hidden=(1,), box=box)
+        assert not watch.fights.attacks[1].fired
+
+    # Neither a newer fire timestamp nor the facing or position of a hidden row counts.
+    hidden = row | {"x": 999.0, "angle": 90.0, "firedAgo": 0.01}
+    # He turned with the hero until the launch, whichever way he faced when last drawn.
+    attack = watch.fights.attacks[1]
+    while not attack.fired:
+        watch(hidden, at=(700.0, -700.0), hidden=(1,), box=box)
+        assert watch.now < launch + 1.1 * STEP
+    started = watch.now
+    assert attack.fired and math.degrees(attack.axis) == pytest.approx(45.0, abs=0.1 + rate * STEP)
+    before = math.degrees(attack.axis)
+    while watch.now < launch + 0.3:
+        watch(hidden, at=(700.0, 700.0), hidden=(1,), box=box)
+    assert attack.launch == launch
+    assert attack.fired
+    assert attack.place == (0.0, 0.0)
+    assert math.degrees(attack.axis) == pytest.approx(before - rate * (watch.now - started))
+
+
+def beams_wound_up(watch, hp=0.4, wait=1.2):
+    row = unit(at=(0.0, 0.0), angle=-45.0, hpFrac=hp)
+    watch(row | {"windup": {"name": "HadesBattleCastBeam_Start", "ago": wait - 0.2}}, at=(700.0, 0.0))
+    return row, watch.fights.attacks[1].launch
+
+
+@pytest.mark.parametrize("hides", [True, False])
+@pytest.mark.parametrize("late, corrected", [(0.15, True), (0.26, True), (0.45, False)])
+def test_the_beams_launch_seen_later_corrects_the_reckoned_one(hides, late, corrected):
+    watch = Watch()
+    row, launch = beams_wound_up(watch)
+    away = {"hidden": (1,), "box": (500.0, -500.0, 1500.0, 500.0)} if hides else {}
+    while watch.now < launch + 0.6:
+        watch(row, at=(700.0, 0.0), **away)
+    assert watch.fights.attacks[1].reckoned and watch.fights.attacks[1].launch == launch
+
+    watch(row | {"firedAgo": watch.now + STEP - launch - late}, at=(700.0, 0.0))
+    attack = watch.fights.attacks[1]
+    assert attack.launch == pytest.approx(launch + late if corrected else launch)
+    assert attack.reckoned is not corrected
+    seen = attack.launch
+    watch(row | {"firedAgo": 0.0}, at=(700.0, 0.0))  # something else of his, later
+    assert attack.launch == seen
+
+
+def test_puddles_before_his_beams_are_not_their_launch():
+    watch = Watch()  # live141: Dionysus' puddles 0.39 to 0.48 s sooner; the beams were forgotten as they still burnt
+    row, launch = beams_wound_up(watch, hp=0.9, wait=2.0)
+    # The pose is gone with the puddles, some looks before the time.
+    began = watch.fights.attacks[1].began
+    watch.fights.attacks[1].launch = launch = watch.now + 0.45
+    watch(row | {"firedAgo": 0.01}, at=(700.0, 0.0))
+    attack = watch.fights.attacks[1]
+    assert attack.began == began and not attack.fired and attack.launch == launch
+    while watch.now < launch + 0.1:
+        watch(row | {"firedAgo": 1.0}, at=(700.0, 0.0))
+    watch(row | {"firedAgo": 0.05}, at=(700.0, 0.0))
+    assert attack.fired and attack.launch == pytest.approx(watch.now - 0.05)
+
+
+def test_beams_with_no_launch_seen_are_remembered_a_little_longer():
+    watch = Watch()
+    row, launch = beams_wound_up(watch)
+    away = {"hidden": (1,), "box": (500.0, -500.0, 1500.0, 500.0)}
+    while watch.now + STEP < launch + 3.1 + 0.3 - 1e-6:
+        watch(row, at=(700.0, 0.0), **away)
+        assert 1 in watch.fights.attacks
+    watch(row, at=(700.0, 0.0), **away)
+    watch(row, at=(700.0, 0.0), **away)
+    assert 1 not in watch.fights.attacks
+
+
+def test_a_beam_windup_entering_the_picture_keeps_its_own_clock():
+    watch = Watch()
+    watch.hide()
+    watch(unit(at=(450.0, 0.0), pose="HadesBattleCastBeam_Start", ago=0.78, hpFrac=0.4))
+
+    # live142: reacquiring Hades in mid-charge did not give the beam the short
+    # wind-up of his strike out of hiding.
+    attack = watch.fights.attacks[1]
+    assert watch.now - watch.fights._back < STEP * 2
+    assert attack.launch - watch.now == pytest.approx(1.2 - 0.78)
