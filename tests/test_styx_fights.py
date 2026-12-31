@@ -133,7 +133,7 @@ def test_poisoned_he_walks_to_a_near_cure_pool(room, poisoned, ready, far, goes)
     rat = unit("RatThug", (600.0, 0.0))
     move, button, _ = act(HeuristicPolicy(infer_stalls=False), rat, room=room, interactables=[pool],
                           hero={"poisoned": poisoned})
-    assert (move == 5 and button == IDLE) == goes
+    assert (move == 5 and button in (IDLE, DASH)) == goes
 
 
 def test_at_the_pool_he_waits_for_the_press():
@@ -148,7 +148,7 @@ def test_a_bite_comes_before_the_pool():
     for ago in (0.2, 0.3, 0.4):
         move, button, _ = act(policy, unit("RatThug", (150.0, 0.0), pose="EnemyRatThugAttackBite_Start", ago=ago),
                               room="D_Combat01", interactables=[pool], hero={"poisoned": True})
-        assert (move, button) != (1, IDLE)
+        assert move != 1
 
 
 def test_a_wind_up_out_of_view_is_not_known():
@@ -823,7 +823,7 @@ def test_a_pool_without_a_way_gives_way_to_the_next(monkeypatch):
     way = HeuristicPolicy._way_to_pool
     monkeypatch.setattr(HeuristicPolicy, "_way_to_pool",
                         lambda self, obs, at, pool: None if pool["id"] == 5 else way(self, obs, at, pool))
-    assert pools(HeuristicPolicy(infer_stalls=False), (300.0, 0.0), (-600.0, 0.0))[:2] == (5, IDLE)
+    assert pools(HeuristicPolicy(infer_stalls=False), (300.0, 0.0), (-600.0, 0.0))[:2] == (5, DASH)
 
 
 def test_he_does_not_wait_at_a_prompt_for_ever():

@@ -2076,6 +2076,8 @@ _PUDDLE_SIDE = 1.0  # seconds without a step round a puddle, after which either 
 _PUDDLE_WALK = 90.0  # units to the edge of a puddle, from which on he dashes
 # Its prompt shows from 170. From some sides the map lets him no nearer than 147 (D_Mini03).
 _POOL_REACH = 120.0, 150.0
+# So many units before the next turn of his way he dashes: with a free way, and past brutes that bar it.
+_POOL_RUSH, _POOL_LEAP = 400.0, 250.0
 _POOL_REPLAN = 1.0
 _POOL_PATIENCE = 1.5  # without getting nearer, or at the prompt without a cure
 _POOL_REST = 1.0  # then he leaves that pool alone for so long
@@ -8993,6 +8995,9 @@ class HeuristicPolicy:
                 best = self._pool_try
                 if best is None or best[0] != ident or left < best[1] - 40.0:
                     best = self._pool_try = ident, left, 0.0
+                elif left > best[1] + 40.0:
+                    # A dodge took him back: what he then makes good again is progress too.
+                    best = self._pool_try = ident, left, best[2]
                 self._pool_try = *best[:2], best[2] + self._decision_seconds  # of trying, not of dodging
                 if best[2] <= _POOL_PATIENCE:
                     if pool.get("usePrompt"):
@@ -9005,6 +9010,11 @@ class HeuristicPolicy:
                             return *step, aim_sector(facing)
                         if dash:
                             return None  # he fights on until the far bank is safe
+                    if math.dist(position, way[1]) > (_POOL_RUSH if move else _POOL_LEAP):
+                        leap = self._dash_on_way(obs, position, way[1], threats)
+                        if leap:
+                            self._pool_step = leap, DASH
+                            return leap, DASH, aim_sector(facing)
                     # One step blocked is no reason to turn to another pool.
                     return (move, IDLE, aim_sector(facing)) if move else None
             # No way there, or he gets no farther on it: try the next one.
@@ -9048,6 +9058,18 @@ class HeuristicPolicy:
         if not points and not there:
             return None
         return [position, *(planner.transform(point, mirror) for point in points), place]
+
+    def _dash_on_way(self, obs, position, goal, threats):
+        """The dash towards that point, or 0. It goes through the brutes, and he takes no dose in it:
+        standing before them he takes one after the other (handoff 397)."""
+        dx, dy = goal[0] - position[0], goal[1] - position[1]
+
+        def off(move):
+            x, y = combat_direction(move - 1)
+            return -(x * dx + y * dy) / math.hypot(x, y)
+        return next((move for move in sorted(range(1, AIM_SECTORS + 1), key=off)[:3]
+                     if self._open_walk(obs, position, [move], pits.LANDINGS[False][1])
+                     and self._pit_step_clear(obs, position, (move, DASH), threats)), 0)
 
     def _step_to_pool(self, obs, position, goal):
         """The heading towards that point past walls and the enemies he sees, or 0."""
