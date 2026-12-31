@@ -17,8 +17,6 @@ MAX_ATTEMPTS = 2
 # might succeed on a second try (agent/macro/house.py).
 GIFT_RETRYABLE = {"house_unavailable", "target_unreachable", "prompt_unavailable",
                   "nectar_prompt_unavailable", "nectar_count_unavailable"}
-# talk_to statuses after which no conversation can have begun.
-TALK_RETRYABLE = {"house_unavailable", "target_unreachable", "prompt_unavailable", "no_dialogue"}
 # equip_keepsake statuses where the menu was never opened.
 RACK_RETRYABLE = {"rack_unavailable", "rack_unreachable", "rack_prompt_unavailable", "menu_unavailable"}
 
@@ -90,6 +88,9 @@ class HouseVisits:
         key = (action, self.visit)
         return key not in self._done and self._attempts.get(key, 0) < MAX_ATTEMPTS
 
+    def used(self, action: str) -> bool:
+        return (action, self.visit) in self._done
+
     def record(self, action: str, done: bool) -> None:
         key = (action, self.visit)
         self._attempts[key] = self._attempts.get(key, 0) + 1
@@ -99,10 +100,6 @@ class HouseVisits:
 
 def gift_done(result: dict) -> bool:
     return result.get("status") not in GIFT_RETRYABLE
-
-
-def talk_done(result: dict) -> bool:
-    return result.get("status") not in TALK_RETRYABLE
 
 
 def rack_done(result: dict) -> bool:
@@ -166,14 +163,14 @@ def hall_way(start, goal) -> list[tuple[float, float]]:
     return points
 
 
-def walk_hall(macro, bridge, goal, *, until=None, deadline: float | None = None) -> bool:
+def walk_hall(macro, bridge, goal, *, until=None, abort=None, deadline: float | None = None) -> bool:
     """Walk the points before `goal`; the last stretch is the caller's.
 
     False when the way broke off: out of time, a point not reached, an open
     screen or another map. `until(obs)` ends it early, as arrived."""
     def away(obs) -> bool:
         return ((obs.get("house") or {}).get("map") != HALL or bool(obs.get("screens"))
-                or obs.get("screen") == "PauseScreen")
+                or obs.get("screen") == "PauseScreen" or (abort is not None and abort(obs)))
 
     obs = bridge.policy_obs() or {}
     hero = obs.get("hero") or {}

@@ -147,7 +147,7 @@ def _active_character(obs: dict, npc_id: int) -> dict:
 
 
 def gift_nectar(
-    macro, bridge, target: str | None = None, *, known_keepsakes: Collection[str] | None = None,
+    macro, bridge, target: str | None = None, *, known_keepsakes: Collection[str] | None = None, reserve: int = 0,
 ) -> dict:
     """Give one Nectar gift, using the unlocked names from a completed rack survey."""
     result = {"target": target}
@@ -164,6 +164,8 @@ def gift_nectar(
     result["target"] = npc["name"]
     if house.get("nectar") == 0:
         return dict(result, status="no_nectar")
+    if reserve and (house.get("nectar") or 0) <= reserve:
+        return dict(result, status="nectar_reserved")
     if not _walk(macro, bridge, npc):
         return dict(result, status="target_unreachable")
     npc_id = npc["id"]
@@ -187,7 +189,7 @@ def gift_nectar(
     if before is None:
         return dict(result, status="nectar_count_unavailable")
     amount = _active_character(obs, npc_id)["giftPrompt"]["amount"]
-    if not 0 < amount <= before:
+    if not 0 < amount <= before - reserve:
         return dict(result, status="no_nectar")
     _guard(macro)
     macro.c.tap("gift")

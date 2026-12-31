@@ -1122,6 +1122,7 @@ function IsAlive(a) return a.Id ~= 92 end
 function IdExists(a) return a.Id == 98 or a.Id == 100 end
 function GetGenusName(unit) return unit.GenusName or unit.Name end
 function GetUseData(unit) return unit.DrawnUseData end
+function NotifyOnInteract(a) return a.Notify end
 function CanReceiveGift() error("The bridge must not recompute gift eligibility") end
 function GetNextGiftResource() error("The bridge must not query hidden gift data") end
 GiftIconData = { GiftPoints = { GiftText = "GiftUseText" },
@@ -3832,3 +3833,24 @@ def test_persephones_talk_is_still_open_after_the_load_of_the_first_boat(lua):
     assert emitted(lua)[0]["screens"] == ["Dialog"]
     lua.execute("ActiveScreens = {}; ScreenAnchors.DialogueBackgroundId = 9999")
     assert not emitted(lua)[0]["screens"]
+
+
+def test_hall_dialogue_choices_are_recent_live_buttons(house_lua):
+    house_lua.execute("""
+      ActiveScreens.Dialog = true
+      locs[98] = { X = 840, Y = 820 }
+      locs[100] = { X = 840, Y = 880 }
+      assert(NotifyOnInteract({ Notify = "NarrativeLineChoiceInput", Ids = { 98, 100, 99 } })
+        == "NarrativeLineChoiceInput")
+    """)
+    obs, _ = house_lua.eval("AgentBridge.Snapshot()")
+    assert obs.houseDialogueChoices is None
+    house_lua.execute("GameState.WaitingForChoice = true")
+    obs, info = house_lua.eval("AgentBridge.Snapshot()")
+    assert [dict(button) for button in obs.houseDialogueChoices.values()] == [
+        {"id": 98, "x": 840, "y": 820}, {"id": 100, "x": 840, "y": 880},
+    ]
+    assert obs.houseDialogueChoosing is True and info.houseDialogueChoices is None
+    house_lua.execute('mapName = "DeathAreaBedroom"')
+    obs, _ = house_lua.eval("AgentBridge.Snapshot()")
+    assert obs.houseDialogueChoices is None and obs.houseDialogueChoosing is None

@@ -38,9 +38,10 @@ from agent.macro import characters, planner, styx
 from agent.macro.broker import HALL, MARKET, broker_budget, buy_titan_blood
 from agent.macro.contractor import buy_work_orders
 from agent.macro.driver import TALK_RING_MOVED, Macro, collectable_pickups, is_ware
-from agent.macro.house import SPEARPOINT, equip_keepsake, gift_nectar, talk_to
+from agent.macro.house import SPEARPOINT, equip_keepsake, gift_nectar
+from agent.macro.house_company import NECTAR_RESERVE, HallCompany, advance_hall_dialogue, company_due
 from agent.macro.hades_bedroom import HADES_BEDROOM, enter as enter_hades_bedroom, look_at_portrait, wait_for_exit
-from agent.macro.house_route import HouseVisits, HudWait, gift_done, hall_way, mirror_done, rack_done, ready_for_action, talk_done
+from agent.macro.house_route import HouseVisits, HudWait, gift_done, hall_way, mirror_done, rack_done, ready_for_action
 from agent.macro.mirror import spend_darkness
 from agent.macro.sword_aspect import aspect_pedestal, buy_sword_ranks
 from agent.macro.well import SEEK_SECONDS as WELL_SEEK_S, VISIT_SECONDS as WELL_VISIT_S, buy_at_well, may_visit, seek_well, well_target
@@ -706,6 +707,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
     stall_give_ups = 0
     visits = HouseVisits()  # once-per-visit gift, Mirror and rack actions (review 016)
     known_keepsakes = None  # from the last rack survey; gifting waits for one (task 013)
+    hall_company = HallCompany()
     mirror_survey = {}  # "swaps": whether the Mirror offers second sides (263)
     sword_rank = None  # Learned only from the drawn aspect screen.
     broker_blood_pending = False  # Recheck the sword menu after a confirmed Blood purchase.
@@ -1165,32 +1167,16 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         if house.get("map") == HALL and errands:
                             # Back from Hades' bedroom: straight to the door. The calls here
                             # were made before the errand.
-                            for call in ("gift", "talk", "achilles", "contractor", "broker"):
+                            for call in ("contractor", "broker"):
                                 visits.record(call, True)
-                        if house.get("map") in ("DeathArea", "RoomPreRun") and visits.pending("gift"):
-                            gift = gift_nectar(macro, bridge, known_keepsakes=known_keepsakes)
+                        if house.get("map") == COURTYARD and visits.pending("gift"):
+                            gift = gift_nectar(macro, bridge, known_keepsakes=known_keepsakes,
+                                               reserve=NECTAR_RESERVE)
                             print("gift", gift, flush=True)
                             if "nectar_before" in gift:
                                 known_keepsakes = None  # re-survey before another gift
                             visits.record("gift", gift_done(gift))
                             _house_log(rec, runs_started, visit=visits.visit, gift=gift)
-                            continue
-                        if (house.get("map") == "DeathArea" and not mirror_survey.get("swaps")
-                                and visits.pending("talk")):
-                            # Nyx unlocks the Mirror's second sides once they have spoken before.
-                            talk = talk_to(macro, bridge, "NPC_Nyx_01")
-                            print("talk", talk, flush=True)
-                            visits.record("talk", talk_done(talk))
-                            _house_log(rec, runs_started, visit=visits.visit, talk=talk)
-                            continue
-                        if (house.get("map") == "DeathArea" and known_keepsakes is not None
-                                and SPEARPOINT not in known_keepsakes and visits.pending("achilles")):
-                            # Patroclus takes no gift before they are properly introduced, and that
-                            # waits for the Codex, which Achilles gives in a talk (handoff 315).
-                            talk = talk_to(macro, bridge, "NPC_Achilles_01")
-                            print("talk", talk, flush=True)
-                            visits.record("achilles", talk_done(talk))
-                            _house_log(rec, runs_started, visit=visits.visit, talk=talk)
                             continue
                         if house.get("map") == "DeathArea" and visits.pending("contractor"):
                             do_contractor()
@@ -1263,6 +1249,22 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             print("portrait", portrait, flush=True)
                             visits.record("portrait", portrait["status"] == "looked")
                             _house_log(rec, runs_started, visit=visits.visit, portrait=portrait)
+                            continue
+                        if company_due(o, visits, errand=bool(errands or bedroom_shut), ending=ending):
+                            # Nyx unlocks the Mirror's second sides. Achilles gives the
+                            # Codex, needed before Patroclus will take a gift (315).
+                            talk_first = None
+                            if not mirror_survey.get("swaps"):
+                                talk_first = "NPC_Nyx_01"
+                            elif known_keepsakes is not None and SPEARPOINT not in known_keepsakes:
+                                talk_first = "NPC_Achilles_01"
+
+                            def record_company(**fields):
+                                print("House company", fields, flush=True)
+                                _house_log(rec, runs_started, visit=visits.visit, **fields)
+
+                            hall_company.visit(macro, bridge, visits, known_keepsakes=known_keepsakes,
+                                               talk_first=talk_first, record=record_company, deadline=deadline)
                             continue
                         # Route out of the House (DeathLoopData.lua): Great Hall ->
                         # Zagreus's bedroom -> courtyard (RoomPreRun) -> new-run door.
@@ -1569,6 +1571,11 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         continue
                     response = overlay_response(o["screens"])
                     if response == "dialog":
+                        if name == HALL and visits.used("company"):
+                            # Finish any native scene still open after the optional stop.
+                            advance_hall_dialogue(macro, o)
+                            time.sleep(0.2)
+                            continue
                         next_click = dialog_clicks + 1
                         if (not (surface or boat_return) and next_click > DIALOG_CLICKS_BEFORE_CHOICE
                                 and next_click % 2 == 0):
