@@ -1610,7 +1610,11 @@ local function drawnRunGift(id, room)
   local anchor = ((ScreenAnchors or {}).UsePrompts or {})[id]
   local line = runGiftText[anchor]
   if not line or line.room ~= room or line.target ~= id or not liveId(anchor) then return end
-  return line.offer, true
+  -- The gift key goes to the game's one use target: with two prompts drawn nobody can
+  -- tell which that is, so there is no offer.
+  local prompts = ScreenAnchors.UsePrompts
+  local only = next(prompts)
+  return next(prompts, only) == nil and line.offer or nil, true
 end
 
 function Sections.runGifts(obs, _, run)
@@ -1623,8 +1627,9 @@ function Sections.runGifts(obs, _, run)
   obs.runNectar = drawnHouseResource(obs, "GiftPoints")
   for _, row in ipairs(obs.pickups or {}) do
     local loot = (LootObjects or {})[row.id]
-    -- The god's emblem is drawn on the orb. Chaos has its own emblem.
-    if loot and (loot.GodLoot or row.name == "TrialUpgrade") and not row.ware then
+    -- The god's emblem is drawn on the orb. Chaos and Hermes have their own
+    -- (LootData.lua: neither is GodLoot).
+    if loot and (loot.GodLoot or row.name == "TrialUpgrade" or row.name == "HermesUpgrade") and not row.ware then
       row.giftPrompt, row.giftTarget = drawnRunGift(row.id, room)
     end
   end
@@ -2596,8 +2601,10 @@ local function readMenuText(_, args)
     AB.ChaosTitles[id] = value.Blessing
   end
 end
+-- Only the templates whose text draws the gift line (HelpText.en.sjson:5412-5425);
+-- plain "Use" gets the same data without drawing it.
 local runGiftTemplates = {
-  InGameUI_Use = true, NPCInteractText = true,
+  NPCInteractText = true,
   GiftUseText = true, SuperGiftUseText = true,
 }
 observe("CreateTextBox", nil, function(_, args)

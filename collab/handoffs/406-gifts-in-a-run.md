@@ -1,5 +1,5 @@
 # 406: Nectar for those he meets in a run
-Status: IN PROGRESS
+Status: DONE (live check open)
 Owner: Codex (implementation), Claude (lead)
 ## Goal
 In an escape attempt the agent gives one Nectar to each god and each character who will take it, as a player does, without costing it the boon, the talk, the heal or the attempt. This is Stage B of `docs/plan.md` ("character conversations and gifting until relationships max out").
@@ -31,3 +31,18 @@ Focused tests and pyflakes clean. State what only a live session can show, and w
 - The gift animation waits 1.15 game seconds before the answer (`EventPresentation.lua:607-616`). For a first keepsake there is a further 1-second wait before the presentation (`GiftScripts.lua:88-99`). The presentation draws its title after 0.25 seconds, holds it for 3 seconds and allows 1 second for the exit and cleanup (`EventPresentation.lua:633-652`, `UIPresentation.lua:100-113,123-137,196-213`). That puts control back about 5.25 game seconds after the answer, consistent with the roughly 5.3 seconds in handoff 264. Later gifts can finish without this banner.
 - Offline verification through the shared lock, with stdin closed. `-m pytest -q -p no:cacheprovider --tb=short tests/test_run_gifts.py tests/test_macro_walk_detours.py tests/test_blocking_pickups.py tests/test_story_room_recovery.py tests/test_fishing.py tests/test_preboss_shop.py tests/test_house_company.py tests/test_bridge_mod.py` passed all 717 tests. `-m pyflakes scripts agent` and `git diff --check` passed. The first broader pass caught a misplaced boon-menu read, an extra clock read in door timing and two story test doubles that needed the gift keyword. All four passed on rerun.
 - First live check at normal speed: record a returning god that visibly offers one Nectar, preferably an unowned keepsake. Compare the clip and `gifts.jsonl` for one press, the answer, banner clearance and a selected boon before the exit. Then check a repeat gift without a banner and a story-room gift followed by the usual conversation, reward choice and heal where applicable. Check a first meeting or a missing offer for a direct pickup. Live confirmation is needed for the actual prompt template, title lifetime and input recovery. The game, saves and installed mod were left alone.
+
+## Reviews
+Codex and Claude (fresh sessions): both merge after fixes; neither found a way for a gift to cost him the attempt. Taken by the lead, tested, not re-reviewed:
+- a scene that has changed by the gift's look (a menu, a dialogue, combat, another room) gets no press at all, where the ordinary press went on from the older look; an odd screen name or a banner that stays does not hold up the ordinary press;
+- an offer counts only while a single prompt is drawn, as the gift key goes to the game's one use target;
+- Hermes too (he is not `GodLoot`);
+- the plain "Use" template draws no gift line, so nothing is read from it;
+- no click on an answer over a banner or a boon menu;
+- health lost in a fight no longer reads as a fresh hit at the orb after it;
+- a frame older than 0.15 s is waited out before the talk goes ahead without the gift;
+- tests of the runner's loop with the real `RunGifts` (gift, answer, boon, door; an interruption; the stall clock; one Nectar a session for Patroclus without the Spearpoint). Each of the four faults of Claude's review put back makes one fail (`runtime/analysis/406/mutate.py`).
+
+Left: `runNectar` is the game's count while the HUD shows it, as for the House, not the drawn digits (only the reserve of 20 uses it). Changed from 264 for Patroclus: the attempt is spent before the key goes down, the reserve and the safety checks hold for him too, and his gift is in `gifts.jsonl`, no longer in `house.jsonl`.
+
+Live check: every row of `gifts.jsonl` with its clip at first. `other_screen`, `no_answer` or `unsafe` in more than one of four, of at least eight pressed or offered: look at each. Switch off with `--no-run-gifts` if a gift costs a boon, a talk or over 30 s in a room.

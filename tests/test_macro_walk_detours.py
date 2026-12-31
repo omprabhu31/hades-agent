@@ -2851,6 +2851,106 @@ def test_talk_to_gifts_then_resumes_the_original_talk(monkeypatch):
     assert rows[0]["after"] == "talk_opened"
 
 
+def test_run_loop_gives_patroclus_one_nectar_a_session_without_his_keepsake(monkeypatch, tmp_path):
+    import scripts.run_agent as ra
+    calls, made = [], []
+
+    class Gifts(ra.RunGifts):
+        def __init__(self, log):
+            super().__init__(log)
+            made.append(self)
+
+    def talk_to(npc_id, x, y, timeout=None, gift=False):
+        calls.append(gift)
+        made[0].spearpoint_attempted |= gift
+        return True
+
+    monkeypatch.setattr(ra, "RunGifts", Gifts)
+    monkeypatch.setattr(ra, "_house_log", lambda *a, **k: None)
+    monkeypatch.setattr(ra, "equip_keepsake", lambda *a: {"status": "already_equipped", "owned": []})
+    monkeypatch.setattr(ra, "gift_nectar", lambda *a, **k: {"status": "no_eligible_target", "target": None})
+    monkeypatch.setattr(ra, "HOUSE_ROUTE", {})
+    courtyard = {"room": {"name": "RoomPreRun", "house": True, "combat": False}, "hero": {"dead": True},
+                 "house": {"map": "RoomPreRun", "exits": []}, "screens": [], "screen": "InGameUI", "hud": True}
+
+    def scene(depth):
+        room = _scene("C_Story01", depth, [])
+        room["room"]["exitsUnlocked"] = False
+        room["doors"] = [{"lit": False, "x": 900.0, "y": 0.0}]
+        room["npcs"] = [{"id": 1, "x": 50.0, "y": 0.0, "usePrompt": True}]
+        return [{**room, "npcs": [{**room["npcs"][0], "usePrompt": False}]}] * 16 + [room] * 12
+
+    frames = list(enumerate([courtyard] * 30 + scene(29) + scene(31), 1))
+    _run_loop_on(monkeypatch, tmp_path, frames, macro={"talk_to": talk_to, "hero_xy": lambda: (0.0, 0.0)}, runs=1)
+    assert len(calls) > 2 and calls[0] is True and not any(calls[1:])
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_run_loop_gives_the_nectar_then_takes_the_boon_and_leaves(monkeypatch, tmp_path, interrupted):
+    import json
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    import scripts.run_agent as ra
+    clock, calls, made, stop = [50.0], [], [], [interrupted]
+    monkeypatch.setattr(ra.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(ra, "ROOM_STALL_S", 3.0)  # less than the gift takes: its time does not count
+    room = {**_scene("A_Combat09", 2, []), "screen": "InGameUI",
+            "pickups": [{"id": 5, "kind": "loot", "name": "ZeusUpgrade", "x": 10, "y": 0, "blocking": True,
+                         "giftTarget": True, "giftPrompt": {"resource": "GiftPoints", "amount": 1}}]}
+    room["hero"]["hp"] = 50
+
+    class Gifts(ra.RunGifts):
+        def __init__(self, log):
+            super().__init__(log)
+            made.append(self)
+
+    def tap(key):
+        calls.append(key)
+        room["screens"] = ["Dialog"]
+
+    def ensure_safe():
+        if made[0].active:
+            clock[0] += 0.5
+            if stop[0]:
+                stop[0] = False
+                raise ra.InputOverride("a call")
+
+    def click(x, y, ready):
+        assert ready(room)
+        calls.append("answer")
+        room["screens"] = []
+
+    def collect():
+        if made[0].at_prompt(SimpleNamespace(**macro), room, "boon", 5) is not False:
+            return 0
+        calls.append("boon")
+        room["pickups"] = []
+        room["doors"] = [{"id": 7, "x": 100, "y": 20, "lit": True, "reward": "Boon"}]
+        return 1
+
+    def door(**_):
+        calls.append("door")
+        room["room"] = {**room["room"], "name": "A_Combat10", "depth": 3}
+        room["doors"] = []
+        return {"id": 7, "x": 100, "y": 20, "reward": "Boon"}
+
+    def wait(self, reason, **context):
+        clock[0] += 40.0
+        return 40.0
+
+    macro = {"c": SimpleNamespace(tap=tap), "_ensure_safe": ensure_safe, "click_ui": click,
+             "_snapshot": lambda: (room, 1, 1.0, clock[0]), "_obs_xy": lambda obs: (0.0, 0.0),
+             "_geometry_visit": lambda obs: (obs["room"]["name"], obs["room"]["depth"]),
+             "_input_stop": lambda end: nullcontext(end), "collect_pickups": collect, "take_door": door,
+             "last_pass_pressed": lambda: False}
+    monkeypatch.setattr(ra, "RunGifts", Gifts)
+    monkeypatch.setattr(ra.InterruptionPause, "wait", wait)
+    _run_loop_on(monkeypatch, tmp_path, [(i, room) for i in range(1, 60)], macro=macro)
+    assert calls[:4] == ["gift", "answer", "boon", "door"] and calls.count("gift") == 1
+    row = json.loads((tmp_path / "gifts.jsonl").read_text().splitlines()[0])
+    assert row["status"] == "settled" and row["seconds"] < 10
+
+
 @pytest.mark.parametrize("name, owned, disabled, expected", [
     ("A_Story01", None, False, True), ("B_Story01", None, False, True),
     ("C_Story01", [], False, True), ("C_Story01", ["ShieldAfterHitTrait"], False, True),

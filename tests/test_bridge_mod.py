@@ -2282,7 +2282,7 @@ def test_run_boon_gift_prompt_and_banner_require_live_drawn_text(lua):
       ScreenAnchors = { UsePrompts = { [80] = 82 }, ResourceShowing = { GiftPoints = true },
                         ResourceAnchorIds = { GiftPoints = 84 } }
       function drawGift(label, amount, template)
-        CreateTextBox({ Id = 82, Text = template or "InGameUI_Use", LuaKey = "TempTextData",
+        CreateTextBox({ Id = 82, Text = template or "NPCInteractText", LuaKey = "TempTextData",
                         LuaValue = { GiftAvailable = label, GiftResourceAmount = amount,
                                      GiftRecord = "hidden", GiftLevel = 5, CanReceiveGift = true } })
       end
@@ -2293,8 +2293,17 @@ def test_run_boon_gift_prompt_and_banner_require_live_drawn_text(lua):
       end
     """)
     assert lua.eval("boon().giftPrompt") is None and lua.eval("boon().giftTarget") is None
-    lua.execute('drawGift("GiftUseText", 1, "unrecognised_template")')
-    assert lua.eval("boon().giftPrompt") is None
+    for template in ("unrecognised_template", "InGameUI_Use"):  # plain "Use" draws no gift line
+        lua.globals().drawGift("GiftUseText", 1, template)
+        assert lua.eval("boon().giftPrompt") is None
+    lua.execute('drawGift("GiftUseText", 1); ScreenAnchors.UsePrompts[81] = 83')
+    assert lua.eval("boon().giftPrompt") is None  # two prompts: whose key would it be?
+    lua.execute('ScreenAnchors.UsePrompts[81] = nil')
+    assert lua.eval("boon().giftPrompt.amount") == 1
+    for name, offered in (("HermesUpgrade", 1), ("WeaponUpgrade", None)):
+        lua.execute(f'LootObjects[80].Name, LootObjects[80].GodLoot = "{name}", false')
+        assert lua.eval("boon().giftPrompt and boon().giftPrompt.amount") == offered
+    lua.execute('LootObjects[80].Name, LootObjects[80].GodLoot = "ZeusUpgrade", true')
     for label, amount, resource in [("GiftUseText", 1, "GiftPoints"), ("GiftUseText", 2, "GiftPoints"),
                                     ("SuperGiftUseText", 1, "SuperGiftPoints")]:
         lua.globals().drawGift(label, amount)

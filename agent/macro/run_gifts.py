@@ -29,6 +29,11 @@ def _world(obs):
             and not obs.get("screens") and not obs.get("boonMenu"))
 
 
+def _taken_over(obs):
+    """A menu, a dialogue or the pause screen is up, or he is in the House."""
+    return bool(obs.get("screens") or obs.get("boonMenu") or obs.get("house") or obs.get("screen") == "PauseScreen")
+
+
 def _dialog(obs):
     return tuple(obs.get("screens") or ()) == ("Dialog",) and obs.get("screen") != "PauseScreen"
 
@@ -65,13 +70,17 @@ class RunGifts:
 
     def observe_health(self, obs, now=None):
         hp = (obs.get("hero") or {}).get("hp")
-        if hp is not None:
+        if (obs.get("room") or {}).get("combat"):
+            self.hp = None  # what a fight took is no danger at the orb after it
+        elif hp is not None:
             if self.hp is not None and hp < self.hp:
                 self.hit_at = time.monotonic() if now is None else now
             self.hp = hp
 
     def at_prompt(self, macro, obs, kind, target):
-        """Return True when a gift scene takes over the ordinary interaction."""
+        """True: a gift scene takes over. False: go on with the ordinary press.
+
+        None: the scene is no longer the caller's, so nothing at all is pressed."""
         if self.active:
             return True
         key = kind, target
@@ -83,11 +92,17 @@ class RunGifts:
                 or kind == "character" and name not in STORY_GIFT_ROOMS):
             return False
         macro._ensure_safe()
-        current, _, speed, received = macro._snapshot()
+        current, frame, speed, received = macro._snapshot()
+        if time.monotonic() - received > _FRESH_S:
+            # After his talk Patroclus cannot be used again: wait for a new frame.
+            macro._frame_after(frame)
+            current, _, speed, received = macro._snapshot()
         now = time.monotonic()
-        if visit != macro._geometry_visit(current) or not _world(current) or current.get("runGiftBanner"):
-            return False
-        if now - received > _FRESH_S:
+        if (visit != macro._geometry_visit(current) or _taken_over(current)
+                or (current.get("room") or {}).get("combat")):
+            return None
+        # An odd screen name or a banner that stays must not hold up the ordinary press.
+        if not _world(current) or current.get("runGiftBanner") or now - received > _FRESH_S:
             return False
         row = _row(current, kind, target)
         if kind == "boon":
@@ -164,7 +179,7 @@ class RunGifts:
             self._finish("unsafe_or_left", now)
         elif now >= self.started + _SCENE_LIMIT_S:
             self._finish("scene_timeout", now)
-        elif _dialog(obs):
+        elif _dialog(obs) and not obs.get("runGiftBanner") and not obs.get("boonMenu"):
             self.row["answer_opened"] = True
             self.row["pressed"] = True
             self.after_answer = None
@@ -172,12 +187,13 @@ class RunGifts:
                 self.next_click = now + _CLICK_INTERVAL_S
                 with macro._input_stop(self.started + _SCENE_LIMIT_S):
                     macro.click_ui(1150, 850, ready=lambda seen: _dialog(seen)
+                                   and not seen.get("runGiftBanner") and not seen.get("boonMenu")
                                    and macro._geometry_visit(seen) == self.visit and not _unsafe(seen))
-        elif not _world(obs):
-            self._finish("other_screen", now)
         elif obs.get("runGiftBanner"):
             self.banner_seen = True
             self.row["pressed"] = True
+        elif _taken_over(obs):
+            self._finish("other_screen", now)
         elif self.banner_seen:
             self._finish("settled", now)
         elif self.row["answer_opened"]:

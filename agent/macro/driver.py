@@ -1277,8 +1277,10 @@ class Macro:
                     or (obs.get("room") or {}).get("combat") or not prompt(obs)):
                 return False
             gifts = self.run_gifts
-            if gift and gifts is not None and gifts.at_prompt(self, obs, "character", npc_id):
-                return True
+            if gift and gifts is not None:
+                taken = gifts.at_prompt(self, obs, "character", npc_id)
+                if taken is not False:
+                    return bool(taken)
             sent = self.interact()
             if sent is not False and gifts is not None:
                 gifts.ordinary_press("character", npc_id)
@@ -2002,7 +2004,7 @@ class Macro:
             return current, False
         gifts = self.run_gifts
         if not ware and row.get("giftTarget") and gifts is not None:
-            if gifts.at_prompt(self, current, "boon", row["id"]):
+            if gifts.at_prompt(self, current, "boon", row["id"]) is not False:
                 return current, False
         if self.interact() is False:
             return current, False

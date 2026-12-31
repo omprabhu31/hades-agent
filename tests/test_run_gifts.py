@@ -183,6 +183,82 @@ def test_danger_during_gift_returns_control_to_normal_loop(monkeypatch, fields):
     assert room.log[0]["status"] == "unsafe_or_left"
 
 
+@pytest.mark.parametrize("fields", [
+    {"boonMenu": {"subject": "PoseidonUpgrade"}},
+    {"screens": ["Dialog"]},
+    {"screen": "PauseScreen"},
+    {"room": {"name": "A_Combat03", "depth": 4, "combat": True}},
+    {"room": {"name": "A_Combat04", "depth": 5, "combat": False}},
+])
+def test_a_scene_that_changes_before_the_press_gets_no_press_at_all(monkeypatch, fields):
+    room = GiftRoom(monkeypatch)
+    before, snapshot = dict(room.obs), room.macro._snapshot
+
+    def changed():
+        room.obs = {**before, **fields}
+        return snapshot()
+
+    visit = room.macro._geometry_visit(before)
+    room.macro._snapshot = changed
+    assert room.gifts.at_prompt(room.macro, before, "boon", 5) is None
+    room.macro._snapshot = snapshot
+    room.obs = before
+    real = room.gifts.at_prompt
+
+    def late(*args):
+        room.obs = {**before, **fields}  # between the pick-up's look and the gift's
+        return real(*args)
+
+    room.gifts.at_prompt = late
+    assert not room.macro._press_pickup(room.item, visit)[1]
+    assert room.actions == [] and not room.log
+
+
+@pytest.mark.parametrize("fields", [{"screen": "Unknown"}, {"runGiftBanner": True}])
+def test_an_odd_screen_or_a_banner_that_stays_does_not_hold_up_the_boon(monkeypatch, fields):
+    room = GiftRoom(monkeypatch)
+    room.obs.update(fields)
+    assert room.press_pickup()
+    assert room.actions == ["interact"]
+
+
+def test_what_a_fight_took_does_not_spend_the_gift(monkeypatch):
+    room = GiftRoom(monkeypatch)
+    fight = {**room.obs, "hero": {"x": 0, "y": 0, "hp": 60}, "room": {**room.obs["room"], "combat": True}}
+    room.gifts.poll(room.macro, {**fight, "room": room.obs["room"]}, exclude_time=lambda _: None)
+    room.gifts.poll(room.macro, fight, exclude_time=lambda _: None)
+    room.poll(0)  # 44 left after it
+    room.advance(0.9)
+    assert not room.press_pickup()
+    assert room.actions == ["gift"]
+
+
+@pytest.mark.parametrize("fresh", [True, False])
+def test_an_old_frame_is_waited_out_before_the_ordinary_press(monkeypatch, fresh):
+    room = GiftRoom(monkeypatch)
+    age, waited = [0.2], []
+    snapshot = room.macro._snapshot
+    room.macro._snapshot = lambda: (*snapshot()[:3], room.now - age[0])
+
+    def frame_after(frame):
+        waited.append(frame)
+        if fresh:
+            age[0] = 0.0
+
+    room.macro._frame_after = frame_after
+    assert room.gifts.at_prompt(room.macro, room.obs, "boon", 5) is fresh
+    assert waited == [100]
+
+
+def test_no_answer_is_clicked_over_a_banner_or_a_boon_menu(monkeypatch):
+    room = GiftRoom(monkeypatch)
+    assert not room.press_pickup()
+    assert room.poll(1.2, screens=["Dialog"], runGiftBanner=True)
+    assert room.actions == ["gift"]
+    assert not room.poll(0.1, runGiftBanner=False, boonMenu={"subject": "ZeusUpgrade"})
+    assert room.actions == ["gift"]
+
+
 @pytest.mark.parametrize("name", ["A_Shop01", "B_PreBoss01", "D_MiniBoss01", "D_Combat01"])
 def test_shop_and_styx_keep_the_ordinary_pickup(monkeypatch, name):
     room = GiftRoom(monkeypatch)
