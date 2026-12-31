@@ -121,7 +121,8 @@ DOOR_IDLE_RETRY_S = 2.0  # fresh, stationary room observations after a door pres
 DOOR_EXIT_MOVE = 5.0  # world units, above small position changes while settling
 DOOR_PRESS_WAIT_S = 15.0  # full wait when there is no early refusal evidence
 DOOR_REFUSAL_STOP_S = MAX_DOOR_FAILURES * DOOR_PRESS_WAIT_S  # preserve the old 90 s window
-HADES_OUTRO_WAIT_S = 45.0  # the hidden-HUD outro can take about 30 s before the House
+REUNION_WAIT_S = 60.0
+HADES_OUTRO_WAIT_S = 60.0  # the narrated outro (about 33 s) and the death (about 13 s) before the House
 DOOR_LOAD_WAIT_S = 60.0  # once a LoadScreen shows, wait this long for the next room before carrying on
 CLIP_FAILED = 4  # exit status: a run that requires clips (evaluation, PPO) has an episode without a good one
 INPUT_LOST = 5  # exit status: combat input stayed unanswered after re-sync and refocus; the game is left open
@@ -741,6 +742,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                              advance_boss_dialogue=lambda: macro.click_ui(1150, 850))
         walking["macro"] = macro
         boat_return = False
+        boat_talk = False  # a dialogue was open in this boat ride
+        reunion_since = None  # waiting in the Hall for the family
         stall_place, stall_since = None, time.monotonic()
         dialog_clicks = 0
         boon_pending = False
@@ -1016,9 +1019,15 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                 visits.observe(house.get("map") if room.get("house") else None)
                 hud_wait.observe(o, house.get("map") if room.get("house") else None)
                 screens = o.get("screens") or ()
+                boat_talk = boat and (boat_talk or "Dialog" in screens)
                 if (boat and "Dialog" not in screens) or house.get("portraitDisplay"):
                     # The rowing and family portrait run on their own. The
                     # watchdog above still applies, including on hidden HUD frames.
+                    if name == styx.FIRST_BOAT and not boat_talk and o.get("hud") is False:
+                        # Her talk goes on here after the load. Should its backdrop
+                        # not reach us, he still clicks the text away.
+                        macro.click_ui(1150, 850)
+                        time.sleep(2.0)
                     time.sleep(0.2)
                     continue
                 if room.get("house"):
@@ -1127,7 +1136,11 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         pass  # dialogue in the House: handled by the overlay branch below
                     elif boat_return and name == HALL:
                         # The boat lands within range of the automatic reunion.
-                        # Wait there until its dialogue takes him to the bedroom.
+                        # Wait there until its dialogue takes him to the bedroom,
+                        # or go on as usual when none opens.
+                        reunion_since = reunion_since or time.monotonic()
+                        if time.monotonic() - reunion_since > REUNION_WAIT_S:
+                            boat_return, reunion_since = False, None
                         time.sleep(0.2)
                         continue
                     elif runs_started >= a.runs and not boat_return:

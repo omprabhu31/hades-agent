@@ -13,6 +13,7 @@ from agent.macro import characters, planner
 
 HUB, SACK_ROOM, BOSS, INTRO = "D_Hub", "D_Reprieve01", "D_Boss01", "D_Intro"
 SURFACE, SURFACE_STORY = "E_Intro", "E_Story01"
+FIRST_BOAT = "Return01"
 BOAT_ROOMS = frozenset(f"Return{i:02d}" for i in range(1, 7))
 RUN_CLEAR, PACT = "RunClear", "ShrineUpgrade"
 

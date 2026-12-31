@@ -48,3 +48,8 @@ The boat arrival point is about 1511 units from Cerberus on the Hall map, inside
 - `git diff --check` passed.
 
 **Open.** Live execution of the ending remains to be checked, including the native frame sequence around the two map loads and the return from the bedroom. Full-suite verification was excluded by the live-session brief.
+
+## Reviews
+Codex's own reviewing session ran out of usage; two fresh Claude sessions review instead (user instruction, 2026-12-06).
+
+1. Of 8596d812, against the game's scripts: "do not merge as is". **The table above is wrong for `Return01`:** `ResetUI` empties `ActiveScreens` when that map loads (`RoomManager.lua:155-169`, `UIScripts.lua:339-347`), so the rest of Persephone's talk was not reported as open and he would have stood before it until the watchdog, perhaps losing the ending for good. Fixed: the mod reports the dialogue by its drawn backdrop, in that room only; should that fail, he clicks the text box there while the HUD is hidden. Also fixed: 60 s in the Hall without a reunion, then the usual way; 60 s for the narrated exit after later wins. Left: the peaceful Hades goes out as an enemy row with a health share although no bar is drawn; the combat policy never runs there.

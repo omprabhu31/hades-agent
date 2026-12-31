@@ -1047,6 +1047,13 @@ function Sections.screens(obs, info, run)
   for flag, v in pairs(ActiveScreens or {}) do
     if v then open[#open + 1] = tostring(flag) end
   end
+  -- Persephone's talk goes on over the load of the first boat room, where
+  -- ResetUI forgets that it is open (UIScripts.lua:339, RoomManager.lua:155).
+  -- The drawn backdrop tells (EventPresentation.lua:1776-1819, handoff 389).
+  if obs.room and obs.room.name == "Return01" and not (ActiveScreens and ActiveScreens.Dialog)
+      and liveId((ScreenAnchors or {}).DialogueBackgroundId) then
+    open[#open + 1] = "Dialog"
+  end
   table.sort(open)
   obs.screens = open
   if obs.screen ~= "PauseScreen" and ActiveScreens and ActiveScreens.BoonMenu

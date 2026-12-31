@@ -3820,3 +3820,15 @@ def test_the_portrait_comes_only_while_it_is_in_the_picture(lua):
     assert "view" in obs and "portrait" not in obs["house"]
     lua.execute("locs[1] = { X = 800, Y = 0 }")
     assert emitted(lua)[0]["house"]["portrait"] == {"id": 555700, "x": 1500, "y": 0, "usePrompt": False}
+
+
+def test_persephones_talk_is_still_open_after_the_load_of_the_first_boat(lua):
+    # Handoff 389: ResetUI empties ActiveScreens on the way; the backdrop is drawn anew.
+    lua.execute("ActiveScreens = {}; locs[880] = { X = 960, Y = 540 }; ScreenAnchors = { DialogueBackgroundId = 880 }")
+    for name, screens in (("Return01", ["Dialog"]), ("Return02", []), ("A_Combat01", [])):
+        lua.execute(f"CurrentRun.CurrentRoom.Name = '{name}'")
+        assert list(emitted(lua)[0]["screens"] or []) == screens
+    lua.execute("CurrentRun.CurrentRoom.Name = 'Return01'; ActiveScreens = { Dialog = true }")
+    assert emitted(lua)[0]["screens"] == ["Dialog"]
+    lua.execute("ActiveScreens = {}; ScreenAnchors.DialogueBackgroundId = 9999")
+    assert not emitted(lua)[0]["screens"]

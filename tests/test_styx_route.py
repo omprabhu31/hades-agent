@@ -1154,8 +1154,11 @@ def test_a_peaceful_hades_out_of_the_picture_is_looked_for(play, batch, monkeypa
     assert run_agent.PEACE_WAIT_S < at < run_agent.PEACE_WAIT_S + 5 and (x, y) == (9000.0, 0.0)
 
 
-def test_the_boat_home_is_waited_out_without_input(play, batch, monkeypatch):
-    """Return01 to Return06: rowing with the credits, longer than a room may stall."""
+@pytest.mark.parametrize("talk_seen", [True, False])
+def test_the_boat_home_is_waited_out(play, batch, monkeypatch, talk_seen):
+    """Return01 to Return06: rowing with the credits, longer than a room may stall.
+
+    Her talk goes on in Return01. If its backdrop never shows, he still clicks there."""
     rooms = iter([scene(f"Return{i:02d}", 61 + i, hud=False) for i in range(2, 7)] + [None])
     since = [None]
 
@@ -1166,10 +1169,44 @@ def test_the_boat_home_is_waited_out_without_input(play, batch, monkeypatch):
         return [1] if play.scene else []
 
     monkeypatch.setattr(run_agent, "running_game_pids", pids)
-    play.run(scene("Return01", 62, hud=False))
+    clicked = []
+    talk, rowing = scene("Return01", 62, hud=False, screens=["Dialog"]), scene("Return01", 62, hud=False)
+
+    def click(x, y):
+        clicked.append(play.scene["room"]["name"])
+        if play.scene is talk:
+            play.scene = rowing
+
+    play.run(talk if talk_seen else rowing, click_ui=click)
     assert not play.recovered
     assert batch.visits == [f"Return{i:02d}" for i in range(1, 7)]
-    assert not play.did
+    assert set(play.names()) == {"click_ui"} and set(clicked) == {"Return01"}
+    assert len(clicked) == 1 if talk_seen else 100 < len(clicked) < 130
+
+
+def test_without_a_reunion_he_goes_on_to_the_bedroom(play, batch, monkeypatch):
+    """Handoff 389: a Hall in which no dialogue opens must not end the session."""
+    batch.args.runs, batch.args.rooms = 5, 5
+    hall = {**HOUSE, "room": {"name": "DeathArea", "house": True, "combat": False}, "hud": True,
+            "house": {"map": "DeathArea", "exits": [
+                {"id": 70, "kind": "room", "to": "DeathAreaBedroom", "x": 0, "y": 0, "usePrompt": False}]}}
+    since, pressed = [], []
+
+    def pids():
+        if play.scene["room"]["name"] == "Return06" and batch.clock.now > 5:
+            play.scene = hall
+            since.append(batch.clock.now)
+        return [] if pressed else [1]
+
+    monkeypatch.setattr(run_agent, "running_game_pids", pids)
+    monkeypatch.setattr(run_agent, "buy_work_orders", lambda *a: {"status": "none"})
+    monkeypatch.setattr(run_agent, "talk_to", lambda *a: {"status": "nothing_to_say"})
+    monkeypatch.setattr(run_agent, "gift_nectar", lambda *a, **k: {"status": "no_eligible_target"})
+    monkeypatch.setattr(run_agent, "wait_for_exit", lambda *a: False)
+    monkeypatch.setattr(driver.Macro, "walk_with_detours", lambda *a, **k: True)
+    play.run(scene("Return06", 67, hud=False), interact=lambda: pressed.append(batch.clock.now))
+    assert run_agent.REUNION_WAIT_S < pressed[0] - since[0] < run_agent.REUNION_WAIT_S + 15
+    assert not play.recovered
 
 
 @pytest.mark.parametrize(("name", "limit"), [("Return03", run_agent.BOAT_ROOM_S),
