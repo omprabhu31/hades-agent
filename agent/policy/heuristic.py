@@ -25,6 +25,7 @@ from agent.env.observations import (
 )
 
 from agent.policy import alecto_saws
+from agent.policy import assassin
 from agent.policy import bomb_bursts
 from agent.policy import brimstones
 from agent.policy import bull_sweep
@@ -3005,6 +3006,7 @@ class HeuristicPolicy:
 
     def _reset(self, approach: CombatApproach) -> None:
         self._combat_approach = approach
+        self._assassin_tells = assassin.AssassinTells()
         self._call = self._call_room = None
         self._call_protected = self._call_frozen = self._call_danger = self._call_now = False
         self._call_zones = []  # what is on him, for whether a walk gets clear
@@ -3409,6 +3411,7 @@ class HeuristicPolicy:
         room = _room_visit(raw_obs)
         if room != self._frame_room:
             self._frame_room = room
+            self._assassin_tells.reset()
             self._dash_from = None  # he is somewhere else now, not carried there by a dash
             self._alecto_saws.reset()
             self._chariot_samples.clear()
@@ -4253,6 +4256,8 @@ class HeuristicPolicy:
         self.known_enemies = raw_obs.get("enemies")
         self._follow_search()
         self._observe_frame(raw_obs)
+        if room == assassin.ROOM:
+            self._watch_assassin(raw_obs, position)
         self._hydra_dart_dodge = False
         if position is not None and room.startswith("B_Boss"):
             if not self._hero_trail or self._hero_trail[-1][0] < self._game_now:
@@ -13672,6 +13677,105 @@ class HeuristicPolicy:
         self.reflex_movement = True
         return chosen + 1, IDLE, aim
 
+    def _watch_assassin(self, obs, position):
+        if (position is None or not obs["room"].get("combat") or obs.get("screens")
+                or obs.get("loading") or obs.get("screen") not in (None, "InGameUI")):
+            self._assassin_tells.reset()
+            return
+        sight = None
+        for enemy in obs.get("enemies") or ():
+            if enemy.get("name") != assassin.ENEMY or enemy.get("lastSeen"):
+                continue
+            place = unit_position(enemy)
+            if self._cue_view.drawn(place):
+                sight = enemy.get("id"), place, enemy.get("firedAgo")
+                break
+        self._assassin_tells.observe(self._game_now, sight, position,
+                                    lambda place: self._cue_view.drawn(place, before=True))
+
+    def _answer_assassin(self, obs, position, fuses, ranged):
+        tell = self._assassin_tells
+        age = tell.age(self._game_now)
+        if age is None or position is None:
+            return None
+        _, centre, _ = tell.last
+        aim = aim_sector(math.atan2(position[1] - centre[1], centre[0] - position[0]))
+        away = position[0] - centre[0], position[1] - centre[1]
+
+        def outward(move):
+            dx, dy = combat_direction(move - 1)
+            return dx * away[0] + dy * away[1]
+
+        if tell.dashed:
+            return 0, IDLE, aim  # leave the dash protected until the blade passes
+        if (assassin.DASH_AFTER <= age <= assassin.DASH_UNTIL
+                and self._protective_dash_ready and self._previous_button != DASH):
+            # Stay near enough to punish the long recovery. The shared
+            # guards can reject either flank or send him farther out.
+            short = self.config.dash_distance * _LANDING_FRACTIONS[0]
+
+            def flank(move):
+                distance = math.dist(centre, LavaView.end(position, move, short))
+                return (max(0, assassin.CLEAR_LANDING - distance), distance, move != self._previous_move)
+
+            dash = self._safe_dash(obs, position, flank, allowed=lambda move: (
+                outward(move) >= -1e-6
+                and self._heading_clear(obs, position, move, short, fuses, (), ranged)))
+            if dash:
+                tell.dashed = True
+                return dash, DASH, aim
+        # Let the sword go and open a little distance before the dash. The
+        # same walk is the fallback when the dash or its landing is blocked.
+        for move in sorted(range(1, AIM_SECTORS + 1), key=outward, reverse=True):
+            if (outward(move) > 0 and move not in self._failed_moves
+                    and not self._enters_shot(position, move)
+                    and self._heading_clear(obs, position, move, COMBAT_GUARD_STEP, fuses, (), ranged)
+                    and self._dash_clears_pits(obs, position, move, reach=COMBAT_GUARD_STEP)):
+                return move, IDLE, aim
+        return 0, IDLE, aim
+
+    def _cross_assassin_darts(self, obs, position, fuses, ranged, preferred):
+        tell = self._assassin_tells
+        volley = tell.volley
+        if position is None or volley is None:
+            return None
+        _, centre, _ = tell.last
+        if not volley.active(self._game_now, math.dist(position, centre)):
+            return None
+        aim = aim_sector(math.atan2(position[1] - centre[1], centre[0] - position[0]))
+        if volley.fired is None and self._game_now - volley.began < assassin.DART_WALK_AFTER:
+            move, button, _ = preferred
+            if button == DASH:
+                return None
+            return move, IDLE, aim  # keep closing and leave the cast button up
+        sx, sy = volley.across
+        if volley.firing_look is not None and volley.side:
+            x, y = volley.firing_look
+            clearance = volley.side * ((position[0] - x) * sx + (position[1] - y) * sy)
+            move, button, _ = preferred
+            reach = self.config.dash_distance * _LANDING_FRACTIONS[-1] if button == DASH else COMBAT_GUARD_STEP
+            if move:
+                dx, dy = combat_direction(move - 1)
+                clearance += min(0, volley.side * (dx * sx + dy * sy) * reach)
+            if clearance >= assassin.DART_CROSSING:
+                return None  # the ordinary approach or swing keeps the cleared side
+        choices = []
+        for move in range(1, AIM_SECTORS + 1):
+            dx, dy = combat_direction(move - 1)
+            across = dx * sx + dy * sy
+            side = 1 if across > 0 else -1
+            if abs(across) < 0.50 or (volley.side and side != volley.side):
+                continue
+            end = LavaView.end(position, move, COMBAT_GUARD_STEP)
+            choices.append((math.dist(end, centre), move != self._previous_move, move, side))
+        for _, _, move, side in sorted(choices):
+            if (move not in self._failed_moves and not self._enters_shot(position, move)
+                    and self._heading_clear(obs, position, move, COMBAT_GUARD_STEP, fuses, (), ranged)
+                    and self._dash_clears_pits(obs, position, move, reach=COMBAT_GUARD_STEP)):
+                volley.side = side
+                return move, IDLE, aim
+        return None
+
     def _choose(
         self, obs: dict, hero: dict, hud: dict, position: tuple[float, float] | None,
     ) -> tuple[int, int, int]:
@@ -14144,6 +14248,11 @@ class HeuristicPolicy:
         if dodge is not None:
             self.reflex_movement = self._emergency_move = True
             return dodge
+        if self._frame_room[0] == assassin.ROOM:
+            dodge = self._answer_assassin(obs, position, fuses, drawn)
+            if dodge is not None:
+                self.reflex_movement = True
+                return dodge
 
         def check_dodge(action):
             """Also not into what only a later step looks at, or none does (reviews of 200).
@@ -14258,6 +14367,13 @@ class HeuristicPolicy:
                 self.reflex_movement = self._ranged_walk = True
                 self._strafe_side, self._strafe_steps, self._strafe_move = strafe
                 return wave_dodge
+        if self._frame_room[0] == assassin.ROOM:
+            dodge = self._cross_assassin_darts(obs, position, fuses, drawn, preferred)
+            if dodge is not None:
+                self._following_approach = self.approach_pulse = self._strafed = False
+                self._strafe_side, self._strafe_steps, self._strafe_move = strafe
+                self.reflex_movement = True
+                return dodge
         self._guard_lava_reentry = not lava
         if self._spawner_pursuit is not None and not lava and preferred[1] == IDLE:
             defence = self._spawner_defence(obs, position, facing, targets, fuses, preferred)
