@@ -9,7 +9,7 @@ Explain the elite Shield Shade punches, slam waves and spin blows in live144 to 
 
 ## Finding
 
-The full archived sessions contain **60 hits for 586 HP**. The brief lists 45 hits for 434 HP. A direct scan of the three weapons in the damage ledger, deduplicating by game time and HP after damage within each log, agreed with the independent visit and projectile reconstruction. The scope behind the smaller totals is unknown. The decision holds with either denominator.
+The full archived sessions contain **60 hits for 586 HP**. The brief lists 45 hits for 434 HP. A direct scan of the three weapons in the damage ledger, deduplicating by game time and HP after damage within each log, agreed with the independent visit and projectile reconstruction. The brief's smaller totals came from the lead's lists of the 25 costliest weapons a session, which leave out the small rows. The decision holds with either denominator.
 
 | Session | Punch hits / HP | Slam hits / HP | Spin blows / HP |
 | --- | ---: | ---: | ---: |
