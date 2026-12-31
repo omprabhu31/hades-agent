@@ -1782,8 +1782,9 @@ def _brimstone_hits(frame, point) -> bool:
 
 def _safe_to_fire(
     fuses: list[UnitRow], targets: list[UnitRow], aim: int, *, line_range: float, melee_facing: float | None = None,
+    bearing: float | None = None,
 ) -> bool:
-    angle = aim * SECTOR_ANGLE
+    angle = aim * SECTOR_ANGLE if bearing is None else bearing
     for distance, dx, dy, unit in fuses:
         along = dx * math.cos(angle) - dy * math.sin(angle)
         across = dx * math.sin(angle) + dy * math.cos(angle)
@@ -3027,6 +3028,8 @@ class HeuristicPolicy:
         self._search_goal = None
         self._last_seen = LastSeen()  # where he last saw each enemy (handoff 234)
         self.known_enemies = None  # the rows decided on, for the navigator
+        self.cast_aim: tuple[int, float] | None = None
+        self._opening_bearing = None
         self.bank_pulse_guard = self._full_bank_guard
         self._takeoff_narrowed = False
         self._spawner_pursuit = None
@@ -4225,6 +4228,7 @@ class HeuristicPolicy:
 
     def act(self, raw_obs: dict) -> np.ndarray:
         """Choose [movement, button, aim] from the env's visible raw_obs."""
+        self.cast_aim = self._opening_bearing = None
         self.wading = 0
         # A narrow fallback pulse is local to that decision. An ordinary
         # route found now uses its own guard again.
@@ -4816,6 +4820,8 @@ class HeuristicPolicy:
         # Threats for this decision exist only after _choose. A check any
         # earlier misses a Doomstone volley that 119 holds still inside.
         self._observe_stuck(raw_obs, position)
+        if self.cast_aim is not None and (button != CAST or aim != self.cast_aim[0]):
+            self.cast_aim = None
         return np.array([movement, button, aim], dtype=np.int64)
 
     def _observe_call(self, obs, hud, bars):
@@ -11622,8 +11628,10 @@ class HeuristicPolicy:
         fires = exposed and rail.held(obs.get("hero") or {}) and all(
             gap >= 1 or any(zone is lane for lane in self._rush_zones) for zone, gap in zip(threats, initial))
         if fires:
+            kept = self.cast_aim  # only a shot is taken from here, never a cast
             press = self._rail_press(obs, visible_hud(obs), position, facing, targets, targets, hazards, fuses,
                                      None, bomb=False)
+            self.cast_aim = kept
             attack = press[2] if press is not None and press[1] == ATTACK else None
         if exposed:
             clear = {move: rank for move in moves if (rank := walk_score(move)) is not None and rank > start}
@@ -14582,6 +14590,8 @@ class HeuristicPolicy:
             exposed = self._rooting_exposed(obs, hero, position, shown, fuses)
             aim = None if exposed else self._opening_cast_aim(
                 obs, hud, position, facing, shown, targets, fuses, action[0])
+            if aim is not None:
+                self._opening_bearing = self._checked_cast_aim(obs, position, shown[0], targets, fuses, aim)
             self._opening_cast = action, aim, exposed, (_room_visit(obs), shown[0][3].get("id")) if shown else None
         return action
 
@@ -14770,7 +14780,7 @@ class HeuristicPolicy:
                     and not row[3].get("lastSeen") and not self._cue_view.off_screen(row[3].get("id"))
                     and grid.attack_clear(here, place)
                     and _safe_to_fire(fuses, enemies, sector, line_range=self._cast_reach)):
-                return 0, CAST, sector
+                return self._cast_action(obs, position, row, enemies, fuses, 0, sector)
         zones = self._floor_hazards(obs)
         found = self._far_crystals.way(
             self._game_now, here, places, ammo,
@@ -14889,11 +14899,29 @@ class HeuristicPolicy:
                     or self._game_now < self._cast_at + _CAST_ROOT_SECONDS - 1e-6):
                 return movement, button, aim
             button, aim = CAST, plan[1]
+            self.cast_aim = self._opening_bearing
         elif plan[2]:
             return movement, button, aim
         self.approach_pulse = False
         self.reflex_movement = True  # keep the cast and the hold through Unstick
         return 0, button, aim
+
+    def _checked_cast_aim(self, obs, position, target, targets, fuses, sector, *, reach=None):
+        """Keep the checked sector if the direct line is unseen or unsafe."""
+        enemy = target[3]
+        if (position is None or not target[0] or enemy.get("lastSeen") or enemy.get("los") is False
+                or self._cue_view.off_screen(enemy.get("id")) or not self._cue_view.drawn(unit_position(enemy))):
+            return None
+        bearing = _bearing(target, sector * SECTOR_ANGLE)
+        if (_safe_to_fire(fuses, targets, sector, line_range=self._cast_reach if reach is None else reach,
+                          bearing=bearing)
+                and self._adjacent_attack_clear(obs, position, target)):
+            return sector, bearing
+        return None
+
+    def _cast_action(self, obs, position, target, targets, fuses, movement, sector, *, reach=None):
+        self.cast_aim = self._checked_cast_aim(obs, position, target, targets, fuses, sector, reach=reach)
+        return movement, CAST, sector
 
     def _reset_alecto_saw(self):
         """Forget the saw window, its orbit side and its stall cue together."""
@@ -15535,7 +15563,7 @@ class HeuristicPolicy:
             return 0, ATTACK, aim
         if (hud.get("castAmmo") or 0) > 0 and self.config.cast_min < target[0] <= self._cast_reach and (
                 _safe_to_fire(fuses, targets, aim, line_range=self._cast_reach)) and self._previous_button != CAST and not self._crush_wasted(position, target):
-            return 0, CAST, aim
+            return self._cast_action(obs, position, target, targets, fuses, 0, aim)
         if near[0] < rail.KEEP_OFF:
             away = _away(aim_sector(_bearing(near, facing)))
             zones, view = walkgraph.trap_zones(obs), self._lava_view
@@ -15577,7 +15605,7 @@ class HeuristicPolicy:
         mapped_lava = (not bosses and not lava and self._lava_view is not None
                        and self._lava_view.grid is not None and bool(self._lava_view.grid.lava_ids))
         cast_ammo = (hud.get("castAmmo") or 0) > 0
-        spawner = local_spawner = past_floor = off_floor = None
+        spawner = local_spawner = past_floor = off_floor = floor_cast_aim = None
         visit = _room_visit(obs)
         if mapped_lava:
             # Keep the same goal after the crossing, when the straight line
@@ -15642,6 +15670,8 @@ class HeuristicPolicy:
             if not lava and not mapped_lava and adjacent is None:
                 target, past_floor = self._past_the_floor(
                     obs, hud, position, open_targets, threats or targets, target, facing, fuses)
+                # Another target or a dodge can still take the crystal's turn.
+                floor_cast_aim, self.cast_aim = self.cast_aim, None
                 off_floor = target
             if (self.infer_stalls and self._lava_view is not None
                     and self._lava_view.grid is not None and self._lava_view.grid.lava_ids
@@ -15730,6 +15760,7 @@ class HeuristicPolicy:
             return *crossing, aim
         if past_floor is not None and target is off_floor and self._stall_origin is None:
             self._stone_target = None
+            self.cast_aim = floor_cast_aim
             return past_floor
         if self._in_styx() and self._stall_origin is None and not lava:
             far = (self._to_far_crystals(obs, hud, position, threats, facing, fuses, aim)
@@ -15825,7 +15856,7 @@ class HeuristicPolicy:
                 if (not can_cast and adjacent is None and cast_ammo
                         and self._crush_cast_after_failed_bank(
                             obs, position, target, targets, fuses, aim)):
-                    return 0, CAST, aim
+                    return self._cast_action(obs, position, target, targets, fuses, 0, aim, reach=config.cast_max)
                 self._lava_failed_target = unit_position(target[3])
                 self._lava_unreachable.setdefault(key, (position, self._lava_failed_target))
                 toward = away
@@ -15948,9 +15979,9 @@ class HeuristicPolicy:
                 cast_aim = aim_sector(_bearing(row, facing))
                 if (self._adjacent_attack_clear(obs, position, row)
                         and _safe_to_fire(fuses, targets, cast_aim, line_range=self._cast_reach)):
-                    return 0, CAST, cast_aim
+                    return self._cast_action(obs, position, row, targets, fuses, 0, cast_aim)
         elif can_cast:
-            return (0 if island else movement), CAST, aim
+            return self._cast_action(obs, position, target, targets, fuses, 0 if island else movement, aim)
         return movement, IDLE, aim
 
     def _nova_weave_press(self, obs, hud, position, targets, threats, fuses, aim, pressed_hard):

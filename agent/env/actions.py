@@ -28,7 +28,8 @@ _AIM_EDGE_TIGHT = 0.005  # this one if he is drawn beside the edge himself,
 _AIM_CLOSE = 40.0  # and never comes nearer to him than so many points: there it tells no direction.
 
 
-def aim_point(angle: float, window_size: tuple[float, float], obs: dict | None = None) -> tuple[float, float]:
+def aim_point(angle: float, window_size: tuple[float, float], obs: dict | None = None, *,
+              fallback_angle: float | None = None) -> tuple[float, float]:
     """Where in the window the cursor goes to aim in `angle`, as fractions from its top left.
 
     The game turns him to the cursor from where he is drawn. At a room's edge the
@@ -59,6 +60,11 @@ def aim_point(angle: float, window_size: tuple[float, float], obs: dict | None =
         return gone
 
     way, gone = angle, reach(angle, _AIM_EDGE)
+    if gone < _AIM_CLOSE and fallback_angle is not None:
+        gone = reach(angle, _AIM_EDGE_TIGHT)
+        if gone < _AIM_CLOSE:
+            # A checked cast bearing cannot be bent to fit the picture.
+            return aim_point(fallback_angle, window_size, obs)
     if gone < _AIM_CLOSE:
         # Beside the edge and aiming out: the nearest heading that still is one.
         way, gone = next(((turned, far) for step in range(28) for turned in (angle + math.radians(5 * step),
@@ -67,9 +73,15 @@ def aim_point(angle: float, window_size: tuple[float, float], obs: dict | None =
     return (x + gone * math.cos(way)) / width, (y - gone * math.sin(way)) / height
 
 
-def decode_action(indices: Sequence[int], window_size: tuple[float, float], obs: dict | None = None) -> Action:
+def decode_action(indices: Sequence[int], window_size: tuple[float, float], obs: dict | None = None, *,
+                  cast_bearing: float | None = None) -> Action:
     movement, button, sector = indices
-    aim = aim_point(sector * SECTOR_ANGLE, window_size, obs)
+    angle = sector * SECTOR_ANGLE
+    if (button == CAST and cast_bearing is not None and math.isfinite(cast_bearing)
+            and abs(math.remainder(cast_bearing - angle, math.tau)) <= SECTOR_ANGLE / 2 + 1e-6):
+        aim = aim_point(cast_bearing, window_size, obs, fallback_angle=angle)
+    else:
+        aim = aim_point(angle, window_size, obs)
     control = _COMBAT_BUTTONS[button]
     buttons = frozenset() if control is None else frozenset({control})
     return Action(movement=MOVEMENTS[movement], aim=aim, buttons=buttons)

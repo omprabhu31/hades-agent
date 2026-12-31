@@ -238,6 +238,7 @@ def policy_episode(policy, *, prepare_geometry=None, sword_trial=None):
                 env.bank_guard_limit = getattr(policy, "bank_pulse_guard", None)
                 env.navigation_paused = bool(getattr(policy, "reflex_movement", False))
                 env.known_enemies = getattr(policy, "known_enemies", None)
+                env.cast_aim = getattr(getattr(policy, "base", policy), "cast_aim", None)
                 env.guarded_spawn_wait = bool(getattr(policy, "guarded_spawn_wait", False))
                 env.wading = getattr(policy, "wading", 0)
                 env.spawn_wait_ranged_clear = getattr(policy, "spawn_wait_ranged_clear", None)
@@ -270,6 +271,7 @@ def policy_episode(policy, *, prepare_geometry=None, sword_trial=None):
             env.bank_guard_limit = None
             env.navigation_paused = False
             env.known_enemies = None
+            env.cast_aim = None
             env.guarded_spawn_wait = False
             env.wading = 0
             env.spawn_wait_ranged_clear = None
