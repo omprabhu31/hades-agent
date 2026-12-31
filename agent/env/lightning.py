@@ -71,7 +71,7 @@ VISIBLE_AGE = {
     "TheseusPoseidonUpgradePassive": 0.30,
     # Athena as Theseus' god (handoff 398): the ring starts to show at 0.24 to 0.30 s and is
     # clear by 0.42 s in all 14 marks of three salvos in live145's clip, plus 0.07 s of
-    # alignment uncertainty. All 782 strikes of live144 and live145 came at the published centre.
+    # alignment uncertainty. All 771 strikes of live144 and live145 came at the published centre.
     "TheseusAthenaUpgradePassive": 0.50,
     # Handoff 342: add each other passive kind here once its draw age and centre
     # have both been measured against the recording and the bridge rows.
