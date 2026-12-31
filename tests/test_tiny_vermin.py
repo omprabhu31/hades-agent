@@ -8,7 +8,7 @@ from agent.env.actions import ATTACK, CAST, DASH, IDLE, SPECIAL
 from agent.env.navigation import combat_direction
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
-from agent.policy.tiny_vermin import ENEMY, RAM_CUE, ROOM
+from agent.policy.tiny_vermin import ENEMY, RAM_CUE, ROOM, TinyVermin
 
 
 def scene(hero, rat, *, age=None, name=ENEMY, depth=60, view=None):
@@ -89,3 +89,65 @@ def test_room_visit_change_clears_the_ram_and_jump_history(policy):
     policy.act(scene(hero, (-200, 0), depth=61))
     assert not policy._vermin.reserve_dash
     assert policy._vermin.wave is None
+
+
+BURROW = (7370, 9082), (7014, 8910), (7598, 8969)  # live151 at 23.20 and 23.25 s
+
+
+def test_a_short_jump_on_a_slow_decision_is_seen_after_a_stand():
+    # live151 at 43.77 and 46.84 s: 229 units, both hit him.
+    for gap in (0.1, 0.115, 0.15, 0.17):
+        tracker = TinyVermin()
+        rat = {"id": 2, "x": 0, "y": 0}
+        for step in range(5):
+            tracker.observe(step * 0.1, (300, 0), rat)
+        tracker.observe(0.4 + gap, (300, 0), {**rat, "x": 229})
+        assert tracker.wave is not None, gap
+
+
+def test_a_run_is_no_jump():
+    tracker = TinyVermin()
+    for step in range(8):  # as fast as a ram, its cue unseen
+        tracker.observe(step * 0.12, (300, 0), {"id": 2, "x": step * 220, "y": 0})
+        assert tracker.wave is None
+
+
+def test_poisoned_he_still_dashes_through_the_ram(policy):
+    hero, rat = (7291.3, 9076.8), (7217.6, 8779.7)
+    for frame in range(18):
+        age = frame * policy.frame_seconds * 2
+        row = scene(hero, rat, age=age if frame < 12 else None)
+        row["hero"]["poisoned"] = True
+        if policy.act(row)[1] == DASH:
+            break
+    assert 0.05 <= 1.717 - age <= 0.29
+
+
+def test_outside_the_circle_he_fights_on_but_does_not_go_back_in(policy, monkeypatch):
+    hero, old, emerged = BURROW
+    policy.act(scene(hero, old))
+    policy.act(scene(hero, emerged))
+    outside, wanted = (7150, 9082), []
+    monkeypatch.setattr(policy, "_choose_combat", lambda *args, **kwargs: wanted[-1])
+    for action, sent in (((5, IDLE, 4), (5, IDLE)),  # away from it
+                         ((1, IDLE, 0), (0, IDLE)),  # back in
+                         ((0, ATTACK, 4), (0, ATTACK)),  # a swing the other way
+                         ((0, ATTACK, 0), (0, IDLE)),
+                         ((1, DASH, 0), (0, IDLE))):
+        wanted.append(action)
+        assert tuple(policy.act(scene(outside, emerged))[:2]) == sent, action
+
+
+def test_the_circle_ends_soon_after_the_burst():
+    tracker = TinyVermin()
+    tracker.observe(0.0, (300, 0), {"id": 2, "x": 0, "y": 0})
+    tracker.observe(0.1, (300, 0), {"id": 2, "x": 500, "y": 0})
+    assert tracker.wave
+    tracker.observe(0.2, (300, 0), {"id": 2, "x": 500, "y": 0, "firedAgo": 0.4})
+    assert tracker.wave  # an older shot
+    # live151 at 12.85 s: first shot 1.10 s after the jump, the hit at 1.37 s.
+    tracker.observe(1.25, (300, 0), {"id": 2, "x": 500, "y": 0, "firedAgo": 0.05})
+    tracker.observe(1.47, (300, 0), {"id": 2, "x": 500, "y": 0, "firedAgo": 0.0})
+    assert tracker.wave
+    tracker.observe(1.0 + 0.56, (300, 0), {"id": 2, "x": 500, "y": 0})
+    assert tracker.wave is None

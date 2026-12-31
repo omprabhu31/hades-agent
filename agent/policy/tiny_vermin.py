@@ -25,8 +25,16 @@ _ROOT_WINDOW = 0.65  # allow a cast or sword special already ordered to finish
 _SAMPLE_GAP = 0.18
 _JUMP_DISTANCE = 210.0
 _JUMP_SPEED = 2050.0
+# A slow decision hides a short jump's speed. He had stood still for at least
+# 1.35 s before each of them, so after a stand a lower speed will do.
+_STOOD = 0.30
+_STANDS = 20.0  # units between two looks
+_STOOD_SPEED = 1200.0
 WAVE_RADIUS = 400.0
+SWING_STEP = 120.0  # about as far as a swing of the sword carries him
 _WAVE_EARLY = 0.78
+_WAVE_FIRES = 0.6  # a shot this long after the jump announces the wave (0.77 s at the earliest)
+_WAVE_AFTER = 0.35  # which strikes with it or up to 0.27 s later
 _WAVE_END = 1.45
 _WALK_SPEED = 540.0
 
@@ -44,8 +52,9 @@ class TinyVermin:
 
     def reset(self):
         self._sample = None
+        self._stands = None  # since when he has stood where he is
         self.ram = None
-        self.wave = None
+        self.wave = self._burst = None
         self._wave_spent = False
         self.place = None
         self.closing = False
@@ -60,7 +69,14 @@ class TinyVermin:
         if self.wave is not None and now - self.wave[0] > _WAVE_END:
             self.wave = None
         if self.place is None or position is None or enemy.get("id") is None:
+            self._stands = None
             return
+        fired = enemy.get("firedAgo")
+        if (self.wave is not None and self._burst is None and fired is not None
+                and now - fired > self.wave[0] + _WAVE_FIRES):
+            self._burst = now - fired
+        if self.wave is not None and self._burst is not None and now - self._burst > _WAVE_AFTER:
+            self.wave = None
 
         ident = enemy["id"]
         self._sample = now, self.place, ident
@@ -72,14 +88,19 @@ class TinyVermin:
             began = now - (windup.get("ago") or 0.0)
             if self.ram is None or began > self.ram.began + 0.6:
                 self.ram = _Ram(began, bool(windup.get("late")))
+        stands, self._stands = self._stands, now
         if previous is None or previous[2] != ident:
             return
         elapsed = now - previous[0]
         if not 0 < elapsed <= _SAMPLE_GAP:
             return
         distance = math.dist(previous[1], self.place)
-        if not winding and self.ram is None and distance >= _JUMP_DISTANCE and distance > _JUMP_SPEED * elapsed:
-            self.wave = now, self.place
+        if distance <= _STANDS and stands is not None:
+            self._stands = stands
+        stood = stands is not None and previous[0] - stands >= _STOOD
+        speed = _STOOD_SPEED if stood else _JUMP_SPEED
+        if not winding and self.ram is None and distance >= _JUMP_DISTANCE and distance > speed * elapsed:
+            self.wave, self._burst = (now, self.place), None
             self._wave_spent = False
         if not winding:
             closed = math.dist(previous[1], position) - math.dist(self.place, position)

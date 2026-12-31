@@ -4709,6 +4709,8 @@ class HeuristicPolicy:
                        and self._frame_room[0] == styx.HADES_ROOM
                        and any(isinstance(row, dict) and row.get("name") == "SwordTwoComboTrait"
                                for row in hud.get("traits") or ()))
+        if self._vermin.wave is not None and position is not None and not hero.get("poisoned"):
+            movement, button = self._keep_off_wave(position, movement, button, aim)
         if (shielded or flurry_hold or self._vermin.hold_weapon(self._game_now, position)) and button in (ATTACK, SPECIAL, CAST):
             button = IDLE
             self._sword_chain = None  # this swing is not taken
@@ -9200,12 +9202,27 @@ class HeuristicPolicy:
             if dodge[1] == DASH and due:
                 self._vermin_dash = "ram" if ram_due else "wave"
             return dodge
-        if vermin.wave is not None:
-            # Stay clear until the wave has passed. A walk towards the boss
-            # for the next swing would put him back inside the circle.
-            self.reflex_movement = True
-            return 0, IDLE, aim_sector(facing)
         return None
+
+    def _keep_off_wave(self, position, movement, button, aim):
+        """Outside the wave's circle he fights on, but nothing takes him back in
+        before it has burst. A dodge or the way out of poison goes first."""
+        place = self._vermin.wave[1]
+        if (math.dist(position, place) < tiny_vermin.WAVE_RADIUS or self._emergency_move
+                or self._ranged_walk or self._vermin_dash is not None):
+            return movement, button
+
+        def enters(move, reach):
+            return any(math.dist(place, LavaView.end(position, move, reach * part)) < tiny_vermin.WAVE_RADIUS
+                       for part in (0.5, 1.0))
+
+        reach = self.config.dash_distance if button == DASH else (
+            max(_RANGED_WALK_STRIDE, _HERO_SPEED * self._decision_seconds) + 25.0)
+        if movement and enters(movement, reach):
+            movement, button = 0, IDLE if button == DASH else button
+        if button in (ATTACK, SPECIAL) and enters(aim + 1, tiny_vermin.SWING_STEP):
+            button = IDLE  # the swing carries him forward
+        return movement, button
 
     def _bull_dash(self, position, targets, ranged, evade):
         """The dash through a swing about to come. It goes before the reflexes
@@ -14335,10 +14352,14 @@ class HeuristicPolicy:
         if dodge is not None:
             return dodge
 
-        if position is not None and self._frame_room[0] == tiny_vermin.ROOM and not hero.get("poisoned"):
+        # Poisoned, he walks to the pool and only the dash at the blow itself comes first.
+        if position is not None and self._frame_room[0] == tiny_vermin.ROOM and (
+                not hero.get("poisoned")
+                or self._vermin.ram_due(self._game_now, position, self._decision_seconds)
+                or self._vermin.wave_due(self._game_now, position, self._decision_seconds)):
             dodge = self._vermin_escape(obs, position, facing, targets, ranged,
                                         release_dash or shot_dash, evade, check_reflex)
-            if dodge is not None:
+            if dodge is not None and (dodge[1] == DASH or not hero.get("poisoned")):
                 return dodge
 
         previous_dodge = self._dodge_cue, self._whirl_cue, self._sidestep
