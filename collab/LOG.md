@@ -1109,3 +1109,5 @@
 - 2026-12-31 (user): free hand for live sessions until the user says stop.
 - 2026-12-31 (lead): 385 passed its live check. 394 (the assassin mini-boss) and 395 (Hades' beams fired from out of the picture) built by Codex and merged, each after two reviews by Claude sessions, Codex being out of usage; the lead's fixes tested, not re-reviewed. Suite 6,871 passed, 10 skipped, 1 xfailed, pyflakes clean.
 - 2026-12-31 (lead): live145 (seed 150, commit 8810a7ad): 86 of 87 fights, 1 death (rat brutes' poison in the Styx), Hades beaten a thirteenth time (13 wins in 18 fights), 3,687 HP. 393's gift and talk worked twice.
+- 2026-12-31 (lead): live146 (seed 151, commit f6a349fe): 82 of 82 fights, no death, Hades beaten twice (15 wins in 20 fights), 3,143 HP. 394's mini-boss not met.
+- 2026-12-31 (lead): 396 (built by a Claude session), 397, 398 and 399 (built by the lead) merged. Reviews: 396 and 399 by a Claude session and Codex, 397 and 398 by two Claude sessions each, Codex being out of usage until 09:11 UTC; all said merge after fixes but the first of 399 (merge). The lead's fixes tested, not re-reviewed. Suite 6,948 passed, 10 skipped, 1 xfailed, pyflakes clean.

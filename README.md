@@ -8,7 +8,7 @@ This is a hobby project. It is not affiliated with or endorsed by Supergiant Gam
 
 **On 27 December 2026 the agent beat the game for the first time: it defeated Hades at Heat 0, without God Mode, at normal speed, on what a player can see on screen.** It won again on 28 December, this time on the first attempt of the session and without losing a single one. The aim now is to do it reliably.
 
-**It clears Tartarus regularly, has beaten all three Furies (Megaera, Alecto and Tisiphone), and on 18 December 2026 beat the Bone Hydra, Asphodel's boss, for the first time. On 26 December 2026 it beat Theseus and Asterius, Elysium's bosses, for the first time and reached the last region, the Temple of Styx. On 27 December 2026 it reached Hades himself for the first time and lost (live119), and two sessions later it beat him (live121); it has beaten him in eleven sessions since, twice in one of them (live125, live128, live131, live134, live136, live138, live139 and live142 to live145).** It plays full escape attempts on its own: it fights, picks boons and hammers, clicks through dialogue, collects rewards, buys from Charon's shop, chooses doors, and between attempts walks through the House of Hades to buy Mirror of Night upgrades, give gifts and equip keepsakes.
+**It clears Tartarus regularly, has beaten all three Furies (Megaera, Alecto and Tisiphone), and on 18 December 2026 beat the Bone Hydra, Asphodel's boss, for the first time. On 26 December 2026 it beat Theseus and Asterius, Elysium's bosses, for the first time and reached the last region, the Temple of Styx. On 27 December 2026 it reached Hades himself for the first time and lost (live119), and two sessions later it beat him (live121); it has beaten him in twelve sessions since, twice in two of them (live125, live128, live131, live134, live136, live138, live139 and live142 to live146).** It plays full escape attempts on its own: it fights, picks boons and hammers, clicks through dialogue, collects rewards, buys from Charon's shop, chooses doors, and between attempts walks through the House of Hades to buy Mirror of Night upgrades, give gifts and equip keepsakes.
 
 Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December 2026; the Bone Hydra on 18 December 2026; Theseus and Asterius on 26 December 2026; Hades on 27 December 2026 (all at Heat 0, normal speed, no God Mode).
 
@@ -22,13 +22,25 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Buy from Charon's shop | Done (verified in the game) |
 | Record every run (parameters, metrics, clips) | Done |
 | Clear Tartarus, beat Megaera | Done (live116: 1 of 1; live118: 2 of 2; live120: 1 of 1) |
-| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107 to live109: 1 of 1 each; live110: Alecto 1 of 1; live111: 2 of 2 and 1 of 1; live112: 1 of 1 each; live113 and live114: Alecto 1 of 1, Tisiphone 2 of 2 each; live115: 1 of 1 each; live116: Tisiphone 2 of 2; live117: Alecto 2 of 2, Tisiphone 1 of 1; live118: Alecto 2 of 2; live119: Alecto 1 of 1, Tisiphone 1 of 1; live120: Alecto 2 of 2, Tisiphone 1 of 1; live121: 1 of 1 each; live122: Alecto 1 of 1; live123: Alecto 2 of 2; live124: Megaera 1 of 1, Alecto 2 of 2; live125: Tisiphone 1 of 1; live126: Tisiphone 1 of 1, Alecto 2 of 2; live127: Megaera 1 of 1, Alecto 2 of 2; live128 to live136: all 25 Fury fights won; live139 to live145: all 18) |
-| Clear Asphodel, Elysium and the Styx | Asphodel cleared 89 times, the last in live145; Elysium cleared 33 times in 45 tries at its bosses (live114, live116 to live121, live123 to live128, live130 to live136, live138, live139, live141 to live145); the Temple of Styx crossed nineteen times, with the sack for Cerberus (live119, live121, live124 to live126, live128, live130, live131, live134, live136, live138, live139, live141 to live145) |
+| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107 to live109: 1 of 1 each; live110: Alecto 1 of 1; live111: 2 of 2 and 1 of 1; live112: 1 of 1 each; live113 and live114: Alecto 1 of 1, Tisiphone 2 of 2 each; live115: 1 of 1 each; live116: Tisiphone 2 of 2; live117: Alecto 2 of 2, Tisiphone 1 of 1; live118: Alecto 2 of 2; live119: Alecto 1 of 1, Tisiphone 1 of 1; live120: Alecto 2 of 2, Tisiphone 1 of 1; live121: 1 of 1 each; live122: Alecto 1 of 1; live123: Alecto 2 of 2; live124: Megaera 1 of 1, Alecto 2 of 2; live125: Tisiphone 1 of 1; live126: Tisiphone 1 of 1, Alecto 2 of 2; live127: Megaera 1 of 1, Alecto 2 of 2; live128 to live136: all 25 Fury fights won; live139 to live146: all 20) |
+| Clear Asphodel, Elysium and the Styx | Asphodel cleared 91 times, the last in live146; Elysium cleared 35 times in 47 tries at its bosses (live114, live116 to live121, live123 to live128, live130 to live136, live138, live139, live141 to live146); the Temple of Styx crossed twenty-one times, with the sack for Cerberus (live119, live121, live124 to live126, live128, live130, live131, live134, live136, live138, live139, live141 to live146) |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet. The policies trained so far saw attack cues from off screen, so they are retired and need retraining |
 | Play through the story's ending | Done on 31 December 2026 (live143), with corrections to the code on the way (below) |
-| Beat Hades at Heat 0 | **Done on 27 December 2026 (live121), again on 28 December (live125), twice on 29 December (live128 and live131), four times on 30 December (live134, live136, live138 and live139) and five times on 31 December (live142, live143, twice in live144, and live145)**: thirteen wins in eighteen fights against him; not yet reliably. The first (live119) was lost with 16% of the first of his two health bars left, the third (live124) after the agent had come to him on low health, the fifth (live126) at the start of his second bar, the thirteenth (live141) with 19% of the second left |
+| Beat Hades at Heat 0 | **Done on 27 December 2026 (live121), again on 28 December (live125), twice on 29 December (live128 and live131), four times on 30 December (live134, live136, live138 and live139) and seven times on 31 December (live142, live143, twice in live144, live145 and twice in live146)**: fifteen wins in twenty fights against him; not yet reliably. The first (live119) was lost with 16% of the first of his two health bars left, the third (live124) after the agent had come to him on low health, the fifth (live126) at the start of his second bar, the thirteenth (live141) with 19% of the second left |
 
-### Latest session: 31 December 2026 (live145), the thirteenth win
+### Latest session: 31 December 2026 (live146), two wins and no death
+
+One batch with the sword (normal speed, Heat 0, no God Mode), the first with 394 and 395 below.
+
+| Fights | Won | Deaths | Fury fights won | Hydra fights won | Theseus and Asterius | Hades |
+|---:|---:|---:|---|---|---|---|
+| 82 | 82 | 0 | 2 of 2 | 2 of 2 | 2 of 2 | 2 of 2 |
+
+Both full attempts beat Hades, the first with only 4 of 325 HP left, the second with 175 of 350. The third was in Tartarus when time was up. 3,143 HP were lost in all, 655 of them to Hades. The assassin mini-boss was not met, so 394 is still untested live.
+
+New for the next session, tested offline only: Hades' blows are timed anew when Demeter's Chill slows him (396), brutes in the way no longer keep the agent from a cure pool in the Styx (397), it leaves the marks Athena draws for Theseus (398), and it no longer spends Aphrodite's cast on Theseus' shield (399).
+
+### 31 December 2026 (live145), the thirteenth win
 
 One batch with the sword (normal speed, Heat 0, no God Mode), the first with a gift and a talk on each visit to the House (393).
 
@@ -38,7 +50,7 @@ One batch with the sword (normal speed, Heat 0, no God Mode), the first with a g
 
 The first attempt died in a side chamber of the Styx to the rats' poison (171 HP there). The second beat Hades with 188 of 375 HP left. The third was in Asphodel when time was up. 3,687 HP were lost in all, 832 of them to Theseus and Asterius together. In the House the agent gave Nyx and Persephone a Nectar each and talked to both.
 
-New for the next session, tested offline only: an answer to the assassin mini-boss of Tartarus, his stab and his darts (394), and Hades' beams when he fires them from outside the picture (395).
+New after it: an answer to the assassin mini-boss of Tartarus, his stab and his darts (394), and Hades' beams when he fires them from outside the picture (395).
 
 ### 31 December 2026 (live144), two wins and no death
 
