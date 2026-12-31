@@ -13,6 +13,7 @@ from agent.macro import characters, planner
 
 HUB, SACK_ROOM, BOSS, INTRO = "D_Hub", "D_Reprieve01", "D_Boss01", "D_Intro"
 SURFACE, SURFACE_STORY = "E_Intro", "E_Story01"
+BOAT_ROOMS = frozenset(f"Return{i:02d}" for i in range(1, 7))
 RUN_CLEAR, PACT = "RunClear", "ShrineUpgrade"
 
 LAST_DOOR = 547460
@@ -66,16 +67,16 @@ PACT_START = (1260, 996)  # 1920x1080 UI: starts the escape; the ranks are never
 
 def on_route(name):
     """The Temple and the surface: a failure here gives up the run, not the session."""
-    return (name or "").startswith(("D_", "E_", "Return"))
+    return (name or "").startswith("D_") or on_surface(name)
 
 
 def on_surface(name):
     """After Hades. "Return01" to "06" are the boat ride home with Persephone."""
-    return (name or "").startswith(("E_", "Return"))
+    return (name or "").startswith("E_") or on_boat(name)
 
 
 def on_boat(name):
-    return (name or "").startswith("Return")
+    return name in BOAT_ROOMS
 
 
 def door_use(room, door_id):
@@ -298,7 +299,8 @@ class StyxRun:
                 self.sack |= self._sack_seen and not lying and obs.get("pickupsComplete") is not False
                 self._sack_seen |= lying
         # In the later story he lets his son pass: no fight, no run-clear screen.
-        self.defeated |= (name == BOSS and bool(room.get("combat"))) or RUN_CLEAR in (obs.get("screens") or ())
+        if name == BOSS:
+            self.defeated |= bool(room.get("combat")) or RUN_CLEAR in (obs.get("screens") or ())
 
     def wants_cerberus(self, obs):
         """Hand the sack over first: he stands in the way of the last door."""

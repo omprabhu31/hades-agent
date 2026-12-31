@@ -3721,9 +3721,16 @@ def test_hades_bedroom_gives_the_portrait_and_a_door_its_drawn_prompt():
         assert(house.portrait.usePrompt and not house.exits[1].usePrompt)
         ActiveScreens = { Dialog = true }
         assert(AgentBridge.Snapshot().house.portrait == nil)
+        assert(AgentBridge.Snapshot().house.portraitDisplay == nil)
+        ScreenAnchors.PortraitDisplayAnchor = 73
+        assert(AgentBridge.Snapshot().house.portraitDisplay == true)
+        locs[73] = nil
+        assert(AgentBridge.Snapshot().house.portraitDisplay == nil)
         ActiveScreens = {}
+        ScreenAnchors.PortraitDisplayAnchor = 74
         map = "DeathArea"
         assert(AgentBridge.Snapshot().house.portrait == nil)
+        assert(AgentBridge.Snapshot().house.portraitDisplay == nil)
     """)
 
 

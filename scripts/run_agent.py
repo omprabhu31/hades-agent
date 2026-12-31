@@ -53,7 +53,8 @@ from agent.runs import ClipError, RunRecorder
 from scripts.stall_recovery import return_to_house, still_in_run
 
 
-HOUSE_ROUTE = {"DeathArea": "DeathAreaBedroom", "DeathAreaBedroom": "RoomPreRun", "RoomPreRun": "run"}
+HOUSE_ROUTE = {HADES_BEDROOM: HALL, HALL: "DeathAreaBedroom",
+               "DeathAreaBedroom": "RoomPreRun", "RoomPreRun": "run"}
 
 
 def house_waypoints(house_map, target, hx, hy, ex, ey):
@@ -104,7 +105,7 @@ PACT_START_CLICKS = 6  # per visit to the courtyard, however often the menu open
 # for ever kept that one quiet (278 talks in 500 s, review of 236).
 STYX_VISIT_S = 600.0
 PEACE_WAIT_S = 45.0  # no fight in Hades' room by then: look for him, as in a story room
-BOAT_ROOM_S = 900.0  # the boat home rows through its credits without any input
+BOAT_ROOM_S = 360.0  # per credits map, including any dialogue and transitions
 MAX_DOOR_FAILURES = 6  # per room, before the run stops itself
 NPC_SETTLES_S = 0.5  # a character who has moved stands so long before he is approached again
 MAX_STORY_APPROACHES = 12  # character approaches per locked story or fought room before the run stops itself
@@ -118,6 +119,7 @@ DOOR_IDLE_RETRY_S = 2.0  # fresh, stationary room observations after a door pres
 DOOR_EXIT_MOVE = 5.0  # world units, above small position changes while settling
 DOOR_PRESS_WAIT_S = 15.0  # full wait when there is no early refusal evidence
 DOOR_REFUSAL_STOP_S = MAX_DOOR_FAILURES * DOOR_PRESS_WAIT_S  # preserve the old 90 s window
+HADES_OUTRO_WAIT_S = 45.0  # the hidden-HUD outro can take about 30 s before the House
 DOOR_LOAD_WAIT_S = 60.0  # once a LoadScreen shows, wait this long for the next room before carrying on
 CLIP_FAILED = 4  # exit status: a run that requires clips (evaluation, PPO) has an episode without a good one
 INPUT_LOST = 5  # exit status: combat input stayed unanswered after re-sync and refocus; the game is left open
@@ -735,6 +737,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                              config=combat_cfg, input_watchdog=watchdog, check_observations=pause.check_observations,
                              advance_boss_dialogue=lambda: macro.click_ui(1150, 850))
         walking["macro"] = macro
+        boat_return = False
         stall_place, stall_since = None, time.monotonic()
         dialog_clicks = 0
         boon_pending = False
@@ -796,7 +799,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
         def give_up_run(o, anywhere=False):
             """The ordinary recovery: give up this escape and go back to the
             House. False when the session has to stop."""
-            nonlocal stall_give_ups, stall_place, stall_since, visit_since
+            nonlocal stall_give_ups, stall_place, stall_since, visit_since, boat_return
             room = o.get("room") or {}
             if (room.get("house") or o.get("house") or not o.get("inRun")
                     or stall_give_ups >= MAX_STALL_GIVE_UPS):
@@ -829,6 +832,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                 print(f"stall recovery stopped: {error}", flush=True)
                 return False
             print("gave up the stalled escape and returned to the House", flush=True)
+            boat_return = False
             stall_place, stall_since = None, time.monotonic()
             return True
 
@@ -911,7 +915,15 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                 # Read with this frame, before a macro can poll newer ones.
                 # The bridge callback also records the frames between loop passes.
                 seen_characters = sightings.observe(o)
-                if room.get("name") and (room.get("name"), room.get("depth")) != visit_room:
+                name = room.get("name")
+                boat = styx.on_boat(name)
+                if name and (name, room.get("depth")) != visit_room:
+                    if boat:
+                        boat_return = True
+                    elif boat_return and name == HALL and visit_room and visit_room[0] == HADES_BEDROOM:
+                        boat_return = bedroom_shut = False
+                    elif name not in (HALL, HADES_BEDROOM):
+                        boat_return = False
                     # A new room visit starts with a fresh door budget (review: the
                     # budget keyed by name outlived the visit, so a room seen on
                     # earlier escapes could end a later one before its first try).
@@ -952,13 +964,12 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                 # whatever the budget, so that the run ends in the House; the
                 # room watchdog still bounds it.
                 # The run-clear screen in Hades' room is the start of that road.
-                surface = styx.on_surface(room.get("name"))
-                if surface or styx.RUN_CLEAR in (o.get("screens") or ()):
+                surface = styx.on_surface(name)
+                if surface or (name == styx.BOSS and styx.RUN_CLEAR in (o.get("screens") or ())):
                     log_clear(room)
-                ending = temple.cleared
-                if (styx.on_route(room.get("name")) and not room.get("combat") and not hero.get("dead")
-                        and time.monotonic() - visit_since
-                        > (BOAT_ROOM_S if styx.on_boat(room.get("name")) else STYX_VISIT_S)):
+                ending = temple.cleared or boat_return
+                if ((boat or (styx.on_route(name) and not room.get("combat") and not hero.get("dead")))
+                        and time.monotonic() - visit_since > (BOAT_ROOM_S if boat else STYX_VISIT_S)):
                     print("too long in", room.get("name"), "; giving up the escape", flush=True)
                     if give_up_styx(room.get("name"), "visit_limit"):
                         continue
@@ -991,7 +1002,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                 if place != stall_place or room.get("combat"):
                     stall_place, stall_since = place, time.monotonic()
                 elif (stall_seconds := time.monotonic() - stall_since) > (
-                        BOAT_ROOM_S if styx.on_boat(room.get("name")) else ROOM_STALL_S):
+                        BOAT_ROOM_S if boat else ROOM_STALL_S):
                     _run_log(rec, "stalls", event="stall", room=room.get("name"),
                              depth=room.get("depth"), place=place, seconds=stall_seconds)
                     print("stuck in", place, "for", int(stall_seconds), "s out of combat", flush=True)
@@ -1001,6 +1012,12 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                 house = o.get("house") or {}
                 visits.observe(house.get("map") if room.get("house") else None)
                 hud_wait.observe(o, house.get("map") if room.get("house") else None)
+                screens = o.get("screens") or ()
+                if (boat and "Dialog" not in screens) or house.get("portraitDisplay"):
+                    # The rowing and family portrait run on their own. The
+                    # watchdog above still applies, including on hidden HUD frames.
+                    time.sleep(0.2)
+                    continue
                 if room.get("house"):
                     macro.reset_boon_rerolls()
                     screens = o.get("screens") or []
@@ -1105,7 +1122,12 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         continue
                     if screens:
                         pass  # dialogue in the House: handled by the overlay branch below
-                    elif runs_started >= a.runs:
+                    elif boat_return and name == HALL:
+                        # The boat lands within range of the automatic reunion.
+                        # Wait there until its dialogue takes him to the bedroom.
+                        time.sleep(0.2)
+                        continue
+                    elif runs_started >= a.runs and not boat_return:
                         print("in the House and run budget used; stopping", flush=True)
                         break
                     elif not ready_for_action(o, hud_wait.given_up):
@@ -1213,7 +1235,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             print("Hades' bedroom", errand, flush=True)
                             _house_log(rec, runs_started, visit=visits.visit, errand=errand)
                             continue
-                        if house.get("map") == HADES_BEDROOM and visits.pending("portrait"):
+                        if house.get("map") == HADES_BEDROOM and not boat_return and visits.pending("portrait"):
                             portrait = look_at_portrait(macro, bridge)
                             print("portrait", portrait, flush=True)
                             looked = portrait["status"] == "looked"
@@ -1528,7 +1550,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     response = overlay_response(o["screens"])
                     if response == "dialog":
                         next_click = dialog_clicks + 1
-                        if next_click > DIALOG_CLICKS_BEFORE_CHOICE and next_click % 2 == 0:
+                        if (not (surface or boat_return) and next_click > DIALOG_CLICKS_BEFORE_CHOICE
+                                and next_click % 2 == 0):
                             # Still open after several text-box clicks: a choice
                             # is waiting (Sisyphus: Healing / Darkness / Obol).
                             # The bridge does not export the choices yet; their
@@ -1868,7 +1891,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     outcome = "refused"
                     idle_pose = idle_since = None
                     exit_started = False
-                    while (now := time.monotonic()) - t0 < (DOOR_LOAD_WAIT_S if loading else DOOR_PRESS_WAIT_S):
+                    press_wait = DOOR_PRESS_WAIT_S
+                    while (now := time.monotonic()) - t0 < (DOOR_LOAD_WAIT_S if loading else press_wait):
                         c.check_stop()
                         latest = bridge.latest_obs
                         arrived = bridge.policy_obs() or {}
@@ -1897,6 +1921,10 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             # own budget; not a refused door (Antigravity review of 0662ad2).
                             outcome = "screen"
                             break
+                        if start == styx.BOSS and arrived_room == start and arrived.get("hud") is False:
+                            # After the ending, this door can play the narrated
+                            # surface death here before the House loads.
+                            press_wait = HADES_OUTRO_WAIT_S
                         if not loading and not exit_started:
                             # An accepted press can hide the HUD or start an exit
                             # walk before LoadScreen (live070d, A_Combat03).

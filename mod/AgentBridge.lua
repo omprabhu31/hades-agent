@@ -1138,6 +1138,11 @@ function Sections.house(obs, info, run)
     exit.usePrompt = liveId(prompts[exit.id]) and #obs.screens == 0
   end
   obs.house = { map = map, exits = exits }
+  if map == "DeathAreaBedroomHades" and obs.screen ~= "PauseScreen"
+      and liveId((ScreenAnchors or {}).PortraitDisplayAnchor) then
+    -- The full-screen family portrait covers the dialogue during the ending.
+    obs.house.portraitDisplay = true
+  end
   if map == "DeathAreaBedroomHades" and #obs.screens == 0 and obs.screen ~= "PauseScreen" then
     -- The portrait on the nightstand (DeathLoopData.lua:4789): furniture of the
     -- room, always in its picture, so its place may be known (handoff 388).
