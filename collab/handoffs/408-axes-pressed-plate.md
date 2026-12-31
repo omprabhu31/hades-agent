@@ -20,3 +20,42 @@ Visible information only: feet and swings count only as drawn in the picture; no
 ## Scope
 `agent/macro/walkgraph.py`, `agent/policy/`, tests, this handoff's Report. Not `mod/`, `scripts/`, STATUS, LOG, README, AGENTS. "No change, and here is why" is a full result.
 ## Report
+
+**Finding: keep the existing guard.** The records support a usual wind-up, but a plate can remain visibly occupied for longer than that and still be followed by a swing. A recent sweep also does not certify the state of the other plate. The few poisoned looks where both plates could be judged gave no sustained opening for the 114 HP spell.
+
+### Archive measurement
+
+`runtime/analysis/408/cut.py` scanned 104 archived live logs through live149, streaming the compressed files. It found 60,824 looks in 37 visits across 26 sessions: 20 visits to D_Combat02 and 17 to D_Combat06. The separate capture check covered the other archived observation logs. Its only additional match, `clear126`, is identical to the live126 cut (`check_cases.py`). live150 was excluded.
+
+`measure.py` and `report.py` date each axe from the game clock minus `firedAgo`, deduplicate by axe ID and group fires within 0.15 s. A swing counts as visible when at least one firing axe's centre is in the recorded picture within 0.15 s of the timestamp. For an observed entry the whole 110-unit plate disc must be inside the camera rectangle with a further 25-unit inset, and successive looks must be at most 0.15 s apart. An entry is the first sampled empty-to-occupied transition. A new visible foot on an occupied plate is counted separately. Camera bounds and sampled feet are proxies for what was drawn, so a missed entry gives an unknown trigger. No plate row carried a fire timestamp.
+
+- 38 swing groups, of which 35 were visible. There was a visible empty-to-occupied transition in the preceding 0.7 s for 23 of 35. Of the other 12, four had a new visible foot on an already occupied plate and eight had neither cue. For none of the 35 did the camera cover every plate throughout that window.
+- Among the 20 visible swings with an earlier swing in the same visit, somebody was seen at a plate in the interval before 18 and nobody was seen at one before two. The 20 recorded inter-swing gaps overall were 2.313 to 30.972 s. The shortest was live135 D_Combat02:44, with a fresh visible entry on the same plate before both swings. That minimum is an observation, with no guarantee about another plate or a future gap.
+- In live123 a swing followed the hero's last observed entry by 0.716 s. In live133 a plate had been visibly occupied for 2.167 s when its nearby axes swung. A second Rat Thug joined 0.543 s before the swing and the hero lost 30 HP. Continuous occupancy is insufficient evidence for a release. These timings cannot assign which exact foot triggered a swing.
+- In live149 the four swing groups began at 7.082, 38.054, 62.174 and 81.793 s of game time from the first recorded look in the visit. Two had recent visible entries, 0.650 and 0.510 s before the swing. At the last swing, a Rat Thug Elite was visible on a plate, but its continuous occupation could not be dated. This is the costly visit in the brief with long periods of visible occupation, so it supports investigating the guard but cannot certify a safe crossing.
+- Five recorded `AxeTrapWeapon` hits cost 30 HP each. Hero positions below come from the closest look, within 0.026 s of the damage timestamp. Distances are to the nearest axe centre, which need not be the one that struck. Two hits were sampled beyond the 160-unit sweep circle of even the nearest axe.
+
+| Visit | Game seconds into cut | Hero position | Distance to nearest axe | Poisoned |
+| --- | ---: | --- | ---: | --- |
+| live127 D_Combat06:49 | 51.477 | (10811.1, 10270.2) | 186.6 | No |
+| live133 D_Combat02:44 | 47.291 | (9595.7, 12235.0) | 152.3 | No |
+| live135 D_Combat02:44 | 65.359 | (10321.1, 12204.8) | 198.4 | Yes |
+| live143 D_Combat02:43 | 42.321 | (11168.2, 12497.0) | 138.8 | No |
+| live148 D_Combat02:44, second visit | 66.957 | (10509.1, 12159.4) | 82.1 | No |
+
+### Cure-pool replay and decision
+
+`routes.py` and `route_report.py` replay pool visibility, puddles, gas and `_way_to_pool` on the recorded path, with a fresh plan for each sampled pool. The comparison removes only the axe sweep circles and keeps plates and poison hazards. It gives the geometric benefit available from an opening, without predicting movement, damage or a cure.
+
+- 113 poison spells. At the first look with an eligible pool in each spell, the current code found a route in 80 of 112, versus 81 of 112 with the sweep circles removed. Only live123 gained a route in this first-look comparison. All four first looks in live126 had a route in both conditions. The trap guard was active for just one poisoned look in that visit, and no swing was logged.
+- In live149 the current planner found ways in 55 of 89 quarter-second samples with an eligible pool, compared with 85 of 89 with the sweeps removed. For the 114 HP spell (`check_cases.py`, spell 9), the corresponding counts were 10 of 24 and 23 of 24.
+- Across the archive the current guard was active in 597 poisoned looks. Both plate discs could be seen in only ten of those. Eight showed continuously observed occupation of at least 0.7 s on a plate, all in live149. Five of those eight had an eligible pool and removing the sweeps opened 980 to 1,028-unit routes during a span of just 0.222 s in spell 6 (21 HP). The three such looks during the 114 HP spell had no eligible pool. All ten full-visibility guarded looks were at least 7.124 s after a swing, so they provide no opening immediately afterwards.
+
+There is no policy or navigator change and no changed order to attribute to this handoff. Today `_axes_rest` ignores an out-of-picture plate's disabled flag and uses its existence as map knowledge. The flag therefore cannot by itself open or shut a way. This investigation did not treat an out-of-picture plate as empty or use its state to justify a new opening.
+
+### Checks and live gate
+
+- Archive extraction, timing and route replays ran under the shared lock. Scripts and outputs are in `runtime/analysis/408/`.
+- `-m pytest -q -p no:cacheprovider tests/test_resting_axes.py` with the Styx geometry: 22 passed.
+- `-m pyflakes scripts agent`: clean.
+- No live check is due for this report-only result. For a future candidate, first show a sustained way to an eligible pool during an affected poison spell, with both plates accounted for by visible cues. Then apply handoff 250's live marks to the affected opportunities: pass if at least half of the doses with an eligible pool within 900 and a way end at a pool, with at most one axe hit in ten plate rooms. Revert if those marks fail over that same sample, or if a hit is traced to a sweep the new rule removed. The geometry outside the 160-unit guard and the trigger identities behind the unexplained swings remain unverified.
