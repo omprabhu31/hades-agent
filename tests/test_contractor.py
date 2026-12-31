@@ -80,7 +80,15 @@ def test_rod_waits_for_normal_orders_on_later_pages_and_is_bought_once():
     ])
     result = contractor.buy_work_orders(house, house, buy_rod=True, sword_rank=5)
     assert [purchase["name"] for purchase in result["purchases"]] == ["BreakableValue1", "FishingUnlockItem"]
+    assert result["rod"] is True
     assert house.clicks.count((1, 345)) == 1 and house.clicks.index((2, 345)) < house.clicks.index((1, 345))
+
+
+def test_a_rod_bought_in_an_earlier_session_is_recognised():
+    done = order("FishingUnlockItem", None, purchased=True)
+    house = House(menu([done]), [hall()])
+    result = contractor.buy_work_orders(house, house, buy_rod=True, sword_rank=5)
+    assert result == {"status": "no_affordable_order", "purchases": [], "rod": True}
 
 
 def test_spare_gems_buy_the_obol_urns_only_once_nothing_better_is_offered():

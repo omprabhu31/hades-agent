@@ -79,6 +79,7 @@ def buy_work_orders(macro, bridge, *, buy_rod=False, sword_rank=None) -> dict:
     safe = _safety(macro)
     deadline = time.monotonic() + _VISIT_SECONDS
     purchases = []
+    rod_owned = False
 
     def wait_for_menu(condition, timeout):
         obs = _wait_for(
@@ -102,7 +103,8 @@ def buy_work_orders(macro, bridge, *, buy_rod=False, sword_rank=None) -> dict:
             click(menu["close"])
             if not _wait_for(bridge, lambda obs: not _menu(obs), _PAGE_TIMEOUT, safe=safe):
                 status = "close_unconfirmed"
-        return {"status": status, "purchases": purchases}
+        result = {"status": status, "purchases": purchases}
+        return result | {"rod": True} if rod_owned else result
 
     safe()
     obs = bridge.policy_obs() or {}
@@ -145,6 +147,8 @@ def buy_work_orders(macro, bridge, *, buy_rod=False, sword_rank=None) -> dict:
         while menu.get("up") and time.monotonic() < deadline:
             menu = turn_page(menu, "up")
     while menu and time.monotonic() < deadline:
+        rod_owned = rod_owned or any(
+            row.get("name") == "FishingUnlockItem" and row.get("purchased") for row in menu["rows"])
         if pending:
             if any(row.get("name") == pending["name"] and row.get("purchased") for row in menu["rows"]):
                 purchases.append({key: pending[key] for key in ("name", "cost", "currency")})

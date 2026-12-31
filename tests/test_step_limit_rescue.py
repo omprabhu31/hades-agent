@@ -114,7 +114,7 @@ def test_step_limit_rescue(rig, monkeypatch, tmp_path, case, expected_outcome, e
     monkeypatch.setattr(run_agent, "HadesCombatEnv", lambda *args, **kwargs: Env())
     macros = []
     monkeypatch.setattr(run_agent, "Macro", lambda *args: macros.append(SimpleNamespace(
-        new_visit=lambda: None, pause_shop_budget=lambda _: None, use_interactable=lambda *a, **kw: False, take_door=take_door)) or macros[-1])
+        new_visit=lambda: None, fishing_until=0.0, pause_shop_budget=lambda _: None, use_interactable=lambda *a, **kw: False, take_door=take_door)) or macros[-1])
     monkeypatch.setattr(run_agent.subprocess, "run", lambda *args, **kwargs: None)
     monkeypatch.setattr(runs, "RUNS", tmp_path)
     monkeypatch.setattr(runs, "GAME_RES", tmp_path / "game")

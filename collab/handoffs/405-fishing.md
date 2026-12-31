@@ -1,5 +1,5 @@
 # 405: fishing
-Status: IN PROGRESS
+Status: DONE (live check open)
 Owner: Codex
 ## Goal
 The agent buys the Fishing Rod, fishes where a fishing spot shows after a fight, and hands its catch to the House chef, without risk to the run. First piece of Stage B of `docs/plan.md` (the user's scope of 26 November: everything a player can do).
@@ -52,3 +52,5 @@ Start with the first clear room showing a fishing point at 1.0 speed. Compare th
 
 ## Reviews
 Codex (fresh session): merge after fixes. Taken by the lead, tested, not re-reviewed: the chef's row only while he is on the screen (a remembered catch leads to where he always stands, as to the contractor's desk); "ready" only once nothing holds the hero, also after a hit early in the cast; the bobber's pose is the graphic drawn now, as the engine chains a false dip back to idle by itself; the banner's result ends with its title; the press between 0.25 and 0.50 s of the game's order for the graphic (before: 0.205 to 0.595), for the frame until it is drawn and the way of the key. How late the flash is drawn and the key arrives is not measured: compare the first `reel` row with its clip.
+
+Claude (fresh session): merge after fixes; fishing can neither loop nor end a run. Taken by the lead, tested, not re-reviewed: a pause on an interruption also moves on the cast's own time limit, so a cast still open when the run resumes is waited for; on a hit or an enemy during a cast one press lets go of the rod (`let_go` in `fishing.jsonl`), never on a menu, a STOP or in another room; the chef's time is not counted as a stall; a rod seen as purchased on the contractor's pages counts as owned, so a rod from an earlier session is not sought again, and without a Diamond on the HUD it does not hold up the end of a session; a test of `abort` on the real planned walk. That the press on a hit really ends the cast in the game is to be seen live.

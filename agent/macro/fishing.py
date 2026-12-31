@@ -76,6 +76,14 @@ def fish(macro, spot, log):
                 return "room_or_screen_changed"
             return None
 
+        def let_go(obs):
+            """One press ends a cast that holds him while he is in danger."""
+            if (macro._geometry_visit(obs) == visit and not obs.get("screens") and not obs.get("boonMenu")
+                    and obs.get("screen") in (None, "InGameUI") and not (obs.get("hero") or {}).get("dead")):
+                safe()
+                log("let_go")
+                macro.interact()
+
         def at_prompt(obs):
             row = (obs.get("fishing") or {}).get("spot") or {}
             return row.get("id") == spot["id"] and row.get("promptTarget") and _stand_safe(macro, obs)
@@ -125,6 +133,8 @@ def fish(macro, spot, log):
             obs, newer, speed, received = macro._snapshot()
             if abort := problem(obs):
                 outcome = abort
+                if started_cast and not pulled:
+                    let_go(obs)
                 return
             row = obs.get("fishing") or {}
             if (newer is None or frame is None or newer > frame) and time.monotonic() - received <= 0.15:

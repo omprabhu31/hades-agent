@@ -80,14 +80,15 @@ def test_reels_only_after_the_real_dip_and_waits_for_the_result(monkeypatch, ste
     assert result["shown_result"] == "good" and result["status"] == "finished" and result["seconds"] >= 5
 
 
-@pytest.mark.parametrize(("change", "status"), [
-    ({"hero": {"hp": 95}}, "hit"),
-    ({"screens": ["Dialog"]}, "room_or_screen_changed"),
-    ({"enemies": [{"id": 99}]}, "room_or_screen_changed"),
-    ({}, "timeout"),
-    (None, "bridge_lost"),
+@pytest.mark.parametrize(("change", "status", "presses"), [
+    ({"hero": {"hp": 95}}, "hit", 2),  # one more press lets go of the rod
+    ({"screens": ["Dialog"]}, "room_or_screen_changed", 1),
+    ({"enemies": [{"id": 99}]}, "room_or_screen_changed", 2),
+    ({"room": {"name": "B_Combat02", "depth": 21}}, "room_or_screen_changed", 1),
+    ({}, "timeout", 1),
+    (None, "bridge_lost", 1),
 ])
-def test_failures_during_fishing_fall_back_without_another_press(monkeypatch, change, status):
+def test_failures_during_fishing_press_again_only_to_let_go(monkeypatch, change, status, presses):
     def rows(pier):
         if pier.now >= 1 and change is None:
             raise MacroError("no observation")
@@ -95,7 +96,7 @@ def test_failures_during_fishing_fall_back_without_another_press(monkeypatch, ch
 
     pier = Pier(monkeypatch, 0.11, rows)
     result, _ = run(pier)
-    assert result["status"] == status and pier.presses == [0]
+    assert result["status"] == status and pier.presses[0] == 0 and len(pier.presses) == presses
 
 
 def test_stop_interrupts_the_poll_without_any_reel(monkeypatch):

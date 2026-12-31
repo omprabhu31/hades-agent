@@ -305,6 +305,7 @@ def _run_loop_on(monkeypatch, tmp_path, frames, rec=None, env=None, macro=None, 
 
     class FakeMacro:
         fishing_tried = False
+        fishing_until = 0.0
 
         def __init__(self, *a):
             pass
@@ -405,6 +406,67 @@ def test_runner_fishes_once_before_cutting_the_door_clip(monkeypatch, tmp_path, 
         assert not log.exists()
     else:
         assert json.loads(log.read_text())["status"] == "timeout"
+
+
+def test_runner_waits_for_a_cast_that_an_interruption_left_open(monkeypatch, tmp_path):
+    import scripts.run_agent as ra
+
+    room = _scene("A_Combat09", 2, [])
+    room["room"]["biome"] = "Tartarus"
+    room["doors"] = [{"id": 7, "x": 100, "y": 20, "lit": True, "reward": "Boon"}]
+    room["fishing"] = {"spot": {"id": 21, "x": 45, "y": 50, "promptTarget": True}}
+    cast = {**room, "fishing": {"phase": "casting"}}
+    calls, clock = [], [50.0]
+    monkeypatch.setattr(ra.time, "monotonic", lambda: clock[0])
+
+    def fish(macro, spot, log):
+        macro.fishing_tried = True
+        macro.fishing_until = clock[0] + 20.0
+        calls.append("fish")
+        raise ra.InputOverride("a call")
+
+    def wait(self, reason, **context):
+        clock[0] += 40.0  # longer than the cast's own limit
+        calls.append("pause")
+        return 40.0
+
+    monkeypatch.setattr(ra, "fish", fish)
+    monkeypatch.setattr(ra.InterruptionPause, "wait", wait)
+    _run_loop_on(monkeypatch, tmp_path, [(1, room), (2, cast), (3, cast), (4, cast)],
+                 macro={"take_door": lambda **k: calls.append("door")})
+    assert calls == ["fish", "pause"]
+
+
+def test_a_planned_walk_ends_when_its_abort_says_so():
+    import time
+    from agent.macro import planner
+    wall = {"id": 1, "vertices": [(-300, -300), (300, -300), (300, -200), (-300, -200)]}
+    grid = planner.RoomGrid({"anchors": {"1": (0, 0)}, "blocking_polygons": [wall], "gap_polygons": []})
+    hero = {"x": 0.0, "y": 0.0, "hp": 100}
+    macro = Macro.__new__(Macro)
+    macro.obs = lambda: {"room": {"name": "Room", "depth": 1}, "hero": dict(hero)}
+    macro._geometry_view = lambda obs: (grid, False)
+    given = []
+
+    def walk_to(x, y, *, abort=None, **options):
+        given.append(options)
+        hero.update(x=x / 2, y=y / 2, hp=hit_hp)
+        if abort(macro.obs()):
+            return False
+        hero.update(x=x, y=y)
+        return True
+
+    macro.walk_to = walk_to
+    abort = lambda obs: obs["hero"]["hp"] < 100
+    hit_hp = 100
+    end = time.monotonic() + 6
+    assert macro._planned_walk(200, 0, 20, end, walk_ok=lambda p: True, retry=True, abort=abort)
+    assert given[-1]["sidestep"] is False
+    hero.update(x=0.0, y=0.0)
+    hit_hp = 95
+    given.clear()
+    assert macro._planned_walk(200, 0, 20, end, walk_ok=lambda p: True, retry=True, abort=abort) is False
+    assert len(given) == 1 and hero["x"] < 200
 
 
 def test_runner_logs_confirmed_pickups_only(monkeypatch, tmp_path):

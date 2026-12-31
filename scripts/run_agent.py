@@ -896,6 +896,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
             deadline += seconds
             visit_since += seconds
             stall_since += seconds
+            macro.fishing_until += seconds
             macro.pause_shop_budget(seconds)
             if sword_missing_since is not None:
                 sword_missing_since += seconds
@@ -1071,7 +1072,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         buy_rod = fishing_enabled and sword_rank == MAX_RANK and not rod_confirmed
                         if buy_rod:
                             result = buy_work_orders(macro, bridge, buy_rod=True, sword_rank=sword_rank)
-                            rod_confirmed = any(p["name"] == "FishingUnlockItem" for p in result["purchases"])
+                            rod_confirmed = bool(result.get("rod"))
                         else:
                             result = buy_work_orders(macro, bridge)
                         print("contractor", result, flush=True)
@@ -1151,6 +1152,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     chef_due = (fishing_enabled and house.get("map") == HALL and visits.pending("chef")
                                 and (fish_to_turn_in or chef.get("notice") or chef.get("promptTarget")))
                     rod_due = (fishing_enabled and house.get("map") == HALL and sword_rank == MAX_RANK
+                               and (house.get("diamonds") or 0) >= 1
                                and not rod_confirmed and visits.pending("contractor"))
                     if screens:
                         pass  # dialogue in the House: handled by the overlay branch below
@@ -1201,7 +1203,11 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             continue
                         if chef_due:
                             visits.record("chef", True)
-                            result = turn_in_fish(macro, bridge, deadline=deadline)
+                            started = time.monotonic()
+                            try:
+                                result = turn_in_fish(macro, bridge, deadline=deadline)
+                            finally:
+                                stall_since += time.monotonic() - started
                             if result["status"] == "turned_in":
                                 fish_to_turn_in = False
                             _house_log(rec, runs_started, visit=visits.visit, chef=result)
