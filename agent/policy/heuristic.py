@@ -14627,29 +14627,35 @@ class HeuristicPolicy:
         """(target, what to do about it or None) where `target` is a Brimstone that no place on his
         floor lets him swing at (handoff 404): behind a rail he walked up and down under its beam
         for four minutes. With a stone he goes to where a throw gets there. Without one, or without
-        such a place, another enemy has its turn, and if there is none he fetches a stone or hides."""
+        such a place, another enemy has its turn, and if there is none he fetches a stone or hides.
+        Asked only where nothing else comes first: a way not taken would count as one that got him no nearer."""
         room = obs.get("room") or {}
         if (target[3].get("name") not in _BRIMSTONES or room.get("combat") is not True or position is None
-                or hud.get("castAmmo") is None or room.get("name") in temple.PITS or self._stall_origin is not None):
+                or hud.get("castAmmo") is None or room.get("name") in temple.PITS or self._stall_origin is not None
+                or self._damage_steps or recent_beam_fire(target[3])
+                or target[0] <= self.config.attack_range and self._adjacent_attack_clear(obs, position, target)):
             return target, None
         visit, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
         if not aligned:
             return target, None
         here = planner.transform(position, mirror)
+        aim = aim_sector(_bearing(target, facing))
 
         def off(row):
-            return (row[3].get("name") in _BRIMSTONES
-                    and self._far_crystals.off_floor(visit, grid, here, planner.transform(unit_position(row[3]), mirror)))
+            return (row[3].get("name") in _BRIMSTONES and self._far_crystals.off_floor(
+                visit, grid, here, row[3].get("id"), planner.transform(unit_position(row[3]), mirror)))
 
-        if not off(target):
-            return target, None
+        if not off(target):  # the ordinary approach looks only for places nearer than he can swing from
+            zones = self._floor_hazards(obs)
+            found = self._far_crystals.to_swing(self._game_now, here, planner.transform(unit_position(target[3]), mirror),
+                                                planner.transform_zones(zones, mirror))
+            return target, self._far_step(position, grid, mirror, found[1], zones, fuses, aim) if found and found[1] else None
         others = [row for row in targets if row is not target and not off(row)]
         rows = [row for row in targets if row not in others]
         ammo = hud["castAmmo"]
         if ammo or len(rows) == len(enemies):
             places = [planner.transform(unit_position(row[3]), mirror) for row in rows]
-            found = self._far_work(obs, ammo, position, grid, mirror, rows, places, enemies, facing, fuses,
-                                   aim_sector(_bearing(target, facing)))
+            found = self._far_work(obs, ammo, position, grid, mirror, rows, places, enemies, facing, fuses, aim)
             if found is not None:
                 return target, found
         return (min(others, key=_target_priority) if others else target), None
@@ -15533,7 +15539,7 @@ class HeuristicPolicy:
                 (visit, row[3].get("id"), row[3].get("name")), 0)] or targets
             target = self._same_catcher(open_targets, min(open_targets, key=_target_priority))
             target = self._crystal_in_reach(obs, position, targets, threats or targets, target)
-            if not lava and not mapped_lava:
+            if not lava and not mapped_lava and adjacent is None:
                 target, past_floor = self._past_the_floor(
                     obs, hud, position, open_targets, threats or targets, target, facing, fuses)
                 off_floor = target

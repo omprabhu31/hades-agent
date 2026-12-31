@@ -3,7 +3,7 @@ import math
 
 import pytest
 
-from agent.env.actions import CAST, DASH, IDLE
+from agent.env.actions import ATTACK, CAST, DASH, IDLE
 from agent.env.navigation import CombatApproach, combat_direction
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
@@ -429,7 +429,41 @@ def test_a_map_with_a_hole_is_flooded_once_a_visit(monkeypatch):
     monkeypatch.setattr(far_crystals.styx, "reachable_cells",
                         lambda *_: floods.append(1) or range(far_crystals.styx.MAX_FLOOD_CELLS))
     rule = FarCrystals()
-    assert not any(rule.off_floor("visit", ROOM, (1550, 60), FAR) for _ in range(5))
+    assert not any(rule.off_floor("visit", ROOM, (1550, 60), 1, FAR) for _ in range(5))
     assert len(floods) == 1
-    rule.off_floor("another", ROOM, (1550, 60), FAR)
+    rule.off_floor("another", ROOM, (1550, 60), 1, FAR)
     assert len(floods) == 2
+
+
+@pytest.mark.parametrize("ammo", [0, 2])
+@pytest.mark.parametrize("deep", [-150, -190])
+def test_he_goes_on_swinging_at_a_brimstone_his_sword_still_reaches_from_the_edge(ammo, deep):
+    """Its place is 190 to 240 from his floor, beyond what the ordinary approach asks for (review)."""
+    def swings(rule):
+        game, count = brimstone((1550, 30), [(1550, deep)], ammo=ammo, rule=rule), []
+        game.play(40, lambda game, move, button: button == ATTACK and count.append(1))
+        return len(count)
+    assert swings(True) >= swings(False) > 0
+
+
+def test_from_afar_he_walks_to_where_he_can_just_swing_at_it():
+    game = brimstone((2300, 400), [(1550, -170)])
+    assert game.play(60, lambda game, move, button: button == ATTACK) is not None
+
+
+def test_one_that_drifts_to_and_fro_does_not_turn_him_round():
+    game, swings = brimstone((1550, 40), [(1550, -140)], others=[(2350, 400)]), []
+    for tick in range(200):
+        game.crystals[0] = 1550, -140 + 40 * math.sin(tick / 8)
+        game.play(1, lambda game, move, button: button == ATTACK and swings.append(game.at))
+    assert len(swings) > 25 and all(math.dist(at, (1550, -140)) < 300 for at in swings)
+
+
+def test_an_enemy_beside_him_costs_the_walk_no_patience():
+    """While he fights it no way is asked for: one not taken would pass for being stuck (review)."""
+    game = brimstone((2400, 400), [FAR], others=[(2450, 480)], ammo=3)
+    game.more[2] = {"firedAgo": 0.1}
+    game.play(30)
+    assert game.policy._far_crystals._rest == -math.inf
+    game.crystals.pop()
+    assert game.play(25, lambda game, move, button: button == CAST) is not None
