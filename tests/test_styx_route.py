@@ -1154,22 +1154,208 @@ def test_a_peaceful_hades_out_of_the_picture_is_looked_for(play, batch, monkeypa
     assert run_agent.PEACE_WAIT_S < at < run_agent.PEACE_WAIT_S + 5 and (x, y) == (9000.0, 0.0)
 
 
-def test_the_boat_home_is_waited_out_without_input(play, batch, monkeypatch):
-    """Return01 to Return06: rowing with the credits, longer than a room may stall."""
-    rooms = iter([scene("Return02", 63), HOUSE])
+@pytest.mark.parametrize("talk_seen", [True, False])
+def test_the_boat_home_is_waited_out(play, batch, monkeypatch, talk_seen):
+    """Return01 to Return06: rowing with the credits, longer than a room may stall.
+
+    Her talk goes on in Return01. If its backdrop never shows, he still clicks there."""
+    rooms = iter([scene(f"Return{i:02d}", 61 + i, hud=False) for i in range(2, 7)] + [None])
     since = [None]
 
     def pids():
-        if play.scene is not HOUSE:
-            since[0] = batch.clock.now if since[0] is None else since[0]
-            if batch.clock.now - since[0] > 400:
-                play.scene, since[0] = next(rooms), None
-        return [1]
+        since[0] = batch.clock.now if since[0] is None else since[0]
+        if batch.clock.now - since[0] > run_agent.ROOM_STALL_S + 5:
+            play.scene, since[0] = next(rooms), None
+        return [1] if play.scene else []
 
     monkeypatch.setattr(run_agent, "running_game_pids", pids)
-    play.run(scene("Return01", 62))
-    assert not play.recovered and play.scene is HOUSE
-    assert not {"interact", "walk_road", "talk_to", "take_door"} & set(play.names())
+    clicked = []
+    talk, rowing = scene("Return01", 62, hud=False, screens=["Dialog"]), scene("Return01", 62, hud=False)
+
+    def click(x, y):
+        clicked.append(play.scene["room"]["name"])
+        if play.scene is talk:
+            play.scene = rowing
+
+    play.run(talk if talk_seen else rowing, click_ui=click)
+    assert not play.recovered
+    assert batch.visits == [f"Return{i:02d}" for i in range(1, 7)]
+    assert set(play.names()) == {"click_ui"} and set(clicked) == {"Return01"}
+    assert len(clicked) == 1 if talk_seen else 100 < len(clicked) < 130
+
+
+def test_without_a_reunion_he_goes_on_to_the_bedroom(play, batch, monkeypatch):
+    """Handoff 389: a Hall in which no dialogue opens must not end the session."""
+    batch.args.runs, batch.args.rooms = 5, 5
+    hall = {**HOUSE, "room": {"name": "DeathArea", "house": True, "combat": False}, "hud": True,
+            "house": {"map": "DeathArea", "exits": [
+                {"id": 70, "kind": "room", "to": "DeathAreaBedroom", "x": 0, "y": 0, "usePrompt": False}]}}
+    since, pressed = [], []
+
+    def pids():
+        if play.scene["room"]["name"] == "Return06" and batch.clock.now > 5:
+            play.scene = hall
+            since.append(batch.clock.now)
+        return [] if pressed else [1]
+
+    monkeypatch.setattr(run_agent, "running_game_pids", pids)
+    monkeypatch.setattr(run_agent, "buy_work_orders", lambda *a: {"status": "none"})
+    monkeypatch.setattr(run_agent, "talk_to", lambda *a: {"status": "nothing_to_say"})
+    monkeypatch.setattr(run_agent, "gift_nectar", lambda *a, **k: {"status": "no_eligible_target"})
+    monkeypatch.setattr(run_agent, "wait_for_exit", lambda *a: False)
+    monkeypatch.setattr(driver.Macro, "walk_with_detours", lambda *a, **k: True)
+    play.run(scene("Return06", 67, hud=False), interact=lambda: pressed.append(batch.clock.now))
+    assert run_agent.REUNION_WAIT_S < pressed[0] - since[0] < run_agent.REUNION_WAIT_S + 15
+    assert not play.recovered
+
+
+@pytest.mark.parametrize(("name", "limit"), [("Return03", run_agent.BOAT_ROOM_S),
+                                             ("E_Story01", run_agent.ROOM_STALL_S)])
+def test_a_stalled_presentation_meets_its_own_room_limit(play, batch, name, limit):
+    play.run(scene(name, 63, hud=False))
+    assert play.recovered == [(name, 63)]
+    assert limit < batch.clock.now < limit + 5
+    assert not styx.on_boat("Return07")
+
+
+@pytest.mark.parametrize("runs", [0, 1])
+def test_boat_dialogue_reunion_and_portrait_lead_back_to_the_hall(play, courtyard, batch, monkeypatch, runs):
+    batch.args.runs = runs
+    batch.args.rooms = 5
+    bedroom = "DeathAreaBedroomHades"
+    def house(name, to=None, **obs):
+        return {**HOUSE, "room": {"name": name, "house": True, "combat": False}, "hud": True,
+                "house": {"map": name, "exits": [] if to is None else [
+                    {"id": 70, "kind": "room", "to": to, "x": 0, "y": 0, "usePrompt": False}]}, **obs}
+
+    hall = house("DeathArea", "DeathAreaBedroom")
+    portrait = house(bedroom, "DeathArea", hud=False, screens=["Dialog"])
+    portrait["house"]["portraitDisplay"] = True
+    last_line = house(bedroom, "DeathArea", hud=False, screens=["Dialog"])
+    return_rooms = [scene("Return01", 62, hud=False, screens=["Dialog"]),
+                    scene("Return02", 63, hud=False), scene("Return06", 67, hud=False, screens=["Dialog"])]
+    boss = scene("D_Boss01", 51, [wing(9, lit=False)], hud=False, screens=["Dialog"])
+    open_exit = scene("D_Boss01", 51, [wing(9)])
+    garden = scene("E_Story01", 61, hud=False, screens=["Dialog"])
+    started = []
+    at = 0.0
+    clicks = 0
+
+    def show(obs):
+        nonlocal at
+        play.scene, at = obs, batch.clock.now
+
+    def pids():
+        elapsed = batch.clock.now - at
+        if play.scene is return_rooms[1] and elapsed >= 40:
+            show(return_rooms[2])
+        elif play.scene is hall and elapsed >= 2:
+            show({**hall, "screens": ["Dialog"], "hud": False})
+        elif play.scene is portrait and elapsed >= 39:
+            show(last_line)
+        return [] if play.scene["room"]["name"] == "RoomOpening" else [1]
+
+    def click(x, y):
+        nonlocal clicks
+        assert (x, y) == (1150, 850)
+        if play.scene is boss:
+            show(open_exit)
+        elif play.scene is garden:
+            show(return_rooms[0])
+        elif play.scene is return_rooms[0]:
+            show(return_rooms[1])
+        elif play.scene is return_rooms[2]:
+            show(hall)
+        elif play.scene is last_line:
+            show(house(bedroom, "DeathArea", hud=False))
+        else:
+            assert play.scene["house"]["map"] == "DeathArea"
+            clicks += 1
+            if clicks == 28:
+                show(portrait)
+
+    def exit_room():
+        name = play.scene["house"]["map"]
+        started.append(name)
+        if name == bedroom:
+            assert batch.clock.now - at >= 7.5  # the hidden HUD during the banner
+            show({**hall})
+        elif name == "DeathArea":
+            show(house("DeathAreaBedroom", "RoomPreRun"))
+        elif name == "DeathAreaBedroom":
+            show(courtyard)
+        else:
+            show(scene("RoomOpening", 1))
+
+    def door():
+        show(scene("E_Intro", 60))
+        return wing(9)
+
+    def road(*_a, **_k):
+        show(garden)
+        return False
+
+    monkeypatch.setattr(run_agent, "running_game_pids", pids)
+    monkeypatch.setattr(run_agent, "look_at_portrait", lambda *_: pytest.fail("the bedroom exit is already open"))
+    monkeypatch.setattr(run_agent, "ready_for_action",
+                        lambda obs, without_hud: obs.get("hud") or without_hud)
+    monkeypatch.setattr(driver.Macro, "wake_hud", lambda *_: None)
+    play.run(boss, click_ui=click, take_door=door, walk_road=road, interact=exit_room)
+    if runs:
+        assert started == [bedroom, "DeathArea", "DeathAreaBedroom", "RoomPreRun"]
+        assert play.scene["room"]["name"] == "RoomOpening"
+    else:
+        assert started == [bedroom]
+        assert play.scene["room"]["name"] == "DeathArea"
+    assert clicks == 28 and not play.recovered
+    (clear,) = play.events("milestones")
+    assert clear["event"] == "run_ended_peacefully"
+    assert not clear["hades_defeated"] and not clear["counts_as_milestone"]
+
+
+def test_the_later_win_waits_for_the_narrated_death_after_its_door(play, batch, monkeypatch):
+    batch.args.rooms = 1
+    boss = scene("D_Boss01", 51, [wing(9)], hud=True)
+    pressed = []
+
+    def close():
+        play.scene = boss
+
+    def door():
+        pressed.append(batch.clock.now)
+        play.scene = {**boss, "hud": False}
+        return wing(9)
+
+    read = ScriptedBridge.policy_obs
+
+    def obs(bridge):
+        if pressed and batch.clock.now - pressed[0] >= 33:
+            play.scene = HOUSE
+        return read(bridge)
+
+    monkeypatch.setattr(run_agent, "running_game_pids", lambda: [1])
+    monkeypatch.setattr(ScriptedBridge, "policy_obs", obs)
+    play.run({**boss, "screens": ["RunClear", "TraitTrayScreen"]}, close_screen=close, take_door=door)
+    assert len(pressed) == 1 and play.scene is HOUSE and not play.recovered
+    (clear,) = play.events("milestones")
+    assert clear["event"] == "run_cleared" and clear["hades_defeated"]
+
+
+def test_a_real_clear_after_the_boat_is_still_a_milestone():
+    temple = styx.StyxRun()
+    temple.observe(scene("D_Boss01", 51, screens=["Dialog"]))
+    temple.observe(scene("Return01", 62, hud=False))
+    assert not temple.defeated
+    temple.cleared = True
+    temple.observe(HOUSE)
+    temple.fair.note(AT_HOME)
+    post_ending_intro = scene("D_Boss01", 51, screens=["Dialog"])
+    temple.observe(post_ending_intro)
+    assert not temple.defeated and not temple.cleared
+    temple.observe(scene("D_Boss01", 51, screens=["RunClear", "TraitTrayScreen"]))
+    end = replace(message(**FAIR), frame=2)
+    temple.fair.note(end)
+    assert temple.fair.record(end, temple.defeated)["counts_as_milestone"]
 
 
 def test_badly_hurt_he_does_one_heart_wing_before_cerberus(play):
