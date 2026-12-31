@@ -9,6 +9,7 @@ once; anything that may have spent Nectar or Darkness latches the visit.
 from __future__ import annotations
 
 import math
+import time
 
 MAX_ATTEMPTS = 2
 
@@ -165,8 +166,11 @@ def hall_way(start, goal) -> list[tuple[float, float]]:
     return points
 
 
-def walk_hall(macro, bridge, goal) -> None:
-    """Walk the points before `goal`; the last stretch is the caller's. Only in the open Hall."""
+def walk_hall(macro, bridge, goal, *, until=None, deadline: float | None = None) -> bool:
+    """Walk the points before `goal`; the last stretch is the caller's.
+
+    False when the way broke off: out of time, a point not reached, an open
+    screen or another map. `until(obs)` ends it early, as arrived."""
     def away(obs) -> bool:
         return ((obs.get("house") or {}).get("map") != HALL or bool(obs.get("screens"))
                 or obs.get("screen") == "PauseScreen")
@@ -174,8 +178,14 @@ def walk_hall(macro, bridge, goal) -> None:
     obs = bridge.policy_obs() or {}
     hero = obs.get("hero") or {}
     if away(obs):
-        return
+        return False
     for x, y in hall_way((hero.get("x"), hero.get("y")), goal):
-        macro.walk_to(x, y, radius=150, timeout=8, abort=away)
-        if away(bridge.policy_obs() or {}):
-            return
+        obs = bridge.policy_obs() or {}
+        if away(obs):
+            return False
+        if until is not None and until(obs):
+            return True
+        left = 8.0 if deadline is None else min(8.0, deadline - time.monotonic())
+        if left <= 0 or not macro.walk_to(x, y, radius=150, timeout=left, until=until, abort=away):
+            return False
+    return not away(bridge.policy_obs() or {})

@@ -101,7 +101,8 @@ def buy_work_orders(macro, bridge) -> dict:
             return finish("desk_unavailable")
         if not _prompt(obs, desk["id"]):
             try:
-                walk_hall(macro, bridge, (desk["x"], desk["y"]))
+                walk_hall(macro, bridge, (desk["x"], desk["y"]),
+                          until=lambda frame: _prompt(frame, desk["id"]), deadline=deadline)
                 macro.walk_to(
                     desk["x"], desk["y"], radius=110, timeout=_WALK_TIMEOUT,
                     until=lambda frame: _unexpected(frame) or bool(frame.get("screens"))
