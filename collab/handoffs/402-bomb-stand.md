@@ -1,5 +1,5 @@
-# 402: he no longer stands in a bomb's ring beside a puddle
-Status: READY FOR REVIEW (built by the lead)
+# 402: he should no longer stand in a bomb's ring beside a puddle
+Status: DONE (built by the lead; both reviews "merge after fixes", fixed); live check open
 Owner: Claude (lead)
 ## Goal
 In the Temple of Styx he leaves the ring of an armoured Pest's bomb in time, also with rat poison round him.
@@ -10,7 +10,7 @@ live146, D_Combat06 at depth 44: six bombs hit him, 150 of the 313 HP the room c
 3. **His own cast closed headings.** Three casts in half a second held him; four headings of open floor were noted as blocked for 3 s (`_note_stall`).
 ## Change
 - `agent/policy/pest_bombs.py` `strikes`: a bomb of open time counts by the share of that time in which it would hit him. One whose time he knows counts 0 or 1 as before.
-- `agent/policy/heuristic.py` `_out_of_marks`: `spills`, `spilt`. If all zones he is evading are poison, a way into it weighs 0.8 bombs, 0.2 if he is poisoned; a dash counts only for where it lands; standing now and leaving later pays for the poison too; a dash must save 0.5 bombs instead of 1. If anything else is among the zones, all is as before (two bombs). `_evaded` holds the zones that go with `_ranged_walk_check`. Theseus' marks and Wrath pass no `spills`; the extra half a strike for a tight way out is the same for whole numbers.
+- `agent/policy/heuristic.py` `_out_of_marks`: `spills`, `spilt`. If all zones he is evading are poison, a way into it weighs 0.8 bombs, 0.2 if he is poisoned; a dash counts only for where it lands; standing now and leaving later pays for the poison too; a dash must save 0.5 bombs instead of 1. If anything else is among the zones, a refused way weighs two bombs as before; the shares of `strikes` count there too. `_evaded` holds the zones that go with `_ranged_walk_check`. Theseus' marks and Wrath pass no `spills`; the extra half a strike for a tight way out is the same for whole numbers.
 - `_note_stall`: no heading is noted as blocked while his own cast holds him or did at the last look (up to `_CAST_ROOTS_LONGEST`). This is for all rooms. 186 let such headings expire after 3 s; this stops them being noted.
 Inputs: the drawn rings, puddles and the poison on him, all used before.
 ## Checks
@@ -43,5 +43,11 @@ The same fights after these fixes (`sim.py 12 [f=100] marks puddles [far] ROOM t
 | D_Mini10, in view, new seeds | 170.8 | 82 of 346 | 24 |
 
 Without puddles (`sim.py 16 marks far D_Combat03 two`): 9.4 HP a fight, 6 of 277. 1,734 tests in the 27 files that touch the changed code passed.
+## Review by Claude (merge after fixes) and what was done
+1. Medium: without poison a dash still had to save a whole bomb, though ways out now cost shares, so he walked where a ready dash was safer. Fixed by the 0.51 above, in every call for these bombs.
+2. Low: 0.8 fits the last sessions (28 spells, 21 HP each); over live118 to live146 (103 spells) it is 26 HP, and 36 HP for spells that begin at 40 to 130 HP. The 0.2 for one who is poisoned already is a judgement, not a measurement. Left as they are, with a live check.
+3. Low: the wording here. Corrected.
+
+It replayed whole visits of live127 and live141 to live146: Theseus' Wrath (318 calls) and the god marks (230) gave the same result as before; of 69 headings noted as blocked while a cast held him, every one had open floor on the map. That was the first version; the replay was not repeated after the fixes.
 ## Live check
-`bombs.py LIVE ROOM` for each room with a hit by `GrenadierWeapon`. Base: 6 hits in one visit in live146, 3 in live128 to live145. After 30 bombs whose ring lay on him (`306/known.py LIVE`): pass at 3 hits or fewer, revert at 7. In no hit does he stand on the ring for 0.5 s with a dash ready. Poison spells begun by a step out of a ring: look at each that costs over 40 HP. For the third part: `stalls.jsonl` no longer than before.
+`runtime/analysis/402/rings.py LIVE..` counts distinct rings, those that lay on him while drawn, and hits. Base, live142 to live146: 6 hits (150 HP, all in one visit) in 119 rings on him. After 100 rings on him: pass at 2 hits or fewer, revert at 10 or more, else go on to 200. Hits came in one cluster, so the cause of each counts for more than the number: `bombs.py LIVE ROOM` for each room with a hit by `GrenadierWeapon`. In no hit does he stand on the ring for 0.5 s with a dash ready. Poison spells begun by a step out of a ring: look at each that costs over 40 HP, begins at 80 to 130 HP, or is renewed while he is poisoned. For the third part: `stalls.jsonl` no longer than before.
