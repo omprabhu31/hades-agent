@@ -1,5 +1,5 @@
 # 394: The assassin mini-boss of Tartarus
-Status: IN PROGRESS
+Status: DONE, reviewed by two fresh Claude sessions (merge after fixes, taken); live check open
 Owner: Codex
 ## Goal
 The assassin mini-boss (`WretchAssassinMiniboss`, room `A_MiniBoss03`) costs him clearly less health, without a slower or lost fight.
@@ -102,6 +102,16 @@ The first review (a Claude session) said merge after fixes. Taken:
 | 290 units/s, no roots | 54 | 13 |
 | 290 units/s, roots and stun | 59 | 37 |
 
-Only the last row comes near the past. Over all eight fights it leaves 49 of 77 hits, 0.98 a volley, not 11 or 27; with the fixes above it is still 49. Most dart answers last 1.25 to 1.38 s and hold back casts (94 to 48 in the replay; swings 159 to 168).
+Only the last row comes near the past. Over all eight fights it leaves 49 of 77 hits, 0.98 a volley, not 11 or 27; with the fixes above it is still 49. The dart answers hold back casts: 94 to 53 in the replay, swings 159 to 161, with the fixes below.
 
 **Live marks for the darts, in place of the ones above:** 40 volleys: pass at 44 hits or fewer (1.1 a volley), revert at 60 or more (1.5; base 1.54), between them go on to 80. Fight time: base median 21.0 s; revert if eight fights take a quarter longer.
+
+### After the second review (lead)
+
+The second reviewer was a Claude session, as Codex had run out of usage. It said merge after fixes. Taken:
+
+- **The dart walk ends when the last dart is past him** (0.58 s after the first shot plus the way at 3,000 units a second, 0.88 s at most). Before, 25 of 45 swings it held back came after that. Replay over the eight fights: 458 answered decisions (513 before), 539 of 1,635 changed (569 in the first version), none of 81 outside the room; the same hits left in every form of the model; mean way forward 286 units with cast roots (279 before).
+- **The dash does not land in a drawn zone** he is not in yet.
+- Two more tests, 14 in all.
+
+It also ran the dart model on the unchanged policy over all eight fights: 62 (540 units/s) and 70 (290) of the 77 hits. So with roots the change leaves 27 of 62 and 49 of 70; and 2 (540) or 13 (290) of the darts that missed would hit on the new way. Known and left: a stall of more than 0.2 s hides a return (4 of 1,627 gaps); a boon that throws the boss far in one look counts as a return.

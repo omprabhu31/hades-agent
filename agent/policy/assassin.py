@@ -27,7 +27,8 @@ _SAME_STAB = 1.0
 CLEAR_LANDING = 270.0
 # The three darts are launched 0.2 s apart and each waits 0.1 s before
 # travelling. Keep to one side until the last dart can have passed.
-_DARTS_AFTER_FIRE = 0.88
+_LAST_DART, _DART_SPEED, _DART_MARGIN = 0.5, 3000.0, 0.08
+_DARTS_AFTER_FIRE = 0.88  # at most
 _DARTS_AFTER_RETURN = 1.25
 DART_CROSSING = 65.0  # dart width plus room for the hero and a margin
 DART_WALK_AFTER = 0.08  # use the first look to release the cast and keep closing
@@ -41,10 +42,11 @@ class Volley:
     firing_look: tuple[float, float] | None = None
     side: int = 0
 
-    def active(self, now):
+    def active(self, now, distance):
         if self.fired is None:
             return now - self.began < _DARTS_AFTER_RETURN
-        return now - self.fired < _DARTS_AFTER_FIRE
+        passed = _LAST_DART + distance / _DART_SPEED + _DART_MARGIN
+        return now - self.fired < min(_DARTS_AFTER_FIRE, passed)
 
 
 class AssassinTells:

@@ -77,9 +77,32 @@ def test_the_dart_walk_ends_with_the_volley():
     act(policy)
     act(policy, 600)
     volley = policy._assassin_tells.volley
-    assert volley.active(volley.began + 1.2) and not volley.active(volley.began + 1.3)
+    assert volley.active(volley.began + 1.2, 900) and not volley.active(volley.began + 1.3, 900)
     volley.fired = volley.began + 0.4
-    assert volley.active(volley.fired + 0.8) and not volley.active(volley.fired + 0.9)
+    # Three darts 0.2 s apart, each 0.1 s after its shot, 3,000 units a second.
+    for distance, last in ((180, 0.64), (600, 0.78), (1500, 0.88)):
+        assert volley.active(volley.fired + last - 0.03, distance)
+        assert not volley.active(volley.fired + last + 0.03, distance)
+
+
+def test_he_swings_as_soon_as_the_last_dart_is_past_him():
+    policy = HeuristicPolicy(infer_stalls=False)
+    act(policy, -500)
+    act(policy)
+    act(policy, 450)
+    act(policy, 450, fired=0.03)
+    orders = [act(policy, 450, fired=round(0.13 + 0.1 * n, 2), hero=(270, 0))[1] for n in range(8)]
+    assert orders[:5] == [IDLE] * 5  # until 0.53 s after the first shot
+    assert ATTACK in orders[6:]  # the last passes him at 0.56 s
+
+
+def test_the_dash_does_not_land_in_a_drawn_zone(monkeypatch):
+    policy = HeuristicPolicy(infer_stalls=False)
+    clear = policy._heading_clear
+    monkeypatch.setattr(policy, "_heading_clear", lambda obs, pos, move, reach, fuses, zones=(), ranged=(), *more: (
+        ranged == () and clear(obs, pos, move, reach, fuses, zones, ranged, *more)))
+    act(policy, 500)
+    assert DASH not in [act(policy, -100)[1] for _ in range(4)]
 
 
 def test_offscreen_row_supplies_no_position_or_trigger():

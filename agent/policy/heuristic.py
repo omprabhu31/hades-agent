@@ -13718,7 +13718,9 @@ class HeuristicPolicy:
                 distance = math.dist(centre, LavaView.end(position, move, short))
                 return (max(0, assassin.CLEAR_LANDING - distance), distance, move != self._previous_move)
 
-            dash = self._safe_dash(obs, position, flank, allowed=lambda move: outward(move) >= -1e-6)
+            dash = self._safe_dash(obs, position, flank, allowed=lambda move: (
+                outward(move) >= -1e-6
+                and self._heading_clear(obs, position, move, short, fuses, (), ranged)))
             if dash:
                 tell.dashed = True
                 return dash, DASH, aim
@@ -13735,9 +13737,11 @@ class HeuristicPolicy:
     def _cross_assassin_darts(self, obs, position, fuses, ranged, preferred):
         tell = self._assassin_tells
         volley = tell.volley
-        if position is None or volley is None or not volley.active(self._game_now):
+        if position is None or volley is None:
             return None
         _, centre, _ = tell.last
+        if not volley.active(self._game_now, math.dist(position, centre)):
+            return None
         aim = aim_sector(math.atan2(position[1] - centre[1], centre[0] - position[0]))
         if volley.fired is None and self._game_now - volley.began < assassin.DART_WALK_AFTER:
             move, button, _ = preferred
