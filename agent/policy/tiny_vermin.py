@@ -140,14 +140,17 @@ class TinyVermin:
     def wave_due(self, now, position, cadence):
         if self.wave is None or self._wave_spent:
             return False
+        if self._burst is not None and now - self._burst > _WAVE_AFTER - 0.13:
+            return False  # its shield would come after the last blow
         jumped, place = self.wave
         left = _WAVE_EARLY - (now - jumped)
         return left <= _DASH_LEAD + cadence and (
             WAVE_RADIUS - math.dist(position, place) > _WALK_SPEED * max(0.0, left)
         )
 
-    def note_dash(self, *, wave):
+    def note_dash(self, *, wave, sent=True):
+        """The dash was ordered; `sent` False: it never reached the game."""
         if wave:
-            self._wave_spent = True
+            self._wave_spent = sent
         elif self.ram is not None:
-            self.ram.spent = True
+            self.ram.spent = sent

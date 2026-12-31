@@ -3123,7 +3123,7 @@ class HeuristicPolicy:
         self._bull_near = self._bull_due = False  # in reach of his next swing; and only a dash helps now
         self._rush: _Rush | None = None
         self._bull_at = None  # when and where he was last in the picture
-        self._vermin = tiny_vermin.TinyVermin()
+        self._vermin, self._vermin_dash = tiny_vermin.TinyVermin(), None
         self._bull_runs = 0  # looks in a row at which he came on as fast as in a charge
         self._throw: _Throw | None = None
         self._theseus_at = None  # when and where he was last seen, and his facing
@@ -4800,10 +4800,12 @@ class HeuristicPolicy:
             self._attack_cooldown = self.config.attack_cooldown_steps
         self._attack_cooldown = max(0, self._attack_cooldown - 1)
         if button == DASH:
+            dash_before = self._dash_wait, self._dash_at
             self._dash_wait = self.config.dash_cooldown_steps
             self._dash_at, self._dash_from = self._game_now, self._game_place
             if self._vermin_dash is not None:
                 self._vermin.note_dash(wave=self._vermin_dash == "wave")
+                self._vermin_before = dash_before
             self._dash_through = (self._vermin_dash is not None or self._rush_due or self._styx_due or self._spin_due or self._bull_due
                                   or self._mark_due or movement and movement == self._launch_dash or movement and self._dash_meets_bomb(raw_obs, position, movement))
             if self._throw_due and self._throw is not None:
@@ -5351,6 +5353,9 @@ class HeuristicPolicy:
             self._call = None  # it was never sent
         if self._previous_button == DASH and button != DASH:
             self._dash_from, self._dash_through = None, False  # it was never sent: no rest after it, no shield
+            if self._vermin_dash is not None:  # nor is it spent, and the ram or the wave still comes
+                self._vermin.note_dash(wave=self._vermin_dash == "wave", sent=False)
+                self._dash_wait, self._dash_at = self._vermin_before
         if self._previous_button == CAST and button != CAST:
             self._cast_at, self._root_since, self._was_rooted = self._root_before  # it was never sent
         if button == DASH or self._previous_button == CAST and button != CAST:
@@ -7018,7 +7023,7 @@ class HeuristicPolicy:
                 continue  # outside its landing ellipse: _touchdown_reflex let it go
             name = windup.get("name")
             if (self._frame_room[0] == tiny_vermin.ROOM and name == tiny_vermin.RAM_CUE
-                    and enemy.get("name") == tiny_vermin.ENEMY):
+                    and enemy.get("name") == tiny_vermin.ENEMY and self._vermin.ram is not None):
                 continue  # the dedicated reflex keeps its dash for contact
             if name == _SHIELD_PUNCH and enemy.get("name") == _SHIELD_ELITE:
                 chain = self._shield_spins.get(enemy.get("id"))
@@ -9180,10 +9185,11 @@ class HeuristicPolicy:
         due = ram_due or wave_due
         dodge = evade(threats, due or other_due, replan=True,
                       reserve_dash=not (due or other_due or self._in_shot_lane))
-        if (due and (dodge is None or not dodge[0]) and self._protective_dash_ready
+        if (due and (dodge is None or dodge[1] != DASH) and self._protective_dash_ready
                 and self._previous_button != DASH):
-            # A wall can deny every improving step. Use the shield even if
-            # the best safe landing is still inside this blow.
+            # No walk gets him out any more: the ram follows him, and the wave is due
+            # only when the way is too long. Use the shield even if the best safe
+            # landing is still inside this blow; without one the walk stays.
             source = vermin.place if ram_due else vermin.wave[1]
             aim = aim_sector(math.atan2(position[1] - source[1], source[0] - position[0]))
 

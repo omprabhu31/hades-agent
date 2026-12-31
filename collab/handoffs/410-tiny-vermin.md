@@ -1,5 +1,5 @@
 # 410: Tiny Vermin's ram and burrow
-Status: IN PROGRESS
+Status: DONE (live check open)
 Owner: Codex (implementation), lead (analysis)
 
 ## Goal
@@ -85,3 +85,21 @@ This is a timing check and movement projection using one recorded visit. It cann
 - The locked `-m pyflakes scripts agent tests/test_tiny_vermin.py` and `git diff --check` passed.
 - `compare410.py` replayed the other mini-boss in the same room from live148. All 1,282 actions matched the previous policy across the two phases.
 - The full suite and live check are for the lead. The game, mod and saves were untouched.
+
+### The two reviews and the lead's fixes (tested, not re-reviewed)
+
+Both (a fresh Codex and a fresh Claude session) said: merge after fixes. The tables above are of the first version; the ram orders are the same after the fixes.
+
+- A jump of 229 units on a decision later than 0.112 s was not seen: after a stand of 0.3 s a lower speed is enough.
+- Poisoned he kept his dash back and never used it: now the dash at the blow itself comes before the way to the pool.
+- Outside the circle he stood still: now he fights on, and only what would take him back in is held (`_keep_off_wave`). The hold ends 0.35 s after the first shot seen (the hits came with it or up to 0.27 s later).
+- A short walk no longer stands in for the dash once no walk can get him out in time; without a safe dash the walk stays.
+- A dash that was never sent is not counted as spent.
+- Before there is a camera picture the common dodge stays in place.
+- No dash for the wave after its last blow.
+
+Replayed again: 8 of 8 recorded shockwave hits avoided in both phases, two of them by the dash; ram orders unchanged (8 and 5 of 9). The other mini-boss of the room: 1,282 actions, none different. Nine planted faults were each caught by a test. The ram's times were left alone: no variant either reviewer tried was clearly better on nine hits.
+
+### Live check
+
+`CrawlerMiniBoss` met once in all sessions so far. `runtime/analysis/410/cut.py LIVE`, then `rams.py` with that log: hits per ram, base 9 in 14; shockwave hits per jump, base 8 in 13. After 14 rams pass at 4 hits or fewer, revert at 9 or more; shockwaves pass at 3 or fewer. Look at any stand of over 3 s in the room.

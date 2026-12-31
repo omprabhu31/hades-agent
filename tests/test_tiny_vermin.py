@@ -151,3 +151,47 @@ def test_the_circle_ends_soon_after_the_burst():
     assert tracker.wave
     tracker.observe(1.0 + 0.56, (300, 0), {"id": 2, "x": 500, "y": 0})
     assert tracker.wave is None
+
+
+def test_a_short_walk_does_not_stand_in_for_the_dash_through_the_wave(policy):
+    hero, old, emerged = BURROW
+    policy.act(scene(hero, old))
+    policy.act(scene(hero, emerged))
+    policy._game_now = policy._vermin.wave[0] + 0.70
+    short = 5, IDLE, 4
+
+    def escape():
+        return policy._vermin_escape(scene(hero, emerged), hero, 0, [], [], False,
+                                     lambda *args, **kwargs: short, lambda *args, **kwargs: None)
+
+    policy._previous_button = IDLE
+    assert escape()[1] == DASH and policy._vermin_dash == "wave"
+    policy._safe_dash = lambda *args, **kwargs: 0
+    assert escape() == short  # no safe dash: rather the walk than nothing
+
+
+def test_a_dash_that_was_never_sent_is_ordered_again(policy):
+    hero, rat = (7291.3, 9076.8), (7217.6, 8779.7)
+    for frame in range(18):
+        age = frame * policy.frame_seconds * 2
+        if policy.act(scene(hero, rat, age=age if frame < 12 else None))[1] == DASH:
+            break
+    assert policy._vermin.ram.spent
+    policy.note_applied_button(IDLE)
+    assert policy._vermin.reserve_dash and not policy._dash_wait
+    assert policy.act(scene(hero, (7252, 8955)))[1] == DASH  # he comes on
+
+
+def test_without_a_camera_picture_the_common_dodge_stays(policy):
+    row = scene((0, 0), (290, 0), age=0)
+    del row["view"]
+    assert policy.act(row)[1] == DASH
+
+
+def test_no_dash_after_the_last_blow():
+    tracker = TinyVermin()
+    tracker.observe(0.0, (300, 0), {"id": 2, "x": 0, "y": 0})
+    tracker.observe(0.1, (300, 0), {"id": 2, "x": 500, "y": 0})
+    tracker.observe(1.0, (300, 0), {"id": 2, "x": 500, "y": 0, "firedAgo": 0.0})
+    assert tracker.wave_due(1.1, (300, 0), 0.106)
+    assert not tracker.wave_due(1.3, (300, 0), 0.106)
