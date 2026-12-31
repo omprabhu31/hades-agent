@@ -834,7 +834,8 @@ def test_no_press_when_the_door_opened_during_the_walk(rig, monkeypatch, tmp_pat
     monkeypatch.setattr(run_agent.subprocess, "run", lambda *args, **kwargs: None)
     monkeypatch.setattr(run_agent, "HadesCombatEnv", lambda *args, **kwargs: None)
     monkeypatch.setattr(run_agent, "spend_darkness", lambda *args, **kwargs: [])
-    monkeypatch.setattr(run_agent, "gift_nectar", lambda *args, **kwargs: {"status": "no_eligible_target"})
+    monkeypatch.setattr(run_agent, "HallCompany", lambda: SimpleNamespace(
+        visit=lambda macro, bridge, visits, **kwargs: visits.record("company", True)))
     monkeypatch.setattr(run_agent, "buy_work_orders", lambda *args: {"status": "no_affordable_order"})
     monkeypatch.setattr(run_agent, "_house_log", lambda *args, **kwargs: None)
     monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
@@ -881,9 +882,10 @@ def test_he_talks_to_achilles_once_a_visit_until_he_owns_the_spearpoint(rig, mon
         survey["swaps"] = True
         return ["bought"]
 
-    def talk(macro, bridge, name):
-        order.append(name)
-        return {"status": "talked"}
+    class Company:
+        def visit(self, macro, bridge, visits, *, talk_first, **kwargs):
+            visits.record("company", True)
+            order.append(talk_first)
 
     backend = rig.backend
     backend.retarget = lambda wid: None
@@ -894,7 +896,7 @@ def test_he_talks_to_achilles_once_a_visit_until_he_owns_the_spearpoint(rig, mon
     monkeypatch.setattr(run_agent.subprocess, "run", lambda *args, **kwargs: None)
     monkeypatch.setattr(run_agent, "HadesCombatEnv", lambda *args, **kwargs: None)
     monkeypatch.setattr(run_agent, "spend_darkness", mirror)
-    monkeypatch.setattr(run_agent, "talk_to", talk)
+    monkeypatch.setattr(run_agent, "HallCompany", Company)
     monkeypatch.setattr(run_agent, "equip_keepsake", rack)
     monkeypatch.setattr(run_agent, "gift_nectar", lambda *args, **kwargs: {"status": "no_eligible_target"})
     monkeypatch.setattr(run_agent, "buy_work_orders", lambda *args: {"status": "no_affordable_order"})
@@ -908,8 +910,9 @@ def test_he_talks_to_achilles_once_a_visit_until_he_owns_the_spearpoint(rig, mon
     vars(rig.args).update(max_minutes=2, max_episodes=0, rooms=1, runs=1, seed=0)
 
     assert run_agent._loop(rig.args, Bridge(), rec, None, None, None) == 0
-    talks = ["NPC_Achilles_01"] * (owned == ["MaxHealthKeepsakeTrait"])
-    assert order == ["NPC_Nyx_01", *talks, "mirror", *talks, "mirror"]
+    # One stop a visit: Nyx goes first until the Mirror has been read.
+    then = "NPC_Achilles_01" if owned == ["MaxHealthKeepsakeTrait"] else None
+    assert order == ["NPC_Nyx_01", "mirror", then, "mirror"]
 
 
 @pytest.mark.parametrize("offered", [True, False])
@@ -936,9 +939,10 @@ def test_he_talks_to_nyx_once_a_visit_until_the_mirror_can_be_turned(rig, monkey
         survey["swaps"] = offered
         return ["bought"]
 
-    def talk(macro, bridge, name):
-        order.append(name)
-        return {"status": "talked"}
+    class Company:
+        def visit(self, macro, bridge, visits, *, talk_first, **kwargs):
+            visits.record("company", True)
+            order.append(talk_first)
 
     backend = rig.backend
     backend.retarget = lambda wid: None
@@ -949,7 +953,7 @@ def test_he_talks_to_nyx_once_a_visit_until_the_mirror_can_be_turned(rig, monkey
     monkeypatch.setattr(run_agent.subprocess, "run", lambda *args, **kwargs: None)
     monkeypatch.setattr(run_agent, "HadesCombatEnv", lambda *args, **kwargs: None)
     monkeypatch.setattr(run_agent, "spend_darkness", mirror)
-    monkeypatch.setattr(run_agent, "talk_to", talk)
+    monkeypatch.setattr(run_agent, "HallCompany", Company)
     monkeypatch.setattr(run_agent, "gift_nectar", lambda *args, **kwargs: {"status": "no_eligible_target"})
     monkeypatch.setattr(run_agent, "buy_work_orders", lambda *args: {"status": "no_affordable_order"})
     monkeypatch.setattr(run_agent, "_house_log", lambda *args, **kwargs: None)
@@ -962,7 +966,7 @@ def test_he_talks_to_nyx_once_a_visit_until_the_mirror_can_be_turned(rig, monkey
     vars(rig.args).update(max_minutes=2, max_episodes=0, rooms=1, runs=1, seed=0)
 
     assert run_agent._loop(rig.args, Bridge(), rec, None, None, None) == 0
-    assert order == ["NPC_Nyx_01", "mirror"] + ["NPC_Nyx_01"] * (not offered) + ["mirror"]
+    assert order == ["NPC_Nyx_01", "mirror", None if offered else "NPC_Nyx_01", "mirror"]
 
 
 @pytest.mark.parametrize("interruption", ["brief", "resume", "stop", "exit", "revive-freeze"])
