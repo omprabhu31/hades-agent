@@ -1,3 +1,4 @@
+import sys
 from contextlib import contextmanager
 from copy import deepcopy
 from types import SimpleNamespace
@@ -198,3 +199,34 @@ def test_nectar_must_be_drawn_at_the_press(monkeypatch):
     gift, _ = hall.run()
     assert gift["status"] == "nectar_count_unavailable"
     assert not any(press[0] == "gift" for press in hall.inputs)
+
+
+def test_a_loading_frame_at_the_start_ends_the_stop(monkeypatch):
+    hall = Hall(monkeypatch, [npc()])
+    monkeypatch.setattr(hall, "policy_obs", lambda: None)
+    gift, talk = hall.run()
+    assert gift["status"] == talk["status"] == "house_unavailable" and not hall.inputs
+
+
+def _change_at_the_press(monkeypatch, hall, act, change):
+    """The offer changes while the last check before the press waits for the stream."""
+    def safe():
+        if sys._getframe(1).f_code.co_name == act:
+            change(hall.rows[0])
+    monkeypatch.setattr(company, "_safety", lambda macro: safe)
+
+
+def test_an_offer_that_turns_into_ambrosia_is_not_pressed(monkeypatch):
+    hall = Hall(monkeypatch, [npc(talk=False)])
+    _change_at_the_press(monkeypatch, hall, "give", lambda row: row.update(giftPrompt=AMBROSIA))
+    gift, _ = hall.run()
+    assert gift["status"] == "offer_changed"
+    assert not any(press[0] == "gift" for press in hall.inputs)
+
+
+def test_a_talk_prompt_that_goes_away_is_not_pressed(monkeypatch):
+    hall = Hall(monkeypatch, [npc(gift=None)])
+    _change_at_the_press(monkeypatch, hall, "converse", lambda row: row.update(talkPrompt=False))
+    _, talk = hall.run()
+    assert talk["status"] == "prompt_changed"
+    assert not any(press[0] == "interact" for press in hall.inputs)

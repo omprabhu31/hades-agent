@@ -75,7 +75,8 @@ def play(rig, monkeypatch, tmp_path):
         monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
             _input_stop=lambda deadline: nullcontext(deadline), walk_to=lambda *a, **k: False,
             new_visit=lambda: None, reset_boon_rerolls=lambda: setattr(game, "reroll_presses", 0), pause_shop_budget=lambda _: None, hero_xy=lambda: (0, 0),
-            walk_with_detours=lambda *a, **k: game.log.append("exit walk") or True, interact=press))
+            walk_with_detours=lambda *a, **k: game.log.append("exit walk") or True, interact=press,
+            click_ui=getattr(game, "click_ui", None)))
         rec = SimpleNamespace(dir=tmp_path, start_capture=lambda: None, poll=lambda: None,
                               start_visit=lambda _: None, end_visit=lambda: None,
                               cut_clip=lambda: on_cut(game) if on_cut else None)
@@ -269,3 +270,39 @@ def test_a_door_that_never_opens_gets_two_errands_and_then_the_watchdog(play, mo
     play(game)
     assert seen == ["enter", "enter"]
     assert '"event": "stall"' in (tmp_path / "stalls.jsonl").read_text()
+
+
+def test_a_choice_in_the_hall_without_reported_buttons_does_not_end_the_session(play, monkeypatch, rig):
+    game = Courtyard()
+    game.map, game.dialogue, clicks = "DeathArea", False, []
+    yard = game.policy_obs
+
+    def policy_obs():
+        obs = yard()
+        if not game.left and game.map == "DeathArea":
+            obs["house"] = {"map": "DeathArea", "exits": []}
+            obs["room"]["name"] = "DeathArea"
+            if game.dialogue:
+                obs.update(screens=["Dialog"], houseDialogueChoosing=True)
+        return obs
+
+    def visit(self, macro, bridge, visits, *, record, **_):
+        visits.record("company", True)
+        game.dialogue = True
+        record(gift={"status": "no_eligible_target"})
+        record(talk={"status": "dialogue_open"})
+
+    def click_ui(x, y, *, ready=None):
+        if ready is not None and not ready(game.policy_obs()):
+            return False
+        clicks.append((x, y))
+        if (x, y) != (1150, 850):  # only a choice closes it
+            game.dialogue, game.map = False, "RoomPreRun"
+        return True
+
+    game.policy_obs, game.click_ui = policy_obs, click_ui
+    monkeypatch.setattr(run_agent.HallCompany, "visit", visit)
+    monkeypatch.setattr(run_agent, "buy_work_orders", lambda *a: {"status": "none"})
+    log, _ = play(game)
+    assert log[-1] == ("press", SWORD) and clicks[-1] != (1150, 850)
+    assert rig.clock.now < 60  # long before the watchdog

@@ -230,7 +230,9 @@ class _Visit:
 
     def gift(self, owned):
         obs = self.bridge.policy_obs() or {}
-        count = (obs.get("house") or {}).get("nectar")
+        if not _world(obs):
+            return {"status": "house_unavailable"}  # a loading frame has no House
+        count = obs["house"].get("nectar")
         if count is not None and count <= NECTAR_RESERVE:
             return {"status": "nectar_reserved", "nectar_before": count}
         equipped = obs["house"].get("equippedKeepsake")
@@ -256,6 +258,11 @@ class _Visit:
             if before - amount < NECTAR_RESERVE:
                 return dict(result, status="nectar_reserved", nectar_before=before), False
             self.safe()
+            # The game takes whatever is offered at the press: Ambrosia too.
+            fresh = self.bridge.policy_obs() or {}
+            if (_nectar_amount(self._active(fresh, row["id"])) != amount
+                    or fresh["house"].get("nectar") != before):
+                return dict(result, status="offer_changed", nectar_before=before), False
             if self.macro.c.tap("gift") is False:
                 return dict(result, status="input_unavailable"), True
 
@@ -303,6 +310,8 @@ class _Visit:
             if not row.get("talkPrompt"):
                 return dict(result, status="nothing_to_say"), False
             self.safe()
+            if not self._active(self.bridge.policy_obs() or {}, row["id"]).get("talkPrompt"):
+                return dict(result, status="prompt_changed"), False
             if self.macro.interact() is False:
                 return dict(result, status="input_unavailable"), True
             if self._wait(_talking, _MENU_TIMEOUT) is None:

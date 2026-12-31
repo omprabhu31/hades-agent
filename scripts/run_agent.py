@@ -124,6 +124,7 @@ DOOR_EXIT_MOVE = 5.0  # world units, above small position changes while settling
 DOOR_PRESS_WAIT_S = 15.0  # full wait when there is no early refusal evidence
 DOOR_REFUSAL_STOP_S = MAX_DOOR_FAILURES * DOOR_PRESS_WAIT_S  # preserve the old 90 s window
 REUNION_WAIT_S = 30.0  # in the Hall after the boat, for the family's dialogue to open
+HALL_TALK_GRACE_S = 10.0  # no click could be sent in a dialogue of the Hall for so long: the usual clicks
 HADES_OUTRO_WAIT_S = 60.0  # the narrated outro (about 33 s) and the death (about 13 s) before the House
 DOOR_LOAD_WAIT_S = 60.0  # once a LoadScreen shows, wait this long for the next room before carrying on
 CLIP_FAILED = 4  # exit status: a run that requires clips (evaluation, PPO) has an episode without a good one
@@ -708,6 +709,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
     visits = HouseVisits()  # once-per-visit gift, Mirror and rack actions (review 016)
     known_keepsakes = None  # from the last rack survey; gifting waits for one (task 013)
     hall_company = HallCompany()
+    hall_talk = 0.0, 0.0  # in a dialogue of the Hall: when a click was last sent, and last seen
     mirror_survey = {}  # "swaps": whether the Mirror offers second sides (263)
     sword_rank = None  # Learned only from the drawn aspect screen.
     broker_blood_pending = False  # Recheck the sword menu after a confirmed Blood purchase.
@@ -1573,9 +1575,15 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     if response == "dialog":
                         if name == HALL and visits.used("company"):
                             # Finish any native scene still open after the optional stop.
-                            advance_hall_dialogue(macro, o)
-                            time.sleep(0.2)
-                            continue
+                            now = time.monotonic()
+                            if advance_hall_dialogue(macro, o) or now - hall_talk[1] > 2 * HALL_TALK_GRACE_S:
+                                hall_talk = now, now
+                            hall_talk = hall_talk[0], now
+                            if now - hall_talk[0] < HALL_TALK_GRACE_S:
+                                time.sleep(0.2)
+                                continue
+                            # A choice whose buttons are not reported: the usual
+                            # clicks, or the House watchdog would end the session.
                         next_click = dialog_clicks + 1
                         if (not (surface or boat_return) and next_click > DIALOG_CLICKS_BEFORE_CHOICE
                                 and next_click % 2 == 0):
