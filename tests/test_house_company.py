@@ -52,7 +52,7 @@ class Hall:
         return {"house": {"map": "DeathArea", "characters": [] if self.dialogue else deepcopy(self.rows),
                           "nectar": None if self.dialogue else self.nectar},
                 "screen": "InGameUI", "screens": ["Dialog"] if self.dialogue else [],
-                "view": {"x": self.x, "y": self.y, "halfWidth": 960, "halfHeight": 540},
+                "view": {"x": self.x, "y": self.y, "halfWidth": 1101, "halfHeight": 619},
                 "hero": {"x": self.x, "y": self.y},
                 "houseDialogueChoices": self.choices if self.dialogue == "talk" else []}
 
