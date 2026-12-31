@@ -1,6 +1,6 @@
 # 408: to a cure pool past axes whose plate somebody stands on
-Status: IN PROGRESS
-Owner: Codex (implementation), Claude (lead)
+Status: IN REVIEW
+Owner: Codex (measurement), Claude (lead, the change)
 ## Goal
 Poisoned, he reaches a full cure pool in the Styx's axe rooms also while a brute stands about on their plate, and is not hit by the axes for it.
 ## What happened
@@ -59,3 +59,16 @@ There is no policy or navigator change and no changed order to attribute to this
 - `-m pytest -q -p no:cacheprovider tests/test_resting_axes.py` with the Styx geometry: 22 passed.
 - `-m pyflakes scripts agent`: clean.
 - No live check is due for this report-only result. For a future candidate, first show a sustained way to an eligible pool during an affected poison spell, with both plates accounted for by visible cues. Then apply handoff 250's live marks to the affected opportunities: pass if at least half of the doses with an eligible pool within 900 and a way end at a pool, with at most one axe hit in ten plate rooms. Revert if those marks fail over that same sample, or if a hit is traced to a sweep the new rule removed. The geometry outside the 160-unit guard and the trigger identities behind the unexplained swings remain unverified.
+
+## The lead's change after that
+Codex's finding stands: no rule can tell from the plate that the axes will not swing. What the same records do give is how seldom they do: 39 swings in 3,346 s of these rooms, 7 of them in the 334 s in which he was poisoned (`runtime/analysis/408/rate.py`), and five hits on him in 37 visits, 30 HP each. A crossing takes some 2 s, so even if every swing caught him it would cost about 1.3 HP on average; poison takes 8 a second and more, and 114 in the spell of live149.
+- `walkgraph._axes_rest`: while he is poisoned, axes that wait for a plate count as hanging still, whoever stands on it and whenever they last swung. The plates keep their circle; axes without a plate stay as they are. It needs no memory and reads only his own poison, which the HUD shows, so the policy and the navigator agree.
+- Tests: the rule, its two exceptions, and a way to a pool while they swing. The test for a new plan when the zones change now shuts the way by itself.
+### Checks
+`runtime/analysis/408/poolwalk.py` (the tool of 250 on the cuts: from each start of poison the policy walks by itself for up to 8 s; enemies and swings as recorded, they do not react to him), code before and after, 23 sessions with such rooms since live121, 19 of them with spells:
+- At a pool within 8 s: 72 of 87 spells before, 74 of 87 after. Of the spells whose start is the same in both, four now reach it (live123 3729.4, live132 2059.0, live139 5215.5, live149 4611.0) and one no longer does (live141 2339.5: a way of 570 units in place of 1,320, on which the recorded enemies' dodges push him back). live149 4625.2 takes 1.7 s, before 7.3.
+- An axe swung within 200 units of him in three spells, before in one.
+- The costliest spell of live149 is not helped from its start in this model (4588.2: brutes, not axes).
+So the gain is in few cases, those in which the room is shut; elsewhere it makes no difference on average.
+### Live check
+Rooms with a plate, `runtime/analysis/408/cut.py` and `324/check_live.py`: every hit by `AxeTrapWeapon` while poisoned or within 1 s after. Over ten such rooms with poison: revert at three such hits. Pass at one or none, with no spell of over 40 HP in which trap zones shut the way (`397/noway.py`).

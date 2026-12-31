@@ -88,7 +88,8 @@ def _axes_rest(obs: dict, traps: list[dict]) -> bool:
     Swings, enemies and a pressed plate out of the picture say nothing: some
     callers pass the bridge's rows, which have them too. An axe of which any
     part can be in the picture counts, so its sweep stays guarded there. That
-    a plate stands in the room is part of the map, like every zone here."""
+    a plate stands in the room is part of the map, like every zone here.
+    While he is poisoned they count as hanging still, whatever they do."""
     from agent.env.camera_view import out_of_picture  # local, as above
     from agent.env.lightning import cue_box, in_box, picture
     hero, shown = obs.get("hero") or {}, picture(obs.get("view"))
@@ -100,7 +101,14 @@ def _axes_rest(obs: dict, traps: list[dict]) -> bool:
         return not out_of_picture(shown, unit) if shown else box is None or in_box(box, (unit["x"], unit["y"]))
 
     plates = [unit for unit in parts if unit["name"] == "AxeTrapTrigger" and not (unit.get("disabled") and seen(unit))]
-    if not plates or any(unit.get("firedAgo") is not None and seen(unit) for unit in parts):
+    if not plates:
+        return False
+    if hero.get("poisoned"):
+        # Their circles shut him off from the cure pools while brutes stand about on the plate
+        # (live149: 114 HP). A swing takes 30, once in 48 s of poison in such rooms; poison
+        # takes 8 a second and more (handoff 408).
+        return True
+    if any(unit.get("firedAgo") is not None and seen(unit) for unit in parts):
         return False
     feet = [unit for unit in (hero, *(obs.get("enemies") or ()))
             if unit.get("x") is not None and unit.get("y") is not None and not unit.get("lastSeen") and seen(unit)]

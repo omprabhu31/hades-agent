@@ -9,7 +9,7 @@ from agent.env.actions import DASH, IDLE
 from agent.env.navigation import combat_direction
 from agent.macro import planner
 from agent.macro.walkgraph import AXE_SWEEP, PLATE_TRIGGER, trap_zones
-from agent.policy import HeuristicPolicy
+from agent.policy import HeuristicPolicy, heuristic
 
 PLATE = {"id": 1, "name": "AxeTrapTrigger", "x": 0.0, "y": 0.0, "disabled": False}
 AXE = {"id": 2, "name": "AxeTrap", "x": 500.0, "y": 0.0, "disabled": False}
@@ -36,6 +36,16 @@ def test_an_axe_counts_unless_it_waits_for_its_plate(traps, zones):
 ])
 def test_somebody_at_the_plate_sets_the_axes_off(who, swings):
     assert (AXE_ZONE in trap_zones({"traps": [PLATE, AXE], **who})) == swings
+
+
+@pytest.mark.parametrize("poisoned", [False, True])
+def test_poisoned_he_takes_his_chance_with_axes_on_a_plate(poisoned):
+    """Not with those that swing by themselves, nor with the plate (handoff 408)."""
+    hero, brute = {"x": 300.0, "y": 0.0, "poisoned": poisoned}, {"id": 7, "x": 60.0, "y": 60.0}
+    for traps, enemies in (([PLATE, AXE], [brute]), ([PLATE, {**AXE, "firedAgo": 0.4}], [])):
+        zones = trap_zones({"hero": hero, "enemies": enemies, "traps": traps})
+        assert PLATE_ZONE in zones and (AXE_ZONE in zones) is not poisoned
+    assert trap_zones({"hero": hero, "traps": [AXE]}) == [AXE_ZONE]
 
 
 def test_a_swing_at_the_edge_of_the_picture_keeps_its_sweep():
@@ -165,11 +175,21 @@ def test_he_goes_only_to_a_pool_he_has_seen():
     assert order(policy, open_room(850)) == (1, IDLE)  # he remembers it
 
 
-def test_the_way_is_planned_anew_when_the_axes_start_or_stop(geometry):
-    policy, at = having_seen_the_pools(), (10434.4, 11744.6)
+def test_the_way_is_planned_anew_when_the_axes_start_or_stop(geometry, monkeypatch):
+    policy, at, shut = having_seen_the_pools(), (10434.4, 11744.6), []
+    plain = heuristic.walkgraph.trap_zones
+    monkeypatch.setattr(heuristic.walkgraph, "trap_zones", lambda obs: [*plain(obs), *shut])
     policy.act(styx(at))
     assert policy._pool_route[1]
-    policy.act(styx(at, fired=0.1))
-    assert policy._pools_left and not policy._pool_route[1]  # no way while they swing
+    shut += [(axe["x"], axe["y"], AXE_SWEEP) for axe in styx(at)["traps"] if axe["name"] == "AxeTrap"]
     policy.act(styx(at))
+    assert policy._pools_left and not policy._pool_route[1]  # no way through their circles
+    shut.clear()
+    policy.act(styx(at))
+    assert policy._pool_route[1] and not policy._pools_left
+
+
+def test_poisoned_he_has_a_way_to_a_pool_while_they_swing(geometry):
+    policy, at = having_seen_the_pools(), (10434.4, 11744.6)
+    policy.act(styx(at, fired=0.1))
     assert policy._pool_route[1] and not policy._pools_left
