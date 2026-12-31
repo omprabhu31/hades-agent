@@ -364,3 +364,72 @@ def test_a_stone_gone_before_he_gets_there_is_given_up():
     crystals = known(start)
     assert way(crystals, 0.0, start, stones=[(stone, 20.0)])[0] == "fetch"
     assert way(crystals, 18.0, start, stones=[(stone, 2.0)])[0] == "hide"
+
+
+def brimstone(at, crystals, *, others=(), rule=True, **more):
+    game = Game(at, [*crystals, *others], **more)
+    game.names = {k: "HeavyRanged" if k <= len(crystals) else "LightRanged" for k in range(1, len(game.crystals) + 1)}
+    if not rule:
+        game.policy._past_the_floor = lambda obs, hud, position, targets, enemies, target, *_: (target, None)
+    see = game.obs
+    game.obs = lambda: {**see(), "room": {**see()["room"], "name": "A_Combat03", "depth": 2}}
+    return game
+
+
+@MIRRORS
+@pytest.mark.parametrize("others", [(), [(3000, 700)]])
+def test_he_walks_to_where_a_throw_gets_to_a_brimstone_off_his_floor(mirror, others):
+    """As in live148, where it hung over the river behind a rail and he had three stones (handoff 404)."""
+    behind = 1550, 215
+    game = brimstone(behind, [FAR], grid=PILLAR, mirror=mirror, ammo=3, others=others)
+    assert game.play(40, lambda game, move, button: button == CAST) is not None
+    assert PILLAR.attack_clear(game.at, FAR)
+
+
+@MIRRORS
+def test_without_a_stone_he_goes_for_another_enemy_instead(mirror):
+    old, game = (brimstone((1550, 60), [FAR], others=[(2350, 400)], mirror=mirror, rule=rule) for rule in (False, True))
+    near = lambda game, *_: math.dist(game.at, (2350, 400)) < 300
+    assert old.play(40, near) is None and game.play(40, near) is not None
+
+
+def test_nor_for_one_he_does_not_see():
+    """The Witch is out of the picture: he does not know of her, and gets out of the beam."""
+    game = brimstone((1550, 60), [FAR], others=[(2900, 400)])
+    game.play(40)
+    assert math.dist(game.at, FAR) > 950
+
+
+def test_the_last_brimstone_off_his_floor_and_no_stone_he_fetches_one():
+    game = brimstone((1550, 60), [FAR], stones=[(650, 350)])
+    assert game.play(60, lambda game, *_: math.dist(game.at, (650, 350)) <= PICKUP_REACH) is not None
+
+
+@pytest.mark.parametrize("ammo", [0, 2])
+@pytest.mark.parametrize("place", [(1550, 400), (1550, -60)])
+def test_nothing_changes_for_a_brimstone_he_can_swing_at(ammo, place):
+    old, game = (brimstone((2300, 400), [place], others=[(3000, 700)], ammo=ammo, rule=rule) for rule in (False, True))
+    for _ in range(15):
+        acts = []
+        for one in (old, game):
+            one.play(1, lambda game, *act: acts.append(act))
+        assert acts[0] == acts[1]
+
+
+def test_nothing_changes_without_a_map_that_fits(monkeypatch):
+    monkeypatch.setattr(CombatApproach, "terrain_view", lambda self, obs: (("room", 1), ROOM, (False, None)))
+    game = brimstone((1550, 60), [FAR], ammo=2)
+    target = (326, 0, -320, {"name": "HeavyRanged", "id": 1, "x": FAR[0], "y": FAR[1]})
+    assert game.policy._past_the_floor(game.obs(), {"castAmmo": 2}, (1550, 60), [target], [target], target, 0, []) == (target, None)
+
+
+def test_a_map_with_a_hole_is_flooded_once_a_visit(monkeypatch):
+    """That of RoomOpening has one: 0.1 s at every look."""
+    floods = []
+    monkeypatch.setattr(far_crystals.styx, "reachable_cells",
+                        lambda *_: floods.append(1) or range(far_crystals.styx.MAX_FLOOD_CELLS))
+    rule = FarCrystals()
+    assert not any(rule.off_floor("visit", ROOM, (1550, 60), FAR) for _ in range(5))
+    assert len(floods) == 1
+    rule.off_floor("another", ROOM, (1550, 60), FAR)
+    assert len(floods) == 2

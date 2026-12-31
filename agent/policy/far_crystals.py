@@ -37,6 +37,7 @@ class FarCrystals:
     def __init__(self):
         self._visit = self._grid = None
         self._floor: frozenset = frozenset()
+        self._leaks = False  # the map has a hole: no floor to be had, and finding that out takes 0.1 s
         self._known: dict = {}  # what the walls do between a cell and a crystal
         self._goal = None  # (what for, cell)
         self._walk = None  # least way left, when that was, when he was last asked
@@ -50,6 +51,11 @@ class FarCrystals:
             return False
         self._stand(visit, grid, start)
         return bool(self._floor) and not any(self._around(place, SWORD) for _, place in enemies)
+
+    def off_floor(self, visit, grid, start, place) -> bool:
+        """Whether the ordinary approach finds no place on his floor to swing at `place` from (handoff 404)."""
+        self._stand(visit, grid, start)
+        return bool(self._floor) and not any(self.line(cell, place) for cell in self._around(place, APPROACH))
 
     def goal(self, visit, grid, start, places, nearest):
         """Which of several crystals to go for ({its id: place}): one he can swing at from his
@@ -68,7 +74,7 @@ class FarCrystals:
         if visit != self._visit or grid is not self._grid:
             self.__init__()
             self._visit, self._grid = visit, grid
-        if self._cell(start) is None:
+        if not self._leaks and self._cell(start) is None:
             self._floor = self._joined(start)
 
     def _joined(self, start):
@@ -82,6 +88,7 @@ class FarCrystals:
             if cell not in best:
                 cells = frozenset(styx.reachable_cells(self._grid.cells, planner.centre(cell)))
                 if len(cells) >= styx.MAX_FLOOD_CELLS:  # the map leaks
+                    self._leaks = True
                     return frozenset()
                 best = max(best, cells, key=len)
                 if len(best) >= SCRAP:
