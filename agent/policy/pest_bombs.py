@@ -173,8 +173,10 @@ class PestBombs:
         """Whether any is still to come down; with `visit`, in that room."""
         return visit in (None, self._visit) and any(now < bomb.latest for bomb in self._bombs)
 
-    def strikes(self, now, way, until, shielded=None, early=0.0) -> int:
-        """Bombs that come down on him within `until` seconds if he goes `way(seconds from now)`;
+    def strikes(self, now, way, until, shielded=None, early=0.0) -> float:
+        """Bombs that come down on him within `until` seconds if he goes `way(seconds from now)`. One whose
+        time he does not know counts by the share of that time in which it would hit him: once it may come
+        at any moment no way out is safe, but the shorter one is better than staying (handoff 402);
         `early`: or would, if they came down up to so much sooner, or half as much later."""
         def struck(place, left):
             if shielded and shielded[0] <= left <= shielded[1]:
@@ -188,5 +190,5 @@ class PestBombs:
             if first > last or bomb.latest <= now:
                 continue
             steps = math.ceil((last - first) / 0.1)  # of the time in which it may come down
-            hits += any(struck(bomb.place, first + (last - first) * k / max(steps, 1)) for k in range(steps + 1))
+            hits += sum(struck(bomb.place, first + (last - first) * k / max(steps, 1)) for k in range(steps + 1)) / (steps + 1)
         return hits

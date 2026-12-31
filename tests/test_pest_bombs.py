@@ -7,6 +7,7 @@ from agent.env.actions import ATTACK, CAST, DASH, IDLE, SPECIAL
 from agent.env.lightning import visible_lightning
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
+from agent.policy.heuristic import _BOMB_POISON, _BOMB_POISONED, _PuddleZone
 from agent.policy.pest_bombs import AIMED, BARREL, HALF_X, HALF_Y, LATEST, SOONEST, Bomb, PestBombs, flight
 
 VISIT = ("D_Nowhere", 46)
@@ -99,10 +100,13 @@ def test_a_ring_without_a_throw_may_come_down_at_any_time_of_the_window():
     def leaves(when):
         return lambda at: (0.0, 0.0) if at < when else (0.0, HALF_Y + 1)
 
-    assert bombs.strikes(1.0, leaves(SOONEST - 0.21), 3) == 0 and bombs.strikes(1.0, leaves(SOONEST - 0.19), 3) == 1
-    assert bombs.strikes(1.0, lambda at: (0.0, HALF_Y + 1) if at < LATEST - 0.21 else (0.0, 0.0), 3) == 1
+    assert bombs.strikes(1.0, leaves(SOONEST - 0.21), 3) == 0 and 0 < bombs.strikes(1.0, leaves(SOONEST - 0.19), 3) < 0.1
+    assert bombs.strikes(1.0, lambda at: (0.0, HALF_Y + 1) if at < LATEST - 0.21 else (0.0, 0.0), 3) > 0
+    # He does not know when: it counts by the share of the time in which it would hit him (handoff 402).
+    shares = [bombs.strikes(1.0, leaves(when), 3) for when in (1.2, 1.6, 2.0, 3.0)]
+    assert shares == sorted(shares) and shares[-1] == 1 and 0.3 < shares[1] < 0.4
     # A dash's immunity covers a part of the window only.
-    assert bombs.strikes(1.0, still, 3, (SOONEST - 0.2, SOONEST + 0.04)) == 1
+    assert 0.8 < bombs.strikes(1.0, still, 3, (SOONEST - 0.2, SOONEST + 0.04)) < 1
     assert bombs.strikes(1.0, still, 3, (0.0, 3.0)) == 0
     assert bombs.live(1.0 + LATEST - 0.21) and not bombs.live(1.0 + LATEST - 0.19)
 
@@ -426,7 +430,7 @@ def test_a_long_throw_is_still_awaited_after_the_usual_time():
     bombs = PestBombs()
     for look in range(1, 26):
         seen(bombs, 0.1 * look, *([((0.0, 0.0), 0.0)] if look >= 2 else []))
-    assert bombs.strikes(2.5, lambda at: (400.0, 0.0) if at < 0.3 else (0.0, 0.0), 1.0) == 1
+    assert bombs.strikes(2.5, lambda at: (400.0, 0.0) if at < 0.3 else (0.0, 0.0), 1.0) > 0
 
 
 def test_he_does_not_dash_out_of_a_beam_under_a_bomb(monkeypatch):
@@ -579,6 +583,30 @@ def test_one_bomb_does_not_drive_him_into_another_attack():
     policy = HeuristicPolicy()
     obs, position = under(policy, (0.0, 0.0), 0.6)
     assert policy._out_of_marks(obs, position, 0, IDLE, policy._pest_bombs, 1, 1, lambda move: True, 0.2, refused=2)[0]
+
+
+def in_poison(soonest, latest, puddle, *, poisoned, dash=True):
+    """What he makes of a bomb on him, beside a puddle that `check_walk` lets no heading pass."""
+    policy = HeuristicPolicy()
+    obs, position = under(policy, (0.0, 0.0), 1.0)
+    now, bomb = policy._game_now, policy._pest_bombs._bombs[0]
+    bomb.soonest, bomb.latest = now + soonest, now + latest
+    if not dash:
+        policy._dash_at, policy._dash_wait = now, 9
+    return policy._out_of_marks(
+        obs, position, 0, IDLE, policy._pest_bombs, 0.5, 1, lambda move: False, 0.2, refused=2,
+        spills=[_PuddleZone(puddle, 185.0, y_scale=0.5)], spilt=_BOMB_POISONED if poisoned else _BOMB_POISON)
+
+
+def test_beside_a_puddle_he_does_not_wait_for_the_bomb():
+    # live146, D_Combat06: six bombs, 150 HP. A puddle beside him barred every heading and weighed two bombs, and
+    # once the bomb could come at any moment all ways seemed the same: he stood in the ring until it came down.
+    assert in_poison(0.9, 2.6, (-190.0, 0.0), poisoned=False)[1] == DASH  # over it
+    for soonest, latest in ((0.0, 1.7), (-0.5, 1.2), (-0.9, 0.8)):
+        assert in_poison(soonest, latest, (0.0, 0.0), poisoned=False)[1] == DASH
+        assert in_poison(soonest, latest, (0.0, 0.0), poisoned=True, dash=False)[0]  # one more dose costs little
+    # Any other attack still weighs two bombs, and so does what is on the ground beside the puddle's way.
+    assert in_poison(0.9, 2.6, (5000.0, 0.0), poisoned=False, dash=False) == (0, IDLE)
 
 
 def test_the_hold_after_a_dash_through_a_bomb_ends_with_the_decision():

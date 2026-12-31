@@ -88,3 +88,16 @@ def test_place_and_time_of_a_failure_are_forgotten_together():
     assert set(policy._ranged_stall_times) == set(policy._ranged_stall_origins) != set()
     policy._clear_stuck_route()
     assert not policy._ranged_stall_origins and not policy._ranged_stall_times
+
+
+def test_a_cast_that_holds_him_closes_no_heading():
+    # live146, D_Combat06: three casts in half a second, four headings of open floor given up for 3 s, two bombs (handoff 402).
+    def failed(casts):
+        obs, policy = _scene("B_Combat09"), HeuristicPolicy()
+        for tick in range(5):
+            _step(policy, obs, tick)
+            if casts:
+                policy._cast_at, policy._was_rooted = policy._game_now, True
+                policy._root_since = max(policy._root_since, policy._game_now - 0.1 * tick)
+        return policy._failed_moves
+    assert failed(False) and not failed(True)
