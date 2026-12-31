@@ -1,5 +1,5 @@
 # 399: Crush Shot at Theseus' shield
-Status: IN PROGRESS (built by the lead; both reviews taken)
+Status: DONE, built by the lead, reviewed by a Claude session and by Codex (taken); live check open
 Owner: Claude (lead)
 ## Goal
 Against Theseus alone he spends his time on blows that land, not on casts that burst on the shield or short of him.
