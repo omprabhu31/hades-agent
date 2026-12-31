@@ -26,7 +26,8 @@ def test_close_reappearance_releases_sword_then_dashes():
     policy = HeuristicPolicy(infer_stalls=False)
     act(policy, 500)
     act(policy)
-    assert act(policy, -100)[:2] == (1, IDLE)  # immediately walk away, with no swing
+    act(policy, -100)  # he is only fading in: no answer yet
+    assert act(policy, -100)[:2] == (1, IDLE)  # walk away, with no swing
     move, button, _ = act(policy, -100)
     assert move and button == DASH
     assert act(policy, -100)[:2] == (0, IDLE)  # keep dash invulnerability
@@ -37,8 +38,48 @@ def test_close_reappearance_releases_sword_then_dashes():
 def test_jump_between_decisions_is_also_visible():
     policy = HeuristicPolicy(infer_stalls=False)
     act(policy, 500)
+    act(policy, -100)
     assert act(policy, -100)[:2] == (1, IDLE)
     assert act(policy, -100)[1] == DASH
+
+
+def test_a_look_without_him_where_he_stands_is_no_return():
+    for x in (-100, -500):
+        policy, control = HeuristicPolicy(infer_stalls=False), HeuristicPolicy(infer_stalls=False)
+        act(policy, x), act(control, x)
+        act(policy), act(control, x)
+        for _ in range(4):
+            act(policy, x), act(control, x)
+            assert policy._assassin_tells.began is None and policy._assassin_tells.volley is None
+
+
+def test_his_lunge_is_not_a_second_return():
+    policy = HeuristicPolicy(infer_stalls=False)
+    act(policy, 500)
+    act(policy, -190)
+    began = policy._assassin_tells.began
+    for x in (-190, -190, -30, 120):  # the stab carries him past the hero
+        act(policy, x)
+    assert policy._assassin_tells.close_at == began and policy._assassin_tells.began == began
+    assert ATTACK in [act(policy, 120)[1] for _ in range(4)]
+
+
+def test_a_stall_forgets_where_he_was():
+    policy = HeuristicPolicy(infer_stalls=False)
+    act(policy, 500)
+    act(policy, -100, frames=6)
+    assert policy._assassin_tells.began is None
+
+
+def test_the_dart_walk_ends_with_the_volley():
+    policy = HeuristicPolicy(infer_stalls=False)
+    act(policy, -500)
+    act(policy)
+    act(policy, 600)
+    volley = policy._assassin_tells.volley
+    assert volley.active(volley.began + 1.2) and not volley.active(volley.began + 1.3)
+    volley.fired = volley.began + 0.4
+    assert volley.active(volley.fired + 0.8) and not volley.active(volley.fired + 0.9)
 
 
 def test_offscreen_row_supplies_no_position_or_trigger():
@@ -65,6 +106,7 @@ def test_blocked_dash_keeps_the_guarded_walk(monkeypatch):
     monkeypatch.setattr(policy, "_safe_dash", lambda *args, **kwargs: 0)
     act(policy, 500)
     act(policy)
+    act(policy, -100)
     assert act(policy, -100)[:2] == (1, IDLE)
     assert act(policy, -100)[:2] == (1, IDLE)
 

@@ -14,11 +14,15 @@ _DISTANT = 300.0
 _TRACK_FOR = 0.65
 _MAX_STEP = 0.20
 _JUMP = 100.0
-# Let go of the sword on recognition. The first contact in the recorded
-# stabs was about three decisions away, so dash on the next decision.
-DASH_AFTER = 0.08
-DASH_UNTIL = 0.22
-ANSWER_FOR = 0.40
+# He takes 0.2 s to fade in, so nobody answers the first look. The blade is
+# out from about 0.35 to 0.55 s after his return, and a dash protects from
+# 0.05 to 0.29 s after its press: pressed later it covers more of that.
+ANSWER_AFTER = 0.08
+DASH_AFTER = 0.18
+DASH_UNTIL = 0.32
+ANSWER_FOR = 0.55
+# His stab carries him on. That is no second return: his attacks are 1.4 s apart or more.
+_SAME_STAB = 1.0
 # The far corners of the blade reach about 233 units from its owner.
 CLEAR_LANDING = 270.0
 # The three darts are launched 0.2 s apart and each waits 0.1 s before
@@ -51,6 +55,7 @@ class AssassinTells:
         self.last = None
         self.previous_at = -math.inf
         self.began = None
+        self.close_at = -math.inf
         self.dashed = False
         self.volley = None
 
@@ -75,10 +80,14 @@ class AssassinTells:
                 self.volley.firing_look = hero
         if last is not None and last[0] == ident and now - last[2] <= _TRACK_FOR:
             missing = last[2] < before
-            jumped = math.dist(last[1], place) > max(_JUMP, 900 * (now - before))
-            if (missing or jumped) and drawn_before(last[1]):
-                distance = math.dist(place, hero)
+            moved = math.dist(last[1], place)  # a row can fail for one look while he stands
+            jumped = moved > max(_JUMP, 900 * (now - before))
+            distance = math.dist(place, hero)
+            lunge = distance <= _CLOSE and now - self.close_at < _SAME_STAB
+            if (moved > _JUMP and missing or jumped) and not lunge and drawn_before(last[1]):
                 self.began = now if distance <= _CLOSE else None
+                if distance <= _CLOSE:
+                    self.close_at = now
                 self.dashed = False
                 self.volley = None
                 if distance >= _DISTANT:
@@ -86,6 +95,6 @@ class AssassinTells:
                     self.volley = Volley(now, across)
 
     def age(self, now):
-        if self.began is None or now - self.began >= ANSWER_FOR:
+        if self.began is None or not ANSWER_AFTER <= now - self.began < ANSWER_FOR:
             return None
         return now - self.began

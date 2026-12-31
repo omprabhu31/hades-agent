@@ -76,3 +76,32 @@ The dart rule added 492 changed decisions over the stab-only policy, for 569 com
 Locked `-m pytest -q tests/test_assassin.py tests/test_theseus_spin.py` passed 105 tests. Disabling the dart answer made its three new tests fail, with the five stab tests passing. Locked `-m pyflakes scripts agent tests/test_assassin.py` and `git diff --check` were clean. No live tests were run. `replay_darts.py` and `darts_check.py` reproduce the decision and approach comparisons from the private cuts.
 
 Extend the earlier live gate with the first 25 dart volleys, counting all damage events attributed to their darts. Pass the dart criterion at 25 or fewer hits (at most 1.00 per volley, against 1.54 before). Use the earlier matched fight-time, clear, total HP and stab gates as well. If the dart criterion, total HP or fight-time gate fails, check the side choice, stalls, casts and roots in the recording. Revert the dart follow-up if the loss or lack of improvement is attributable to it. The stab gate still applies independently.
+
+### After the first review (lead)
+
+The first review (a Claude session) said merge after fixes. Taken:
+
+- **Later answer to the stab.** The boss's row returns as his fade-in begins (0.2 s long), and the first version let go of the sword on that very look. Now the first 0.08 s get no answer, and the dash comes 0.18 to 0.32 s after the return, not 0.08 to 0.22. That is nearer to what a person can do, and it covers the blade better. Of the 22 recorded stab hits 18 had a dash before contact in both versions:
+
+| Protection after the press | First contact inside, before and now | Blade's whole time inside, before and now |
+|---|---|---|
+| 0.05 to 0.29 s | 18, 16 | 0, 7 |
+| 0.08 to 0.24 s | 13, 15 | 0, 0 |
+
+  This counts protection only, not the way he gains.
+- **A return needs a move** of more than 100 units; one look without his row while he stands is none.
+- **His own lunge is no second return:** no new close cue within 1 s of the last.
+- Four new tests (these two, a stall, the end of a volley); 12 in all.
+
+**The dart figures above are too kind.** The review ran the same model on the old decisions of live140 and live144, where it should give back their 62 hits:
+
+| Model | Old decisions | New decisions |
+|---|---:|---:|
+| 540 units/s, no roots | 41 | 5 |
+| 540 units/s, roots and stun | 54 | 15 |
+| 290 units/s, no roots | 54 | 13 |
+| 290 units/s, roots and stun | 59 | 37 |
+
+Only the last row comes near the past. Over all eight fights it leaves 49 of 77 hits, 0.98 a volley, not 11 or 27; with the fixes above it is still 49. Most dart answers last 1.25 to 1.38 s and hold back casts (94 to 48 in the replay; swings 159 to 168).
+
+**Live marks for the darts, in place of the ones above:** 40 volleys: pass at 44 hits or fewer (1.1 a volley), revert at 60 or more (1.5; base 1.54), between them go on to 80. Fight time: base median 21.0 s; revert if eight fights take a quarter longer.
