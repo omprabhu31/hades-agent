@@ -289,3 +289,8 @@ Launch counts deduplicate the attack probe sequence within each session. Matchin
 | ShadeHunkerDownElite | 26 | 2 | 24 | 2 |
 | ShadeSpearTouchdown | 3 | 1 | 2 | 1 |
 | SwarmerMeleeSuperElite | 47 | 5 | 42 | 6 |
+
+### A third review, late (Codex, of the first version 8624fe68, read on 31 December after the merge)
+- *The beam clock depends on whether an unseen enemy's row was sent* (`camera_view.py`: an enemy without a row at the look before counts as having stayed in view, meant for spawns). True of made-up input, but no such case in five sessions' Hades fights nor in all of live145 (`runtime/analysis/400/gaps.py`): a row goes missing only while Hades is invisible, and he is back within 0.17 s of the wind-up's start. The one longer case (live142, 0.73 s into a beam pose) shows him drawn all the time in the clip. No change.
+- *A reckoned launch blocks the real one, or leaves beams that never came*: the first part was mended before the merge (a launch seen up to 0.3 s later replaces it). Open, never seen live: a fan of three taken for eighteen beams if his health passes half while he is out of the picture after the reckoned launch, and beams reckoned for a wind-up that was broken off unseen (they end by themselves after 3.3 s).
+- *The what-if starts at the recorded place*, so decisions changed before the launch are not in it: right; the live check decides.
