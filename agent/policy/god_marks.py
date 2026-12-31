@@ -13,7 +13,7 @@ import math
 from agent.env.lightning import THESEUS_STRIKES, VISIBLE_AGE
 from agent.env.observations import unit_position
 
-EARLY = 0.02  # before the fuse: by 0.017 s at most in 240 strikes of three sessions
+EARLY = 0.02  # before the fuse: by 0.017 s at most in 240 of Poseidon's strikes, 0.0203 in 771 of Athena's
 LATE = 0.02  # after it: by 0.013 s while nothing slows him
 LATE_CHILLED = 0.17  # by 0.148 s with her boons, and by 0.156 to 0.165 s reckoned for a Heroic second slowdown
 SURE = 0.5  # what a mark that may strike him counts at the least (`Marks.strikes`)
