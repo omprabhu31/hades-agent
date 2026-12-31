@@ -1,5 +1,5 @@
 # 389: the story's ending
-Status: IMPLEMENTED, REVIEW PENDING
+Status: DONE (merged; first live visit open)
 Owner: Codex (implementation); reviews: a fresh Claude session and a fresh Codex session
 ## Goal
 The agent plays through the story's ending, once, without ending the session, hanging, or giving the run up, and goes on with the next attempt.

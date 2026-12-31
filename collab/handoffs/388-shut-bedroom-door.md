@@ -1,5 +1,5 @@
 # 388: the bedroom door that stays shut after a win
-Status: IN REVIEW
+Status: DONE (merged; first live visit open)
 Owner: Claude (lead); reviews: a fresh Codex session and a Claude session
 ## Goal
 A story event in the House no longer ends a session.
