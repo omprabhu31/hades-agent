@@ -1106,3 +1106,6 @@
 - 2026-12-31 (lead): 391 closed without a policy change: a third of the small Chariots' blasts come from his own killing blow (368 parked that), and an earlier dash covered one of 37 hits more in a replay.
 - 2026-12-31 (lead): 393 merged after two reviews: a Nectar and a talk on each ordinary House visit. Ten tests of the step it replaced failed in the full suite and now check the new one. Suite 6,846 passed, pyflakes clean.
 - 2026-12-31 (lead): live144 (seed 149, commit a3eec8ea): 90 of 90 fights, no death, Hades beaten twice (12 wins in 17 fights), 3,003 HP.
+- 2026-12-31 (user): free hand for live sessions until the user says stop.
+- 2026-12-31 (lead): 385 passed its live check. 394 (the assassin mini-boss) and 395 (Hades' beams fired from out of the picture) built by Codex and merged, each after two reviews by Claude sessions, Codex being out of usage; the lead's fixes tested, not re-reviewed. Suite 6,871 passed, 10 skipped, 1 xfailed, pyflakes clean.
+- 2026-12-31 (lead): live145 (seed 150, commit 8810a7ad): 86 of 87 fights, 1 death (rat brutes' poison in the Styx), Hades beaten a thirteenth time (13 wins in 18 fights), 3,687 HP. 393's gift and talk worked twice.
