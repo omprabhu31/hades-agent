@@ -295,3 +295,31 @@ def test_with_his_facing_unknown_or_in_a_new_room():
 def fight_blind(boss):
     policy = HeuristicPolicy(infer_stalls=False)
     return [act(policy, boss, bull(900.0, 0.0))[1] for _ in range(2)], policy
+
+
+def cast_at(distance, angle, trait="AphroditeRangedTrait", name="Theseus"):
+    policy = HeuristicPolicy(infer_stalls=False)
+    obs = {"room": {"name": "C_Boss01", "depth": 36, "combat": True}, "hud": {},
+           "enemies": [theseus(distance, angle=angle) | {"name": name}], "elapsed_frames": 2,
+           "hero": {"x": 0.0, "y": 0.0, "angle": 0, "hp": 100, "castAmmo": 1,
+                    "traits": [{"name": trait}] if trait else []},
+           "view": {"x": 0, "y": 0, "halfWidth": 1066, "halfHeight": 600}}
+    return tuple(map(int, policy.act(obs)))
+
+
+@pytest.mark.parametrize("distance, angle, casts", [
+    (380.0, 0.0, True), (380.0, 90.0, True), (420.0, 0.0, False),  # his back, his side, too far
+    (380.0, 180.0, False), (420.0, 180.0, False), (380.0, 110.0, False)])  # the shield
+def test_crush_shot_waits_for_an_open_side_in_reach(distance, angle, casts):
+    """It bursts on the shield or short of him, and its recoil costs the way in (handoff 399)."""
+    move, button, _ = cast_at(distance, angle)
+    assert (button == CAST) == casts
+    if not casts:
+        assert button == IDLE and combat_direction(move - 1)[0] > 0.5  # he closes in meanwhile
+
+
+@pytest.mark.parametrize("angle", [0.0, 180.0])
+@pytest.mark.parametrize("other", [
+    {"trait": None}, {"trait": "ZeusRangedTrait"}, {"trait": "PoseidonRangedTrait"}, {"name": "Minotaur"}])
+def test_other_casts_and_targets_are_as_before(other, angle):
+    assert cast_at(420.0, angle, **other)[1] == CAST
