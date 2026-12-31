@@ -278,7 +278,7 @@ def test_a_shop_screen_is_closed_not_interacted_with():
 
 
 def _run_loop_on(monkeypatch, tmp_path, frames, rec=None, env=None, macro=None, episode_fn=None,
-                 door_attempt_s=None, runs=0, no_fishing=False, no_run_gifts=False):
+                 door_attempt_s=None, runs=0, no_fishing=False, no_run_gifts=False, no_codex=False):
     """Drive scripts.run_agent._loop over a list of (frame, obs) with fakes;
     return the macro calls and the printed lines. The per-attempt door cap is
     lifted unless `door_attempt_s` is given, so the room-window accounting
@@ -356,7 +356,7 @@ def _run_loop_on(monkeypatch, tmp_path, frames, rec=None, env=None, macro=None, 
     monkeypatch.setattr(ra.time, "sleep", lambda s: None)
     monkeypatch.setattr("builtins.print", lambda *a, **k: printed.append(" ".join(map(str, a))))
     args = types.SimpleNamespace(max_minutes=1, rooms=99, runs=runs, speed=1.0, max_episodes=0, seed=0,
-                                 use_special=False, no_fishing=no_fishing, no_run_gifts=no_run_gifts)
+                                 use_special=False, no_fishing=no_fishing, no_run_gifts=no_run_gifts, no_codex=no_codex)
     rec = rec or types.SimpleNamespace(dir=tmp_path, start_visit=lambda room: None, end_visit=lambda: None,
                                        cut_clip=lambda: None, start_capture=lambda: None, poll=lambda: None)
     bridge = Bridge()

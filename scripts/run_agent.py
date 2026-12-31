@@ -46,6 +46,7 @@ from agent.macro.hades_bedroom import HADES_BEDROOM, enter as enter_hades_bedroo
 from agent.macro.house_route import HouseVisits, HudWait, gift_done, hall_way, mirror_done, rack_done, ready_for_action
 from agent.macro.mirror import spend_darkness
 from agent.macro.run_gifts import STORY_GIFT_ROOMS, RunGifts
+from agent.macro import codex_page
 from agent.macro.sword_aspect import MAX_RANK, aspect_pedestal, buy_sword_ranks
 from agent.macro.well import SEEK_SECONDS as WELL_SEEK_S, VISIT_SECONDS as WELL_VISIT_S, buy_at_well, may_visit, seek_well, well_target
 from agent.macro.weapons import (
@@ -303,6 +304,7 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
     p.add_argument("--name", default="heuristic")
     p.add_argument("--no-clips", action="store_true")
     p.add_argument("--no-fishing", action="store_true", help="skip the rod, fishing spots and the House chef")
+    p.add_argument("--no-codex", action="store_true", help="do not open the Codex beside a story character")
     p.add_argument("--no-run-gifts", action="store_true", help="skip Nectar gifts during an escape attempt")
     p.add_argument("--max-episodes", type=int, default=0, help="stop after this many combat episodes (0 = no limit)")
     p.add_argument("--whiff-penalty", type=float, default=0.0,
@@ -718,6 +720,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
     sword_rank = None  # Learned only from the drawn aspect screen.
     fishing_enabled = not getattr(a, "no_fishing", False)
     run_gifts_enabled = not getattr(a, "no_run_gifts", False)
+    codex_enabled = not getattr(a, "no_codex", False)
+    codex_tried = False  # once a visit
     fish_to_turn_in = False  # A catch seen in this session can guide him back to the chef.
     rod_confirmed = False
     broker_blood_pending = False  # Recheck the sword menu after a confirmed Blood purchase.
@@ -968,6 +972,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     fountain_retries = 0
                     well_tried = False
                     visit_since = time.monotonic()
+                    codex_tried = False
                     run_gifts.new_visit()
                     macro.new_visit()
                     if not (room.get("house") or o.get("house")):
@@ -1902,6 +1907,17 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         macro.seek_conversation(exit_door["x"], exit_door["y"])
                     continue
                 if any(d.get("lit") for d in o.get("doors") or []):
+                    if (codex_enabled and not codex_tried and name in STORY_GIFT_ROOMS
+                            and (name, room.get("depth"), runs_started) in tried_npcs and codex_page.may_open(o)):
+                        # The talk is over and he still stands beside them: read their
+                        # page, on which later talks and gifts can wait (409).
+                        codex_tried = True
+                        status = codex_page.read_page(macro)
+                        print("Codex page beside the character:", status, flush=True)
+                        _run_log(rec, "codex", room=name, depth=room.get("depth"), status=status)
+                        if status in ("not_opened", "not_closed"):
+                            codex_enabled = False  # no Codex, or it will not go: not again this session
+                        continue
                     if (fishing_enabled and (o.get("fishing") or {}).get("phase") in ("casting", "reeling")
                             and time.monotonic() < macro.fishing_until):
                         # An interrupted cast can still be on screen when the run resumes.
