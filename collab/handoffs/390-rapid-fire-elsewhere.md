@@ -1,5 +1,5 @@
 # 390: Elite Bow Shades' rapid fire outside the Soul Catcher's room
-Status: DONE, report only
+Status: CLOSED, no policy change (4 of 38 hits in a replay, against dashes missing later)
 Owner: Codex
 ## Goal
 The elite Bow Shades' rapid fire (`ShadeBowRangedRapidFire`, `ShadeBowUnitElite`) hits him clearly less often in the ordinary Elysium rooms.
