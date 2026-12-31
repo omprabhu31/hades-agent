@@ -1,5 +1,5 @@
 # 398: out of the marks of Athena as Theseus' god
-Status: built by the lead, in review
+Status: built by the lead, reviewed by a Claude session (merge after fixes, taken); second review open
 Owner: Claude (lead)
 ## Goal
 In C_Boss01 the hero leaves the ground marks of Athena as Theseus' god (`TheseusAthenaUpgradePassive`) before they strike, as he does Poseidon's since 354.
@@ -7,20 +7,19 @@ In C_Boss01 the hero leaves the ground marks of Athena as Theseus' god (`Theseus
 In live145's first attempt they took 228 HP in 24 hits (`runtime/analysis/398/`), one 10 HP blow at a time, while Theseus stood at 3% for some 40 s; the attempt went on into the Styx with 130 of 325 HP. Earlier: live124 202 HP in 23 hits, live130 104 in 11, live144 55 in 6. 342 has logged all gods' marks since then and kept every kind closed until its centre and the age at which it is drawn are measured; 354 did so for Poseidon.
 ## The gate of 342, for Athena
 - **Launches, strikes and centres** (`gate.py`): live145 646 marks and 646 strikes, live144 136 and 136, all paired, 0.0 units apart. 17 fixed places in the arena, one salvo about every 6.2 s, its last mark about 1 s after its first.
-- **Delay:** live145 0.739 s or more and 0.749 at most, 11 marks apart that were cleared together before their fuse; live144, with Theseus chilled, 0.739 to 0.846 s. 354's window (0.02 s before the fuse, 0.02 after it, 0.17 with a boon of Demeter) holds them all.
-- **When the ring is drawn** (`crops.py`): live145's clip room_0036, aligned on the HUD's health number at two hits (79 to 69 and 69 to 62; the clip runs 2.70 s behind the wall clock of the log, both within a frame of 0.07 s). In 14 marks of three salvos the ring lies at the published centre; nothing shows up to 0.23 s, it is faint from 0.24 to 0.30 s, clear in all by 0.37 s. With one frame for the alignment: 0.45 s. Poseidon's rings come sooner (0.30).
+- **Delay:** live145 0.730 to 0.749 s, 11 marks apart that were cleared together before their fuse, when a Death Defiance took hold; live144, with Theseus chilled, 0.739 to 0.846 s. 354's window (0.02 s before the fuse, 0.02 after it, 0.17 with a boon of Demeter) holds them, but for one strike that came 0.0203 s before the fuse.
+- **When the ring is drawn** (`crops.py`): live145's clip room_0036, aligned on the HUD's health number at two hits (79 to 69 and 69 to 62; the clip runs 2.70 s behind the wall clock of the log, both within a frame of 0.07 s). In 14 marks of three salvos the ring lies at the published centre; nothing shows up to 0.23 s, it is faint from 0.24 to 0.30 s and clear in all by 0.42 s (0.398, 0.406 and 0.415 in the three rows on the mosaic and beside the wreath, whose frames before, at 0.33 to 0.35, show it faint; the first version read 0.37 and took 0.45). With one frame of 0.07 s for the alignment: 0.485, so 0.50 s. 342b had read 14 of Athena's marks in live117, live120 and live124: clear by 0.405 s, candidate age 0.55 s with 0.12 s of alignment. The ages agree; here the alignment is tighter: two HUD changes agree within a frame, and the strikes' flashes of all 14 marks fall within a frame of their logged times (`review-claude/strike.png`). Poseidon's rings come sooner (0.30).
 ## Change
-`agent/env/lightning.py`: the kind enters `VISIBLE_AGE` with 0.45 s. Everything else is 354's rule. The rows pass the age and picture gates as Poseidon's do; that the 17 places are always the same is not used.
+`agent/env/lightning.py`: the kind enters `VISIBLE_AGE` with 0.50 s. Everything else is 354's rule. The rows pass the age and picture gates as Poseidon's do; that the 17 places are always the same is not used.
 ## Checks
 Closed loop of 354 with the marks at their recorded places and times (`sim.py`, 38 salvos of live145 and 8 of live144; both bosses on their recorded paths), marks closed against open:
 
-| Window after the salvo's start | Delay order to effect | Mark hits closed | open | Spin hits | Dashes | Swings and casts |
+| Window after the salvo's start | Order to effect | Mark hits closed | open | Spin hits | Dashes | Swings and casts |
 |---|---|---:|---:|---|---|---|
-| 5 s | 0.04 s | 24 | 4 | 1, 1 | 37, 52 | 273, 259 |
-| 5 s, drawn at 0.50 s | 0.04 s | 24 | 5 | 1, 2 | 37, 53 | 273, 257 |
-| 2.2 s | 0.02 s | 27 | 4 | 0, 0 | 21, 33 | 118, 107 |
-| 2.2 s | 0.08 s | 24 | 5 | 3, 3 | 21, 36 | 109, 98 |
+| 5 s | 0.02 s | 27 | 6 | 2, 2 | 37, 49 | 279, 265 |
+| 5 s | 0.04 s | 24 | 5 | 1, 2 | 37, 53 | 273, 257 |
+| 5 s | 0.08 s | 24 | 7 | 8, 6 | 39, 51 | 253, 237 |
 
-Really hit in these salvos: 30. So the closed model is near the truth, and about five of six hits would go. Not shown: whether Theseus lives longer for the lost swings, and what a dash spent here costs against a spear thrown (the model counts only his spin).
+Really hit in these salvos: 30. So the closed model is near the truth, and about three of four hits would go. The model's spin hits are 1 to 8 where the record has 4, so it says little about the spin. He can run into a mark that is not drawn yet: that is the price of going by what shows. Not shown: whether Theseus lives longer for the lost swings, and what a dash spent here costs against a spear thrown (the model counts only his spin).
 ## Live check
-Hits by `TheseusAthenaUpgradePassive` a salvo (`cut.py`, `gate.py`, `$TMPDIR/hits.py`): base 30 in 46. After 30 salvos: pass at 8 hits or fewer, revert at 18 or more. Also his spin and spear hits in those fights: revert if they are more than twice live145's (6 hits by `TheseusSpearSpinAthena` in 38 salvos).
+Hits by `TheseusAthenaUpgradePassive` a salvo (`cut.py`, `gate.py`, `hits.py` in `runtime/analysis/398/`): base 30 in 46. After 30 salvos: pass at 10 hits or fewer, revert at 18 or more. As in 354: no spear, spin or Asterius' hit within 0.5 s of a dash or walk out of a mark that began clear of that attack; look at each, revert at three. Base while her marks fall: 8 hits by `TheseusSpearSpinAthena` and none by the thrown spear in 46 salvos; revert at 11 in 30.
