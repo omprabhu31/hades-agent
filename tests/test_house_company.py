@@ -230,3 +230,57 @@ def test_a_talk_prompt_that_goes_away_is_not_pressed(monkeypatch):
     _, talk = hall.run()
     assert talk["status"] == "prompt_changed"
     assert not any(press[0] == "interact" for press in hall.inputs)
+
+
+# Places as recorded in live143; the camera is centred on him at the lookouts.
+STANDS = {"NPC_Achilles_01": (2899, 3211), "NPC_Hades_01": (4665, 3761), "NPC_Cerberus_01": (4261, 3729)}
+
+
+@pytest.mark.parametrize("name", STANDS)
+def test_the_lookouts_show_those_who_stand_apart(monkeypatch, name):
+    x, y = STANDS[name]
+    hall = Hall(monkeypatch, [dict(npc(name, prompt=False), x=x, y=y)])
+    def walk(to_x, to_y, _):
+        hall.x, hall.y = to_x, to_y
+        if (to_x, to_y) == (x, y):
+            hall.rows[0].update(usePrompt=True, promptTarget=True, giftPrompt=NECTAR)
+    hall.walk_hook = walk
+    gift, _ = hall.run()
+    assert gift["target"] == name and gift["status"] == "gifted"
+
+
+def test_achilles_is_looked_for_before_another_gets_the_talk(monkeypatch):
+    achilles = dict(npc("NPC_Achilles_01", id_=2, prompt=False), x=2899, y=3211)
+    hall = Hall(monkeypatch, [npc(gift=None), achilles])
+
+    def prompts(x, y, _):
+        hall.x, hall.y = x, y
+        for row in hall.rows:
+            near = (row["x"], row["y"]) == (x, y)
+            row.update(usePrompt=near, promptTarget=near, talkPrompt=near)
+    hall.walk_hook = prompts
+    hall.company.visit(hall, hall, hall.visits, known_keepsakes=None, talk_first="NPC_Achilles_01",
+                       record=lambda **row: hall.records.append(row), deadline=60)
+    assert hall.records[0]["gift"]["status"] == "ownership_unknown"
+    assert hall.records[1]["talk"] == {"target": "NPC_Achilles_01", "status": "talked", "settled": True}
+
+
+def test_a_missing_gift_line_is_tried_again_on_the_next_visits(monkeypatch):
+    hall = Hall(monkeypatch, [npc(gift=None, talk=False)])
+    seen = []
+    for _ in range(company._MISSING_LINES + 1):
+        seen.append(hall.run()[0]["status"])
+        hall.visits.observe("DeathAreaBedroom")
+        hall.visits.observe("DeathArea")
+    assert seen == ["nectar_prompt_unavailable"] * company._MISSING_LINES + ["no_eligible_target"]
+    hall.rows[0]["giftPrompt"] = NECTAR  # drawn again: he takes it
+    assert hall.run()[0]["status"] == "gifted"
+    assert hall.company.missing == {}
+
+
+def test_nobody_at_his_place_is_not_sought_again_on_the_visit(monkeypatch):
+    hall = Hall(monkeypatch, [npc(prompt=False)])
+    hall.walk_hook = lambda x, y, _: setattr(hall, "x", x) or setattr(hall, "y", y)  # no prompt ever
+    gift, talk = hall.run()
+    assert gift["status"] == "prompt_unavailable" and talk["status"] == "nothing_to_say"
+    assert hall.inputs.count(("walk", 5440, 4700)) == 1
