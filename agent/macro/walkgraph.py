@@ -105,8 +105,8 @@ def _axes_rest(obs: dict, traps: list[dict]) -> bool:
         return False
     if hero.get("poisoned"):
         # Their circles shut him off from the cure pools while brutes stand about on the plate
-        # (live149: 114 HP). A swing takes 30, once in 48 s of poison in such rooms; poison
-        # takes 8 a second and more (handoff 408).
+        # (live149: 114 HP). A swing takes 30 and came within 2 s in one of seven such moments;
+        # poison takes 8 a second and more (handoff 408).
         return True
     if any(unit.get("firedAgo") is not None and seen(unit) for unit in parts):
         return False

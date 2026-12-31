@@ -191,5 +191,18 @@ def test_the_way_is_planned_anew_when_the_axes_start_or_stop(geometry, monkeypat
 
 def test_poisoned_he_has_a_way_to_a_pool_while_they_swing(geometry):
     policy, at = having_seen_the_pools(), (10434.4, 11744.6)
+    policy.act(styx(at))  # a swing counts only once its axe has been seen at rest
+    policy._pool_route = None
     policy.act(styx(at, fired=0.1))
+    assert policy._pool_route[1] and not policy._pools_left
+
+
+def test_poisoned_he_has_a_way_to_a_pool_with_a_brute_on_the_plate(geometry):
+    policy, at = having_seen_the_pools(), (10434.4, 11744.6)
+    obs = styx(at)
+    plate = min((trap for trap in obs["traps"] if trap["name"] == "AxeTrapTrigger"),
+                key=lambda trap: math.dist(at, (trap["x"], trap["y"])))
+    obs["enemies"] = [*(obs.get("enemies") or ()), {"id": 77, "name": "RatThugElite", "x": plate["x"], "y": plate["y"],
+                                                    "hpFrac": 1.0, "angle": 0.0}]
+    policy.act(obs)
     assert policy._pool_route[1] and not policy._pools_left

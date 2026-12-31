@@ -1,5 +1,5 @@
 # 408: to a cure pool past axes whose plate somebody stands on
-Status: IN REVIEW
+Status: DONE (live check open)
 Owner: Codex (measurement), Claude (lead, the change)
 ## Goal
 Poisoned, he reaches a full cure pool in the Styx's axe rooms also while a brute stands about on their plate, and is not hit by the axes for it.
@@ -61,7 +61,7 @@ There is no policy or navigator change and no changed order to attribute to this
 - No live check is due for this report-only result. For a future candidate, first show a sustained way to an eligible pool during an affected poison spell, with both plates accounted for by visible cues. Then apply handoff 250's live marks to the affected opportunities: pass if at least half of the doses with an eligible pool within 900 and a way end at a pool, with at most one axe hit in ten plate rooms. Revert if those marks fail over that same sample, or if a hit is traced to a sweep the new rule removed. The geometry outside the 160-unit guard and the trigger identities behind the unexplained swings remain unverified.
 
 ## The lead's change after that
-Codex's finding stands: no rule can tell from the plate that the axes will not swing. What the same records do give is how seldom they do: 39 swings in 3,346 s of these rooms, 7 of them in the 334 s in which he was poisoned (`runtime/analysis/408/rate.py`), and five hits on him in 37 visits, 30 HP each. A crossing takes some 2 s, so even if every swing caught him it would cost about 1.3 HP on average; poison takes 8 a second and more, and 114 in the spell of live149.
+Codex's finding stands: no rule can tell from the plate that the axes will not swing. What the same records do give is how seldom they do: 39 swings in 3,346 s of these rooms, 7 of them in the 334 s in which he was poisoned (`runtime/analysis/408/rate.py`), and five hits on him in 37 visits, 30 HP each. The change only acts while the old guard was up, 32 s of that poison, and swings cluster there: within the next 2 s of 14% of it (Claude's review, `review-claude/cond.py`). So a crossing of 2 s costs at most about 4 HP on average, if every such swing caught him; poison takes 8 a second and more, 16 in the same time, and 114 in the spell of live149. (The first version of this text had 1.3 HP, from the rate over all poisoned time.)
 - `walkgraph._axes_rest`: while he is poisoned, axes that wait for a plate count as hanging still, whoever stands on it and whenever they last swung. The plates keep their circle; axes without a plate stay as they are. It needs no memory and reads only his own poison, which the HUD shows, so the policy and the navigator agree.
 - Tests: the rule, its two exceptions, and a way to a pool while they swing. The test for a new plan when the zones change now shuts the way by itself.
 ### Checks
@@ -71,4 +71,7 @@ Codex's finding stands: no rule can tell from the plate that the axes will not s
 - The costliest spell of live149 is not helped from its start in this model (4588.2: brutes, not axes).
 So the gain is in few cases, those in which the room is shut; elsewhere it makes no difference on average.
 ### Live check
-Rooms with a plate, `runtime/analysis/408/cut.py` and `324/check_live.py`: every hit by `AxeTrapWeapon` while poisoned or within 1 s after. Over ten such rooms with poison: revert at three such hits. Pass at one or none, with no spell of over 40 HP in which trap zones shut the way (`397/noway.py`).
+`runtime/analysis/408/live.py LIVE`: per visit to a room with a plate, the axe hits, those while poisoned or up to 1 s after, and the spells with a pool within 900 that ended at one. Base (live121 to live149): 84 of 99 such spells ended at a pool; one axe hit while poisoned in 24 rooms with poison. After ten rooms with poison: revert at three such hits or more; at two go on to twenty and revert at four; else pass if at least eight of ten spells with a pool near ended at one. Look at each such hit, and at each spell of over 40 HP.
+### Reviews
+Codex and Claude (fresh sessions): both merge after fixes. Taken by the lead, tested, not re-reviewed: the test of a way while they swing showed a swing the policy did not count, so it passed without the change (now after a look at rest, and a second one with a brute on the plate; both fail without it); the cost of a crossing; the live marks and a script that can score them.
+Not taken: Codex's narrower rule (the exception only for a planned way to a pool, the guarded way first). By Claude's count it would change 3 of the 32 s, the policy's way and the navigator's guard would disagree again (the fault of 250), and a guarded way first would have been 750 units longer in live141, over a second of poison for an axe worth at most 4 HP. Known and accepted: he may also fight inside a sweep while poisoned, and when the poison ends inside a circle he steps out of it, back in with the next dose.
