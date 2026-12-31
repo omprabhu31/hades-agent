@@ -28,13 +28,14 @@ def may_open(obs) -> bool:
     return bool(_world(obs) and not _taken_over(obs) and not _unsafe(obs) and beside(obs))
 
 
-def read_page(macro, clock=time.monotonic, sleep=time.sleep) -> str:
-    """Open the Codex, leave the page up for a moment, close it."""
+def read_page(macro, visit, clock=time.monotonic, sleep=time.sleep) -> str:
+    """Open the Codex, leave the page up for a moment, close it.
+
+    "shown" says that a page was up, not whose: its title is not read."""
     macro._ensure_safe()
     obs = macro._frame_after(macro._snapshot()[1])
-    if obs is None or not may_open(obs):
+    if obs is None or not may_open(obs) or macro._geometry_visit(obs) != visit:
         return "not_now"
-    visit = macro._geometry_visit(obs)
 
     def showing() -> bool:
         seen = macro.obs()
@@ -53,4 +54,4 @@ def read_page(macro, clock=time.monotonic, sleep=time.sleep) -> str:
         sleep(0.05)
     if not showing():
         return "closed_early"
-    return "read" if macro.close_blocking_screens() else "not_closed"
+    return "shown" if macro.close_blocking_screens() else "not_closed"

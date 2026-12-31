@@ -172,7 +172,8 @@ def dialog_choice(room_name: str | None, last_stands: int | None) -> tuple[int, 
 
 def overlay_response(screens) -> str:
     """How the run loop answers an open overlay: 'dialog' (click the text box
-    or a choice), 'close' (Esc), 'wait' or 'interact'."""
+    or a choice), 'close' (Esc), 'book' (the Codex, left open by an
+    interruption), 'wait' or 'interact'."""
     screens = set(screens or ())
     if "Dialog" in screens:
         return "dialog"
@@ -180,6 +181,8 @@ def overlay_response(screens) -> str:
         return "close"
     if "BiomePresentation" in screens:
         return "wait"
+    if codex_page.SCREEN in screens:
+        return "book"
     return "interact"
 
 SWORD_ARMS = ("tap", "weave")  # handoff 218
@@ -721,7 +724,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
     fishing_enabled = not getattr(a, "no_fishing", False)
     run_gifts_enabled = not getattr(a, "no_run_gifts", False)
     codex_enabled = not getattr(a, "no_codex", False)
-    codex_tried = False  # once a visit
+    codex_looks = 0  # this visit
+    codex_refusals = 0  # in a row
     fish_to_turn_in = False  # A catch seen in this session can guide him back to the chef.
     rod_confirmed = False
     broker_blood_pending = False  # Recheck the sword menu after a confirmed Blood purchase.
@@ -833,7 +837,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
             c.release_all()
             stall_give_ups += 1
             try:
-                if anywhere and not macro.close_blocking_screens():
+                if ((anywhere or codex_page.SCREEN in (o.get("screens") or ()))
+                        and not macro.close_blocking_screens()):
                     error = "a screen that blocks the pause menu stays open"
                 else:
                     error = return_to_house(c, bridge, wid, visit_room, getattr(a, "save_slot", 2),
@@ -972,7 +977,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     fountain_retries = 0
                     well_tried = False
                     visit_since = time.monotonic()
-                    codex_tried = False
+                    codex_looks = 0
                     run_gifts.new_visit()
                     macro.new_visit()
                     if not (room.get("house") or o.get("house")):
@@ -1684,6 +1689,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             if give_up_styx(room.get("name"), "shop"):
                                 continue
                             break
+                    elif response == "book":
+                        macro.close_blocking_screens()  # the room watchdog bounds the tries
                     elif response == "interact":
                         macro.interact()
                     time.sleep(0.8)
@@ -1907,15 +1914,17 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         macro.seek_conversation(exit_door["x"], exit_door["y"])
                     continue
                 if any(d.get("lit") for d in o.get("doors") or []):
-                    if (codex_enabled and not codex_tried and name in STORY_GIFT_ROOMS
+                    if (codex_enabled and codex_looks < 2 and name in STORY_GIFT_ROOMS
                             and (name, room.get("depth"), runs_started) in tried_npcs and codex_page.may_open(o)):
                         # The talk is over and he still stands beside them: read their
                         # page, on which later talks and gifts can wait (409).
-                        codex_tried = True
-                        status = codex_page.read_page(macro)
+                        status = codex_page.read_page(macro, visit_room)
                         print("Codex page beside the character:", status, flush=True)
                         _run_log(rec, "codex", room=name, depth=room.get("depth"), status=status)
-                        if status in ("not_opened", "not_closed"):
+                        # Nothing was pressed after "not_now": one more look.
+                        codex_looks += 1 if status == "not_now" else 2
+                        codex_refusals = codex_refusals + 1 if status == "not_opened" else 0
+                        if codex_refusals >= 2 or status == "not_closed":
                             codex_enabled = False  # no Codex, or it will not go: not again this session
                         continue
                     if (fishing_enabled and (o.get("fishing") or {}).get("phase") in ("casting", "reeling")

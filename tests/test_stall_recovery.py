@@ -73,6 +73,20 @@ def test_batch_stall(batch, monkeypatch, case, expected_recoveries, expected_sta
         assert stalls[0]["seconds"] > 0.5
 
 
+@pytest.mark.parametrize("closes", [True, False])
+def test_giving_up_with_the_codex_open_closes_it_first(batch, monkeypatch, closes):
+    """409: the pause menu does not open over the book."""
+    order = []
+    batch.args.runs, batch.args.max_minutes = 1, 2
+    monkeypatch.setattr(run_agent, "ROOM_STALL_S", 0.5)
+    monkeypatch.setattr(driver.Macro, "close_blocking_screens", lambda _: order.append("close") or closes)
+    monkeypatch.setattr(driver.Macro, "interact", lambda _: order.append("interact"))
+    monkeypatch.setattr(run_agent, "return_to_house", lambda *a, **k: order.append("house") or "enough")
+    batch.run(ScriptedBridge(batch.clock, lambda: {**ESCAPE, "screens": ["Codex"]}))
+    assert "interact" not in order and order[0] == "close"
+    assert order.count("house") == closes and (not closes or order[-2:] == ["close", "house"])
+
+
 # Slot screen as Vision read runtime/live089_slots.png (Profile 1 in Tartarus).
 # The pause menu of live111 as Vision read it: the title has no P.
 CUT_TITLE = [("AUSED", .510, .317), ("CONTINUE", .501, .379), ("SETTINGS", .5, .428), ("CONTROLS", .501, .475),

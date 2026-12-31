@@ -56,7 +56,7 @@ RUN_CLEAR_CLOSE = (1600, 990)
 # So its lower edge first (it is a circle of radius 33), the middle last.
 RUN_CLEAR_CLICKS = ((1600, 1015), (1580, 1010), (1620, 1010), RUN_CLEAR_CLOSE)
 BLOCKING_SCREENS = {RUN_CLEAR: RUN_CLEAR_CLOSE, "Store": (960, 980), PACT: (520, 996), "TraitTrayScreen": None,
-                    "SellTraitMenu": None, "Codex": None}
+                    "SellTraitMenu": None, "Codex": (960, 1020)}
 SACK = (7554.0, 8013.0)  # its place on the map of the sack room
 MAX_HEART_WALKS = 3
 # Half width and height round the picture's centre in which the mod sends
