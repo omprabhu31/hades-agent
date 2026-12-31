@@ -57,5 +57,7 @@ Codex's own reviewing session ran out of usage; two fresh Claude sessions review
 
 The fixes after both reviews are the lead's: tested, not re-reviewed.
 
+3. Of 8596d812 by Codex, which finished once its usage was back, after the merge: "merge after fixes". A missed reunion (fixed before, see 1 and 2); a restart in the Hall or in Hades' bedroom loses the ending's state, and a refused press on Hades' exit can take the whole allowance (both accepted, see 2).
+
 ## Live (live143b and live143c, 31 December 2026)
 The whole ending was played, with live143's older mod and one restart. He stopped at the road's end in `E_Story01`: Persephone stood at (9532, 15733), 690 units on, and he only talked to her from within 400. He now walks up to her from the road's end (80c2fe79, tested, not reviewed). In `Return01` the older mod reported no dialogue and the talk still went on. Seen times: `Return01` to `Return06` from about 04:03:46 to 04:08:40 UTC, the reunion 48 s, Hades' bedroom about 50 s. Not seen: the new mod's dialogue sign, and the later wins' narrated exit.
