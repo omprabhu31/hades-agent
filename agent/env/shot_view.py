@@ -177,8 +177,8 @@ SLOWING_TRAITS = {
 # With any other boon of Demeter only these weapons give rows: her Chill slows the
 # enemy, not a shot that has left, but each has to pass a live check with such a
 # boon first (handoffs 282 and 303; user, 2026-12-27). The first three did in live124,
-# the ballista and the Hydra's darts and Roars in live130 and live133 (357). The
-# Gorgons' shots are not in it: too few that missed him with such a boon (373).
+# the ballista and the Hydra's darts and Roars in live130 and live133 (357), the
+# saw blades in live133 to live146 (403). The Gorgons' shots are not in it: too few that missed him with such a boon (373).
 CHILLING_GOD = "Demeter"
 # Hers too, though neither their name nor the tray's god says so: the boon tray
 # gives no god or another's (TraitData.lua).
@@ -188,7 +188,7 @@ CHILLING_TRAITS = {
     "JoltDurationTrait", "BlizzardOrbTrait", "IceStrikeArrayTrait", "StationaryRiftTrait",
 }
 CHECKED_WITH_CHILL = {"SpreadShotWeapon", "LightRangedWeapon", "RangedBurrowerWeapon",
-                      "ArcherTrapWeapon", "HydraDart", "HydraRoar"}
+                      "ArcherTrapWeapon", "HydraDart", "HydraRoar", "SawTrapWeapon"}
 # The bridge sends each launch, death and deflection in three snapshots.
 MAX_FRAME_STEP = 3
 # At most this many deaths fit in a snapshot (SNAP_CAP in AgentBridge.lua).

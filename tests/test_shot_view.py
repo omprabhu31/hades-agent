@@ -371,7 +371,8 @@ CHILL = [{"name": "DemeterSecondaryTrait", "god": "Demeter"}]
 
 
 @pytest.mark.parametrize("weapon,fields", [(WITCH, {}), (SPREADER, {}), ("RangedBurrowerWeapon", {}),
-                                           ("ArcherTrapWeapon", {"x": -700}), ("HydraDart", {"x": -700}),
+                                           ("ArcherTrapWeapon", {"x": -700}),
+                                           ("SawTrapWeapon", {"x": -700, "projectile": "SawTrapWeapon"}), ("HydraDart", {"x": -700}),
                                            ("HydraRoar", {"x": -700, "t": 10.6})])  # aimed 0.5 s before
 @pytest.mark.parametrize("name", ["DemeterWeaponTrait", "DemeterRushTrait", "DemeterShoutTrait"])
 def test_gate_5_demeters_chill_hides_no_checked_shot(grid, name, weapon, fields):
@@ -382,11 +383,10 @@ def test_gate_5_demeters_chill_hides_no_checked_shot(grid, name, weapon, fields)
 def test_gate_5_every_other_weapon_is_left_out_with_chill():
     """A weapon joins only after its own live check with a boon of hers."""
     assert CHECKED_WITH_CHILL == {WITCH, SPREADER, "RangedBurrowerWeapon", "ArcherTrapWeapon",
-                                    "HydraDart", "HydraRoar"}
+                                    "HydraDart", "HydraRoar", "SawTrapWeapon"}
 
 
 @pytest.mark.parametrize("weapon,projectile", [("RangedBurrowerWeaponElite", "RangedBurrowerWeapon"),
-                                               ("SawTrapWeapon", "SawTrapWeapon"),
                                                ("FreezeShotWeapon", "FreezeShotWeapon")])
 def test_gate_5_chill_hides_the_shots_not_checked_with_it(grid, weapon, projectile):
     fired = {**launch(weapon=weapon, x=-700), "projectile": projectile}
@@ -406,8 +406,8 @@ def test_her_colder_chill_counts_as_slowing():
 
 
 def test_gate_5_a_boon_of_hers_taken_and_lost_in_flight(grid):
-    trap = {**launch(weapon="SawTrapWeapon", x=-700, seq=2, owner=101), "projectile": "SawTrapWeapon"}
-    game = Game(launch(x=-700), trap)
+    dart = {**launch(weapon="RangedBurrowerWeaponElite", x=-700, seq=2, owner=101), "projectile": "RangedBurrowerWeapon"}
+    game = Game(launch(x=-700), dart)
     both = game.until(10.4)[10.4]
     game.hero["traits"] = CHILL
     one = game.step()
