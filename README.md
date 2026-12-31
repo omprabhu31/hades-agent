@@ -22,12 +22,28 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Buy from Charon's shop | Done (verified in the game) |
 | Record every run (parameters, metrics, clips) | Done |
 | Clear Tartarus, beat Megaera | Done (live116: 1 of 1; live118: 2 of 2; live120: 1 of 1) |
-| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107 to live109: 1 of 1 each; live110: Alecto 1 of 1; live111: 2 of 2 and 1 of 1; live112: 1 of 1 each; live113 and live114: Alecto 1 of 1, Tisiphone 2 of 2 each; live115: 1 of 1 each; live116: Tisiphone 2 of 2; live117: Alecto 2 of 2, Tisiphone 1 of 1; live118: Alecto 2 of 2; live119: Alecto 1 of 1, Tisiphone 1 of 1; live120: Alecto 2 of 2, Tisiphone 1 of 1; live121: 1 of 1 each; live122: Alecto 1 of 1; live123: Alecto 2 of 2; live124: Megaera 1 of 1, Alecto 2 of 2; live125: Tisiphone 1 of 1; live126: Tisiphone 1 of 1, Alecto 2 of 2; live127: Megaera 1 of 1, Alecto 2 of 2; live128 to live136: all 25 Fury fights won) |
-| Clear Asphodel, Elysium and the Styx | Asphodel cleared 78 times, the last in live139; Elysium cleared 25 times in 36 tries at its bosses (live114, live116 to live121, live123 to live128, live130 to live136, live138, live139); the Temple of Styx crossed twelve times, with the sack for Cerberus (live119, live121, live124 to live126, live128, live130, live131, live134, live136, live138, live139) |
+| Beat Alecto and Tisiphone (the other Furies) | Done, not yet reliably (live097 to live101: Alecto 4 of 6, Tisiphone 9 of 9; live104: 1 of 1 and 2 of 2; live107 to live109: 1 of 1 each; live110: Alecto 1 of 1; live111: 2 of 2 and 1 of 1; live112: 1 of 1 each; live113 and live114: Alecto 1 of 1, Tisiphone 2 of 2 each; live115: 1 of 1 each; live116: Tisiphone 2 of 2; live117: Alecto 2 of 2, Tisiphone 1 of 1; live118: Alecto 2 of 2; live119: Alecto 1 of 1, Tisiphone 1 of 1; live120: Alecto 2 of 2, Tisiphone 1 of 1; live121: 1 of 1 each; live122: Alecto 1 of 1; live123: Alecto 2 of 2; live124: Megaera 1 of 1, Alecto 2 of 2; live125: Tisiphone 1 of 1; live126: Tisiphone 1 of 1, Alecto 2 of 2; live127: Megaera 1 of 1, Alecto 2 of 2; live128 to live136: all 25 Fury fights won; live139 to live141: all 8) |
+| Clear Asphodel, Elysium and the Styx | Asphodel cleared 82 times, the last in live141; Elysium cleared 26 times in 38 tries at its bosses (live114, live116 to live121, live123 to live128, live130 to live136, live138, live139, live141); the Temple of Styx crossed thirteen times, with the sack for Cerberus (live119, live121, live124 to live126, live128, live130, live131, live134, live136, live138, live139, live141) |
 | Learning pipeline (behaviour cloning, then PPO) | Built; matched the hand-written policy, no reliable gain yet. The policies trained so far saw attack cues from off screen, so they are retired and need retraining |
-| Beat Hades at Heat 0 | **Done on 27 December 2026 (live121), again on 28 December (live125), twice on 29 December (live128 and live131) and four times on 30 December (live134, live136, live138 and live139)**: eight wins in twelve fights against him; not yet reliably. The first (live119) was lost with 16% of the first of his two health bars left, the third (live124) after the agent had come to him on low health, the fifth (live126) at the start of his second bar |
+| Beat Hades at Heat 0 | **Done on 27 December 2026 (live121), again on 28 December (live125), twice on 29 December (live128 and live131) and four times on 30 December (live134, live136, live138 and live139)**: eight wins in thirteen fights against him; not yet reliably. The first (live119) was lost with 16% of the first of his two health bars left, the third (live124) after the agent had come to him on low health, the fifth (live126) at the start of his second bar, the thirteenth (live141) with 19% of the second left |
 
-### Latest session: 30 December 2026 (live139), the eighth win
+### Latest session: 30 and 31 December 2026 (live141), close to a ninth win
+
+One batch with the sword (normal speed, Heat 0, no God Mode), with the same code as live140 below.
+
+| Fights | Won | Deaths | Fury fights won | Hydra fights won | Theseus and Asterius | Hades |
+|---:|---:|---:|---|---|---|---|
+| 81 | 79 | 2 | 3 of 3 | 3 of 3 | 1 of 2 | 0 of 1 |
+
+The first attempt went from the House to Hades without a death and lost to him with 19% of his second and last health bar left. The second lost to Theseus and Asterius. The third had beaten the Hydra when time was up. 3,658 HP were lost in all, 754 of them to Hades. The sword Shades' overhead wave has passed its check: 3 hits in 79 launches since the agent dodges it (45 in 123 before). The ordinary Gorgons' shots stay under watch: 21 hits in 56 (212 in 307 before), 13 of them in one room.
+
+Merged for the next session, tested offline only: a macOS prompt over the game pauses the run (382), a movement key the game still holds is noticed by the way he faces and freed (383), the elite Bow Shades' rapid fire is dodged in the Soul Catcher's room (384), and the elite Shield Shades' spin is expected also when the punch before it was missed (385).
+
+### 30 December 2026 (live140), cut short by a system prompt
+
+The first session with 358 and 378 to 381 (below). It won 56 of 59 fights and lost 2,490 HP, with two deaths: to the Hydra and in Elysium at depth 32. In the first, the game kept a movement key held after half a second of input was lost, and the agent could not walk down any more. In the third attempt a macOS prompt took the keyboard in the Hydra's fight, and the session ended there. Both faults are corrected for the next session (382, 383).
+
+### 30 December 2026 (live139), the eighth win
 
 One batch with the sword (normal speed, Heat 0, no God Mode), the first with 374 (after Thanatos again when he has moved), 375 (Hades' turning beams remembered while he is out of the picture) and 377 (characters known only where the agent sees them or last saw them).
 
@@ -37,7 +53,7 @@ One batch with the sword (normal speed, Heat 0, no God Mode), the first with 374
 
 The first attempt died in the Temple of Styx at depth 44. The second beat Hades with 122 of 375 HP left: the first win without the places of characters the agent cannot see (see live138). The third was in Tartarus at depth 8 when time was up. 3,809 HP were lost in all. The search for characters worked in all four rooms that needed it: about 3 s in both visits to Sisyphus, 4.4 s to Patroclus, and 15 s of walking for Thanatos after his contest; the agent left each room. The ordinary Gorgons' shots, which it dodges since live138, hit 6 times in 23 (212 in 307 before).
 
-Merged for the next session, tested offline only: the thrusts and the leap of Elysium's spear Shades (378, 379), Snakestones that hang over a pit out of the sword's reach (380; in live139 the two visits with such crystals cost 454 of the 683 HP lost to Snakestones' beams, about 146 of it while he could reach none of them), walking round with Hades' turning beams (381), and estimated shots that go on past an outline which stops only walking (358).
+Merged after it, first played in live140: the thrusts and the leap of Elysium's spear Shades (378, 379), Snakestones that hang over a pit out of the sword's reach (380; in live139 the two visits with such crystals cost 454 of the 683 HP lost to Snakestones' beams, about 146 of it while he could reach none of them), walking round with Hades' turning beams (381), and estimated shots that go on past an outline which stops only walking (358).
 
 ### 30 December 2026 (live138), the seventh win
 

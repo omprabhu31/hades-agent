@@ -1095,3 +1095,5 @@
 - 2026-12-30 (lead): live140 done at 17:41 UTC, cut short by a macOS prompt over the game: 56 of 59 fights, 2 deaths, 2,490 HP. Profile1 unchanged.
 - 2026-12-30 (lead): the user gave a free hand until 10:00 on 31 December. live141 started at 23:09 UTC (seed 146, commit dac5218d).
 - 2026-12-30 (lead): 382 (macOS prompts) built and reviewed by fresh Codex and Claude sessions; 383 (a key the game still holds) built, in review; 384 and 385 begun by Codex sessions.
+- 2026-12-31 (lead): live141 done at 00:57 UTC: 79 of 81 fights, 2 deaths (Hades with 19% of his second bar left, Theseus and Asterius), 3,658 HP. Profile1 unchanged. 372 passed its live check.
+- 2026-12-31 (lead): 382 to 385 merged, each after two reviews. Suite 6,771 passed, pyflakes clean.
