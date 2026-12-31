@@ -3392,7 +3392,7 @@ class HeuristicPolicy:
         self._adjacent_fuse_key: tuple | None = None
         self._adjacent_fuse_trail: deque = deque(maxlen=8)
         self._piercing_wave = False
-        self._cast_reach = self.config.cast_max
+        self._cast_reach, self._crush_shot = self.config.cast_max, False
         self.approach_pulse = False
         self.reflex_movement = False  # the wrapper yields movement when a reflex is active
         self.wading = 0  # the heading of a dash that may land short of a bank (handoff 277)
@@ -4229,7 +4229,7 @@ class HeuristicPolicy:
         if self._previous_button != IDLE:
             self._held_until = self._game_now + _HELD_SECONDS
         self._previous_hp = hp
-        self._cast_reach = self.config.cast_max
+        self._cast_reach, self._crush_shot = self.config.cast_max, False
         if "traits" in hud:
             self._piercing_wave = any(trait.get("name") == "SwordThrustWaveTrait" for trait in hud["traits"])
             self._chills = any((trait.get("name") or "").startswith("Demeter") for trait in hud["traits"])
@@ -4238,7 +4238,7 @@ class HeuristicPolicy:
             self._chilling_blows = any(trait.get("name") == "DemeterWeaponTrait" for trait in hud["traits"])
             # Visible boon tray. Absent traits leave the base stone's range.
             if any(trait.get("name") == "AphroditeRangedTrait" for trait in hud["traits"]):
-                self._cast_reach = min(self.config.cast_max, self.config.crush_cast_max)
+                self._cast_reach, self._crush_shot = min(self.config.cast_max, self.config.crush_cast_max), True
 
         room = (raw_obs.get("room") or {}).get("name") or ""
         if (room.startswith(_ASPHODEL_SKIRMISHES) and self._frame_room == _room_visit(raw_obs)
@@ -7906,7 +7906,7 @@ class HeuristicPolicy:
         """Whether Crush Shot would burst on Theseus' shield or short of him.
 
         The cast roots the hero and throws him back, so he closes in instead."""
-        if (self._cast_reach >= self.config.cast_max or self._frame_room[0] != _STADIUM or position is None
+        if (not self._crush_shot or self._frame_room[0] != _STADIUM or position is None
                 or row[3].get("name") != "Theseus"):
             return False
         off = self._shield_off(position, row[3])

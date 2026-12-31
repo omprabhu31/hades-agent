@@ -6,6 +6,7 @@ import pytest
 from agent.env.actions import ATTACK, CAST, DASH, IDLE, SPECIAL
 from agent.env.navigation import combat_direction
 from agent.policy import HeuristicPolicy
+from agent.policy.heuristic import HeuristicConfig
 
 SHIELD = 70.0  # degrees to each side of his facing, as in the game's data
 
@@ -339,3 +340,25 @@ def test_a_hero_who_cannot_move_does_not_cast_at_the_shield_either():
                          "traits": [{"name": "AphroditeRangedTrait"}]},
                 "view": {"x": 0, "y": 0, "halfWidth": 1066, "halfHeight": 600}})[1]))
         assert (CAST in pressed) == casts
+
+
+@pytest.mark.parametrize("distance, casts", [(380.0, True), (420.0, False)])
+def test_the_empty_rail_keeps_to_the_same_reach(distance, casts):
+    policy = HeuristicPolicy(infer_stalls=False)
+    policy._rail.bomb_ready = lambda now: False
+    button = int(policy.act({
+        "room": {"name": "C_Boss01", "depth": 36, "combat": True}, "hud": {}, "elapsed_frames": 2,
+        "enemies": [theseus(distance, angle=0.0)],
+        "hero": {"x": 0.0, "y": 0.0, "angle": 0, "hp": 100, "castAmmo": 1, "weapon": "GunWeapon", "gunAmmo": 0,
+                 "traits": [{"name": "AphroditeRangedTrait"}]},
+        "view": {"x": 0, "y": 0, "halfWidth": 1066, "halfHeight": 600}})[1])
+    assert (button == CAST) is casts
+
+
+def test_the_boon_decides_not_the_reach_it_sets():
+    policy = HeuristicPolicy(HeuristicConfig(cast_max=440.0), infer_stalls=False)
+    assert int(policy.act({
+        "room": {"name": "C_Boss01", "depth": 36, "combat": True}, "hud": {}, "elapsed_frames": 2,
+        "enemies": [theseus(420.0, angle=0.0)],
+        "hero": {"x": 0.0, "y": 0.0, "angle": 0, "hp": 100, "castAmmo": 1, "traits": [{"name": "AphroditeRangedTrait"}]},
+        "view": {"x": 0, "y": 0, "halfWidth": 1066, "halfHeight": 600}})[1]) != CAST
