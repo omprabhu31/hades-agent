@@ -132,7 +132,7 @@ def test_no_intermediate_purchase_without_visible_route_to_blood(missing):
     assert game.bought == [] and game.close_count == 1
 
 
-@pytest.mark.parametrize("rank,blood", [(None, None), (5, None), (3, 2)])
+@pytest.mark.parametrize("rank,blood", [(None, None), (0, None), (5, None), (3, 2)])
 def test_skips_visit_with_unknown_or_complete_rank_or_enough_blood(rank, blood):
     game = MarketScreen(blood=blood)
     game.frame["screens"] = []
@@ -238,3 +238,34 @@ def test_whole_visit_deadline_prevents_a_click_after_hover(monkeypatch):
     monkeypatch.setattr(broker, "_VISIT_SECONDS", broker._CLOSE_SECONDS + 0.3)
     game.visit()
     assert game.aimed is not None and game.bought == [] and game.close_count == 1
+
+
+def test_a_page_changed_behind_a_stale_frame_gets_no_click():
+    """The frame seen after the hover can be older than the hover itself."""
+    game = MarketScreen(keys=39)
+    shown = deepcopy(game.frame)
+
+    class Stream:
+        looks = 0
+
+        def policy_obs(self):
+            return deepcopy(shown)
+
+        @property
+        def latest_obs(self):
+            self.looks += 1
+            if self.looks < 3:
+                return SimpleNamespace(frame=7, data={"obs": deepcopy(shown)})
+            changed = deepcopy(shown)
+            changed["broker"]["rows"][0] = deepcopy(REVERSE) | {"x": KEYS["x"], "y": KEYS["y"]}
+            return SimpleNamespace(frame=8, data={"obs": changed})
+
+    clicked = house_trade.click_purchase(game, Stream(), KEYS, lambda frame: frame == shown)
+    assert not clicked and game.bought == []
+
+
+def test_no_newer_frame_gets_no_click(monkeypatch):
+    game = MarketScreen(keys=39)
+    game_stream = SimpleNamespace(policy_obs=game.policy_obs, latest_obs=SimpleNamespace(frame=7, data={"obs": game.frame}))
+    assert not house_trade.click_purchase(game, game_stream, KEYS, lambda frame: bool(frame))
+    assert game.bought == []

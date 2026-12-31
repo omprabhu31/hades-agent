@@ -1387,8 +1387,15 @@ function Sections.broker(obs, info)
   info.brokerProbe = okProbe and probe or { error = tostring(probe) }
   if #obs.screens == 0 then
     local prompts = (ScreenAnchors or {}).UsePrompts or {}
-    for id, obstacle in pairs(MapState and MapState.ActiveObstacles or {}) do
-      if obstacle.OnUsedFunctionName == "UseMarketObject" and not obstacle.IsInvisible and liveId(id) then
+    -- The room's own table, not ActiveObstacles: OnSpawn sets the stall up a
+    -- second time from its type (BrokerGhost01, ObstacleData.lua:1116) and that
+    -- entry, without the use function, replaces the first one there
+    -- (RunManager.lua:2390-2455). The chef's (TurnInFish) goes the same way.
+    local active = MapState and MapState.ActiveObstacles or {}
+    local room = CurrentDeathAreaRoom
+    for id, obstacle in pairs(room and room.ObstacleData or {}) do
+      if type(obstacle) == "table" and obstacle.OnUsedFunctionName == "UseMarketObject"
+        and active[id] and not active[id].IsInvisible and liveId(id) then
         local row = houseObject(id)
         if row then
           row.promptTarget = liveId(prompts[id]) and next(prompts) == id and next(prompts, id) == nil

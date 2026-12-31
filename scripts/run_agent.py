@@ -1061,7 +1061,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
 
                         def log_trade(trade):
                             nonlocal broker_blood_pending
-                            if trade["status"] == "purchased" and trade["offer"]["buy"] == "SuperLockKeys":
+                            if trade["status"] != "purchase_target_changed" and trade["offer"]["buy"] == "SuperLockKeys":
                                 broker_blood_pending = True
                             _house_log(rec, runs_started, visit=visits.visit, broker_trade=trade)
 
@@ -1070,14 +1070,11 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         print("broker", result, flush=True)
                         _house_log(rec, runs_started, visit=visits.visit, broker=result)
 
-                    if house.get("map") == HALL and screens == [MARKET]:
-                        if (visits.pending("broker") and chosen_weapon == SWORD and runs_started < a.runs
-                                and broker_budget(o, sword_rank, weapon_key_reserve)):
-                            do_broker()
-                        else:
-                            visits.record("broker", True)
-                            macro.close_screen()
-                            time.sleep(0.8)
+                    # A page left open otherwise is closed below, with a limit (CLOSE_SCREENS).
+                    if (house.get("map") == HALL and screens == [MARKET] and visits.pending("broker")
+                            and chosen_weapon == SWORD and runs_started < a.runs
+                            and broker_budget(o, sword_rank, weapon_key_reserve)):
+                        do_broker()
                         continue
 
                     if house.get("map") == COURTYARD and screens == [ASPECT_SCREEN]:

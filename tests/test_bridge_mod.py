@@ -3710,7 +3710,9 @@ def test_broker_exports_only_rows_drawn_in_the_market_input_loop():
                           ResourceShowing = { LockKeys = true, GiftPoints = true, SuperGiftPoints = true },
                           ResourceAnchorIds = { LockKeys = 72, SuperLockKeys = 73, GiftPoints = 79,
                                                 SuperGems = 80, SuperGiftPoints = 91 } }
-        MapState = { ActiveObstacles = { [70] = { OnUsedFunctionName = "UseMarketObject" } } }
+        -- As in the Hall: the entry of its type has replaced the stall's own.
+        CurrentDeathAreaRoom = { ObstacleData = { [70] = { OnUsedFunctionName = "UseMarketObject" } } }
+        MapState = { ActiveObstacles = { [70] = { Emotes = {} } } }
         ActiveScreens = {}
         CurrentRun.MarketItems = { { BuyName = "HiddenOffer" } }
         market = { Name = "Market", Components = {
@@ -3742,6 +3744,8 @@ def test_broker_exports_only_rows_drawn_in_the_market_input_loop():
         assert(o.house.titanBlood == nil and o.house.diamonds == nil and o.house.ambrosia == nil)
         locs[71] = nil
         assert(not AgentBridge.Snapshot().house.broker.promptTarget)
+        MapState.ActiveObstacles[70] = nil  -- not set up yet
+        assert(AgentBridge.Snapshot().house.broker == nil)
         ActiveScreens.Market = true
         assert(AgentBridge.Snapshot().broker == nil)
         assert(HandleScreenInput(market) == "native return")

@@ -35,7 +35,9 @@ def _has(balance: int | None, minimum: int) -> bool:
 
 def broker_budget(obs: dict, sword_rank: int | None, reserve: int) -> bool:
     balances = _balances(obs)
-    if sword_rank not in range(MAX_RANK) or _has(balances["titanBlood"], MAX_RANK - sword_rank):
+    # The first rank is bought only while no other aspect is in use
+    # (sword_aspect.py), so nothing is traded for it here.
+    if sword_rank not in range(1, MAX_RANK) or _has(balances["titanBlood"], MAX_RANK - sword_rank):
         return False
     return (_has(balances["keys"], reserve + _KEYS[2])
             or _has(balances["ambrosia"], _AMBROSIA[2])
