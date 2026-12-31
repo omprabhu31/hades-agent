@@ -133,7 +133,7 @@ def test_poisoned_he_walks_to_a_near_cure_pool(room, poisoned, ready, far, goes)
     rat = unit("RatThug", (600.0, 0.0))
     move, button, _ = act(HeuristicPolicy(infer_stalls=False), rat, room=room, interactables=[pool],
                           hero={"poisoned": poisoned})
-    assert (move == 5 and button in (IDLE, DASH)) == goes
+    assert (move == 5 and button == IDLE) == goes
 
 
 def test_at_the_pool_he_waits_for_the_press():
@@ -823,7 +823,7 @@ def test_a_pool_without_a_way_gives_way_to_the_next(monkeypatch):
     way = HeuristicPolicy._way_to_pool
     monkeypatch.setattr(HeuristicPolicy, "_way_to_pool",
                         lambda self, obs, at, pool: None if pool["id"] == 5 else way(self, obs, at, pool))
-    assert pools(HeuristicPolicy(infer_stalls=False), (300.0, 0.0), (-600.0, 0.0))[:2] == (5, DASH)
+    assert pools(HeuristicPolicy(infer_stalls=False), (300.0, 0.0), (-600.0, 0.0))[:2] == (5, IDLE)
 
 
 def test_he_does_not_wait_at_a_prompt_for_ever():

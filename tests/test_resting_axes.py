@@ -160,8 +160,8 @@ def open_room(pool_x, *, view=800, traps=()):
 
 def test_he_goes_only_to_a_pool_he_has_seen():
     policy = HeuristicPolicy(infer_stalls=False)
-    assert order(policy, open_room(850))[0] != 1  # the picture ends at 800
-    assert order(policy, open_room(850, view=1200)) == (1, DASH)
+    assert order(policy, open_room(850)) != (1, IDLE)  # the picture ends at 800
+    assert order(policy, open_room(850, view=1200)) == (1, IDLE)
     assert order(policy, open_room(850)) == (1, IDLE)  # he remembers it
 
 

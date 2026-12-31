@@ -97,7 +97,7 @@ def test_a_cloud_beside_a_pool_still_counts():
     # In live119 the pool lay 667 from the trap, nearer than the puddles that the way to a pool ignores.
     places = fight((-60.0, 0.0), (900.0, 900.0), pool=(-600.0, 200.0))
     assert outside(places)
-    assert min(math.dist(place, (-600.0, 200.0)) for _, place in places) < 200  # and he gets there
+    assert math.dist(places[-1][1], (-600.0, 200.0)) < 200  # and he gets there
     # From across the cloud he does not walk through it.
     assert outside(fight((300.0, 150.0), (900.0, 900.0), pool=(-450.0, -100.0)))
 
