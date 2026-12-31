@@ -1,10 +1,12 @@
+import itertools
+import math
 from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
 
 from agent.input.controller import InputStopped
-from agent.macro import fishing
+from agent.macro import fishing, planner
 from agent.macro.driver import MacroError
 
 
@@ -44,6 +46,10 @@ class Pier:
 
     def _snapshot(self):
         return self.obs(), round(self.now / self.step), 1.0, self.now
+
+    @staticmethod
+    def _obs_xy(obs):
+        return obs["hero"].get("x"), obs["hero"].get("y")
 
     @staticmethod
     def _geometry_visit(obs):
@@ -138,14 +144,89 @@ def test_fishing_does_not_preempt_a_room_reward():
     assert fishing.fishing_spot(frame(pickups=[{"id": 42, "blocking": True}])) is None
 
 
-def test_unmapped_approach_sends_no_blind_walk_or_press(monkeypatch):
-    pier = Pier(monkeypatch, 0.07, lambda _: frame())
-    monkeypatch.setattr(fishing, "_stand_safe", lambda *args: False)
+def box(left, top, right, bottom):
+    return {"vertices": [(left, top), (right, top), (right, bottom), (left, bottom)], "kind": "Wall"}
+
+
+def shore(*walls, mirror=None, **fields):
+    """A map with a rail between the spot at (10, 15) and the floor below it, and him on that floor."""
+    grid = planner.RoomGrid({"blocking_polygons": [box(-900, -900, 900, 60), *walls], "gap_polygons": [], **fields})
+    return grid, mirror
+
+
+def approach(monkeypatch, view, arrives=None, **fields):
+    """The walks ordered when the prompt shows only from the walk numbered `arrives`."""
+    pier = Pier(monkeypatch, 0.07, lambda _: frame(fishing={"phase": "ready"}))
+    fields = {"hero": {"x": 10, "y": 500, "hp": 100}} | fields
+    pier.frame = frame(fishing={"spot": SPOT | {"promptTarget": False}}, **fields)
+    pier._geometry_view = lambda obs: view
     calls = []
-    pier._walk_geometry = lambda *args, **kwargs: calls.append(kwargs)
-    result, _ = run(pier)
-    assert result["status"] == "prompt_unavailable" and pier.presses == []
-    assert len(calls) == 1 and calls[0]["lava_walks"] is False and calls[0]["rescue_lava"] is False
+
+    def walk(x, y, radius, deadline, **kwargs):
+        calls.append(((x, y), radius, kwargs))
+        if len(calls) == arrives:
+            pier.frame = frame(**fields)
+
+    pier._walk_geometry = walk
+    result, events = run(pier)
+    return pier, calls, result, events
+
+
+def test_unmapped_approach_sends_no_walk_or_press(monkeypatch):
+    pier, calls, result, _ = approach(monkeypatch, (None, None))
+    assert result["status"] == "prompt_unavailable" and pier.presses == [] and calls == []
+
+
+def test_he_walks_to_floor_beside_the_spot_and_casts_from_there(monkeypatch):
+    view = shore()
+    # The cause of live152: no way to the spot itself, whatever the radius.
+    assert view[0].plan((10, 500), (10, 15), 280, narrow=True, walk_ok=lambda _: True) is None
+    pier, calls, _, events = approach(monkeypatch, view, arrives=1)
+    (place, radius, options), = calls
+    assert 60 < place[1] < 200 and abs(place[0] - 10) <= 40 and radius <= 30
+    assert options["lava_walks"] is False and options["rescue_lava"] is False
+    assert "reached" in [event for event, _ in events] and pier.presses[0] >= 0
+
+
+def test_a_place_he_cannot_use_is_followed_by_others_apart_from_it(monkeypatch):
+    pier, calls, result, _ = approach(monkeypatch, shore())
+    places = [place for place, _, _ in calls]
+    assert len(places) == 3 and pier.presses == [] and result["status"] == "prompt_unavailable"
+    assert all(math.dist(a, b) >= 100 for a, b in itertools.combinations(places, 2))
+    assert all(math.dist(place, (10, 15)) <= 280 for place in places)
+
+
+def test_the_second_place_is_enough_when_the_first_fails(monkeypatch):
+    pier, calls, _, events = approach(monkeypatch, shore(), arrives=2)
+    assert len(calls) == 2 and "reached" in [event for event, _ in events] and pier.presses[0] >= 0
+
+
+def test_floor_he_cannot_get_to_takes_none_of_the_places(monkeypatch):
+    # A walled strip right beside the spot, and open floor beyond it.
+    strip = [box(-300, 200, 300, 210), box(-300, 60, -290, 210), box(290, 60, 300, 210)]
+    _, calls, _, _ = approach(monkeypatch, shore(*strip), arrives=1)
+    assert calls and calls[0][0][1] > 210
+
+
+def test_no_place_is_on_a_live_trap(monkeypatch):
+    monkeypatch.setattr(planner, "live_zones", lambda obs: [(10, 120, 60)])
+    _, calls, _, _ = approach(monkeypatch, shore())
+    assert calls and all(math.dist(place, (10, 120)) >= 60 for place, _, _ in calls)
+
+
+def test_places_are_checked_in_the_coordinates_of_a_mirrored_map(monkeypatch):
+    # Mirrored about a sum of 1,000: a wall over map x of 990 or more covers room x of 10 or less.
+    wall = box(990, 60, 1900, 900)
+    _, calls, _, _ = approach(monkeypatch, shore(box(100, -900, 1900, 60), wall, mirror=1000), arrives=1,
+                              hero={"x": 200, "y": 500, "hp": 100})
+    assert calls and calls[0][0][0] > 10
+
+
+def test_no_place_in_lava_or_out_of_reach_or_without_his_own(monkeypatch):
+    lava = [{"id": 1, "vertices": box(-900, 60, 900, 900)["vertices"], "kind": "lava"}]
+    assert approach(monkeypatch, shore(lava_polygons=lava))[1] == []
+    assert approach(monkeypatch, shore(box(-900, 0, 900, 300)))[1] == []
+    assert approach(monkeypatch, shore(), hero={"hp": 100})[1] == []
 
 
 @pytest.mark.parametrize("reachable", [True, False])
