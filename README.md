@@ -36,9 +36,9 @@ One batch with the sword (normal speed, Heat 0, no God Mode), the first with 409
 |---:|---:|---:|---|---|---|---|
 | 82 | 81 | 1 | 3 of 3 | 2 of 2 | 2 of 2 | 1 of 1 |
 
-The first attempt died in a small room of the Temple of Styx. The agent had knocked a Snakestone, a crystal that fires beams, off the edge of the floor and then swung at it for 40 seconds from a place where the sword could not reach, under its beams, with three casts unused. A fix is in work (411). The second attempt beat Hades with 105 of 250 HP left; that fight cost 314. The third was in Asphodel when time was up. 3,061 HP were lost in all.
+The first attempt died in a small room of the Temple of Styx. The agent had knocked a Snakestone, a crystal that fires beams, off the edge of the floor and then swung at it for 40 seconds under its beams without a hit. Every swing went the wrong way: the agent placed the cursor round the middle of the picture, but near a room's edge the camera stops and he is not in the middle. That is fixed offline (413) and first played in the next session but one. The second attempt beat Hades with 105 of 250 HP left; that fight cost 314. The third was in Asphodel when time was up. 3,061 HP were lost in all.
 
-Patroclus took the Nectar on the visit after the agent had read his page in the Codex (409), and his keepsake, the Broken Spearpoint, was worn on the third attempt. The agent also met its first fishing spot, but gave up at once: it looked for a free line to the spot, which lies beyond a rail. That is fixed offline and in review (412). New for the next session: dodges timed to the giant rat's two attacks (410).
+Patroclus took the Nectar on the visit after the agent had read his page in the Codex (409), and his keepsake, the Broken Spearpoint, was worn on the third attempt. The agent also met its first fishing spot, but gave up at once: it looked for a free line to the spot, which lies beyond a rail. That is fixed offline too (412). New for the next session: dodges timed to the giant rat's two attacks (410).
 
 ### 31 December 2026 (live151), a win and a loss to Hades
 
