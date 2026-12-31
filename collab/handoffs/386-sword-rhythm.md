@@ -45,3 +45,7 @@ The replay counts any recorded second-swing hit in the assumed protection window
 
 - Shared-wrapper runs of `extract_386.py LIVE` for live134, live136, live139 and live141 finished in 1.06 to 1.40 CPU seconds each. Ran `measure_386.py live134 live136`, `measure_386.py live139 live141` and `crosscheck_386.py live134 live136 live139 live141` through the same wrapper. Outputs are in `runtime/analysis/386/rhythm-{fit,holdout,crosscheck}.txt`.
 - Shared-wrapper `-m pytest -q` on 15 focused files covering sword and bow Shades, shield spins, Elysium rooms, traps, Splitters, Chariots, Asterius, the stadium, Theseus and ranged stall memory. **723 passed**. Pyflakes flagged an unused analysis import on the first pass. Removed it and reran pyflakes on the policy, sword Shade tests and four analysis scripts with no findings. `git diff --check` passed. The live-session budget excluded a full-suite run.
+
+### The lead's check (`series.py`)
+
+The candidate's clock started only from a launch after a drawn wind-up, which matched 8 of the 52 hits. With the last hit on him as the clock, 20 of 88 second-swing hits (live134 to live136, live138 to live141) follow another within 1.9 to 3.2 s, and in 12 of these 20 the next one comes within 0.05 s of the first end of a stun after 2.20 s. The rhythm is real, but at about 10 HP a hit this would save some 15 HP a session at best, and cost a swing or so in each of the other cycles. Not built.
