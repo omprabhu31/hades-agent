@@ -213,11 +213,11 @@ class Watch:
         self.fights, self.now = StyxFights(_RangedZone, _StoneRing), 0.0
         self.drawn = False
 
-    def __call__(self, *rows, at=(0.0, 0.0), hidden=(), box=BOX, dash=True, drawn=True):
+    def __call__(self, *rows, at=(0.0, 0.0), hidden=(), box=BOX, dash=True, drawn=True, **more):
         self.now += STEP
         shown, self.drawn = self.drawn, drawn
         return self.fights.look(self.now, STEP, at, list(rows), lambda ident: ident in hidden, lambda seconds: dash, box,
-                                lambda place, before=False: shown if before else drawn)
+                                lambda place, before=False: shown if before else drawn, **more)
 
     def hide(self, at=(300.0, 0.0), decisions=12):
         for _ in range(3):
@@ -1550,3 +1550,203 @@ def test_a_beam_windup_entering_the_picture_keeps_its_own_clock():
     attack = watch.fights.attacks[1]
     assert watch.now - watch.fights._back < STEP * 2
     assert attack.launch - watch.now == pytest.approx(1.2 - 0.78)
+
+
+# Demeter's Chill (handoff 396): he takes up to 1.2 times as long for everything.
+SPIN, CAST_POSE, ARC_POSE = "HadesSpinPreview", "HadesBattleAttackRange_StartHold", "HadesBattleAttackArcOne_Start"
+SWORD = True, True, True  # a boon of hers, on the sword, and he has just swung
+
+
+def blow(watch, pose, wait, chill, **more):
+    """One wind-up of that length from its first look to the launch; the launch as reckoned at that first look."""
+    began, first = watch.now + 0.05, None
+    while watch.now + STEP < began + wait:
+        watch(unit(pose=pose, ago=watch.now + STEP - began, **more), chill=chill)
+        first = first or watch.fights.attacks[1].launch - began
+    watch(unit(firedAgo=watch.now + STEP - began - wait, **more), chill=chill)
+    return first
+
+
+@pytest.mark.parametrize("pose, usual", [(SPIN, 0.6), (CAST_POSE, 0.5), (ARC_POSE, 0.65),
+                                         ("HadesBattleBidentFlurry_Start", 0.35)])
+@pytest.mark.parametrize("pace, taken", [(1.13, 1.13), (1.19, 1.19), (1.22, 1.2), (1.02, 1.0)])
+def test_the_next_wind_up_is_timed_like_the_last_one(pose, usual, pace, taken):
+    watch = Watch()
+    assert blow(watch, CAST_POSE, 0.5 * pace, SWORD) == pytest.approx(0.5)
+    for _ in range(20):
+        watch(unit(), chill=SWORD)
+    assert blow(watch, pose, usual * pace, SWORD) == pytest.approx(usual * taken)
+
+
+def test_below_half_of_the_second_bar_both_paces_count():
+    watch = Watch()
+    blow(watch, ARC_POSE, 0.52 * 1.13, SWORD, hpFrac=0.4)
+    for _ in range(20):
+        watch(unit(hpFrac=0.4), chill=SWORD)
+    assert blow(watch, SPIN, 0.48 * 1.13, SWORD, hpFrac=0.4) == pytest.approx(0.6 * 0.8 * 1.13)
+
+
+@pytest.mark.parametrize("chill", [(False, False, True), (True, False, True)])
+def test_without_her_boon_on_the_sword_the_next_wind_up_takes_the_usual_time(chill):
+    watch = Watch()
+    blow(watch, CAST_POSE, 0.57, chill)
+    for _ in range(20):
+        watch(unit(), chill=chill)
+    assert blow(watch, SPIN, 0.68, chill) == pytest.approx(0.6)
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_the_cold_wears_off_without_blows(again):
+    watch = Watch()
+    blow(watch, CAST_POSE, 0.57, SWORD)
+    for _ in range(85):
+        watch(unit(), chill=(True, True, False))
+    if again:  # the first blow after that builds it up anew
+        watch(unit(), chill=SWORD)
+    assert blow(watch, SPIN, 0.68, (True, True, False)) == pytest.approx(0.6)
+
+
+def test_an_old_reading_is_none_however_often_he_swings():
+    watch = Watch()
+    blow(watch, CAST_POSE, 0.57, SWORD)
+    for _ in range(85):
+        watch(unit(), chill=SWORD)  # they may miss, or fall while nothing can hurt him
+    assert blow(watch, SPIN, 0.68, SWORD) == pytest.approx(0.6)
+
+
+def test_the_first_swing_after_a_pause_keeps_a_fresh_reading():
+    watch = Watch()
+    blow(watch, CAST_POSE, 0.57, (True, True, False))
+    watch(unit(), chill=SWORD)
+    for _ in range(20):
+        watch(unit(), chill=(True, True, False))
+    assert blow(watch, SPIN, 0.68, SWORD) == pytest.approx(0.6 * 1.14)
+
+
+@pytest.mark.parametrize("boon", [True, False])
+def test_a_look_between_pose_and_launch_loses_neither(boon):
+    watch, chill = Watch(), (boon, boon, boon)
+    watch.now, began = 1.0, 1.05
+    for t in (1.1, 1.2, 1.3, 1.4, 1.5):
+        watch(unit(pose=CAST_POSE, ago=t - began), chill=chill)
+    watch.now = 1.62 - STEP
+    watch(unit(), chill=chill)  # live144, 4995.37: the pose is over, no launch listed yet
+    watch(unit(firedAgo=watch.now + STEP - 1.62), chill=chill)
+    attack = watch.fights.attacks[1]
+    assert attack.launch == pytest.approx(1.62 if boon else began + 0.5)
+    assert watch.fights._slow == pytest.approx(1.14 if boon else 1.0)
+
+
+def test_beams_whose_launch_is_seen_later_give_his_pace_too():
+    watch = Watch()
+    watch.now, began = 1.0, 1.05
+    for _ in range(19):
+        watch(unit(pose="HadesBattleCastBeam_Start", ago=watch.now + STEP - began), chill=SWORD)
+    while watch.now < began + 2.1:
+        watch(unit(), chill=SWORD)
+    watch(unit(firedAgo=watch.now + STEP - began - 2.25), chill=SWORD)
+    attack = watch.fights.attacks[1]
+    assert not attack.reckoned and attack.slow == pytest.approx(1.125)
+
+
+@pytest.mark.parametrize("wait, launched", [(1.21, True), (1.02, False)])
+def test_beams_taken_for_slowed_that_left_sooner_are_corrected_and_puddles_are_not(wait, launched):
+    """The Chill wore off, and the launch is listed only after the reckoned one (second review of 396)."""
+    watch, hurt = Watch(), {"hpFrac": 0.4}
+    watch.fights._second = True
+    blow(watch, CAST_POSE, 0.4 * 1.13, SWORD, **hurt)
+    for _ in range(20):
+        watch(unit(**hurt), chill=SWORD)
+    began = watch.now + 0.05
+    while watch.now + STEP < began + 1.0:
+        watch(unit(pose="HadesBattleCastBeam_Start", ago=watch.now + STEP - began, **hurt), chill=SWORD)
+    reckoned = watch.fights.attacks[1].launch
+    assert reckoned - began == pytest.approx(1.2 * 1.13)
+    while watch.now < reckoned:
+        watch(unit(**hurt), chill=SWORD)
+    watch(unit(firedAgo=watch.now + STEP - began - wait, **hurt), chill=SWORD)
+    attack = watch.fights.attacks[1]
+    assert attack.launch == pytest.approx(began + wait if launched else reckoned)
+    assert attack.reckoned is not launched and (attack.slow == 1.0) is launched
+
+
+def test_a_launch_seen_a_look_late_shows_where_he_struck():
+    """He turned between the last look at his pose and the launch."""
+    watch = Watch()
+    watch.now, began = 1.0, 1.05
+    for t in (1.1, 1.2, 1.3, 1.4, 1.5):
+        watch(unit(pose=CAST_POSE, ago=t - began, angle=90.0), chill=SWORD)
+    watch.now = 1.62 - STEP
+    watch(unit(angle=90.0), chill=SWORD)
+    watch(unit(firedAgo=watch.now + STEP - 1.62, angle=0.0), chill=SWORD)
+    attack = watch.fights.attacks[1]
+    assert attack.launch == pytest.approx(1.62) and attack.axis == pytest.approx(0.0)
+
+
+def test_a_blow_begun_with_his_bar_at_half_gives_no_pace():
+    watch = Watch()
+    watch.fights._second = True
+    blow(watch, CAST_POSE, 0.489, SWORD, hpFrac=0.5)
+    assert watch.fights._slow == 1.0
+
+
+def test_a_blow_begun_just_above_half_of_his_bar_is_not_read_as_slowed():
+    watch = Watch()
+    watch(unit(hpFrac=0.02), chill=SWORD)
+    for _ in range(5):
+        watch(unit(hpFrac=1.0), chill=SWORD)  # his second bar
+    blow(watch, CAST_POSE, 0.5, SWORD, hpFrac=0.49)
+    assert watch.fights._slow == 1.0
+
+
+def test_the_short_wait_of_a_chained_thrust_gives_no_pace():
+    watch = Watch()
+    watch(unit(), chill=SWORD)
+    watch.fights._combo_at = watch.now
+    blow(watch, "HadesBattleBidentFlurry_Start", 0.12, SWORD)
+    assert watch.fights._slow == 1.0
+
+
+def test_a_swing_far_from_him_keeps_no_cold_up():
+    watch = Watch()
+    blow(watch, CAST_POSE, 0.57, SWORD)
+    for _ in range(85):
+        watch(unit(at=(600.0, 0.0)), chill=SWORD)
+    assert blow(watch, SPIN, 0.68, SWORD, at=(600.0, 0.0)) == pytest.approx(0.6)
+
+
+@pytest.mark.parametrize("boon", [True, False])
+def test_a_wind_up_still_drawn_when_the_blow_was_due_is_a_slowed_one(boon):
+    watch, chill = Watch(), (boon, False, False)
+    for ago in (0.45, 0.54):
+        watch(unit(pose=CAST_POSE, ago=ago), chill=chill)
+        watch.now += 0.09 - STEP
+    began = watch.now + STEP - 0.09 - 0.54
+    assert watch.fights.attacks[1].launch - began == pytest.approx(0.5 * 1.13 if boon else 0.5, abs=0.02)
+
+
+def test_taken_for_slowed_a_launch_at_the_usual_time_is_still_seen():
+    watch = Watch()
+    blow(watch, CAST_POSE, 0.6, SWORD)
+    for _ in range(20):
+        watch(unit(), chill=SWORD)
+    assert blow(watch, SPIN, 0.6, SWORD) == pytest.approx(0.72)
+    attack = watch.fights.attacks[1]
+    assert attack.fired and attack.launch == pytest.approx(watch.now - 0.05, abs=0.051) and attack.slow == 1
+
+
+def test_slowed_beams_burn_longer():
+    watch = Watch()
+    blow(watch, "HadesBattleCastBeam_Start", 1.36, SWORD, hpFrac=0.4)
+    launch = watch.fights.attacks[1].launch
+    while watch.now + STEP < launch + 3.4:  # live144: a hit 3.38 s after it, with a wind-up of 1.36 s
+        watch(unit(hpFrac=0.4, firedAgo=watch.now + STEP - launch), chill=SWORD)
+        assert 1 in watch.fights.attacks
+
+
+@pytest.mark.parametrize("boon, chilling", [("DemeterWeaponTrait", True), ("DemeterShoutTrait", False),
+                                             ("ZeusWeaponTrait", None)])
+def test_the_policy_reads_her_boons_from_the_tray(boon, chilling):
+    policy = HeuristicPolicy()
+    act(policy, unit(), hero={"traits": [{"name": boon}]})
+    assert (policy._styx._chills, policy._styx._chilling_blows) == (chilling is not None, bool(chilling))

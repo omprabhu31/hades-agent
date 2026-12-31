@@ -8799,7 +8799,8 @@ class HeuristicPolicy:
                                self._cue_view.lost_sight, self._dash_ready_in, self._cue_view.box,
                                self._cue_view.drawn, lambda: [way for way in range(AIM_SECTORS) if self._heading_clear(
                                    obs, position, way + 1, self.config.dash_distance * _LANDING_FRACTIONS[-1], (), (), ())],
-                               breakables=breakables)
+                               breakables=breakables,
+                               chill=(self._chills, self._chilling_blows, self._previous_button == ATTACK))
 
     def _open_walk(self, obs, position, order, reach):
         """The first of these headings that is open for that far, or 0."""
