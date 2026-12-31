@@ -28,6 +28,8 @@ _PLACE_STEP = 20
 _PLACES = 3
 _PLACES_APART = 100.0
 _PLACE_RADIUS = 30.0
+_SEARCH_APART = 60.0  # and as far from a place no way leads to
+_SEARCH_SECONDS = 1.0
 _CHEF_SECONDS = 25.0
 # Where the chef always stands, like the contractor's desk (DeathArea, id 423399). The
 # bridge shows him only while he is on the screen.
@@ -63,24 +65,33 @@ def _stand_safe(macro, obs):
 
 
 def _places(macro, obs, spot):
-    """Up to three free places beside the spot, the nearest to it first, or None without a map.
+    """Up to three places beside the spot he can walk to, the nearest to it first. None without a map.
 
     A walk to the spot itself is never planned: that asks for a clear line to it, and
     the rail or edge it lies behind stops every one (live152, A_Combat03)."""
     grid, mirror = macro._geometry_view(obs)
-    if grid is None:
+    here = macro._obs_xy(obs)
+    if grid is None or None in here:
         return None
+    here = planner.transform(here, mirror)
     zones = planner.transform_zones(planner.live_zones(obs), mirror)
     steps = range(-int(_CAST_REACH), int(_CAST_REACH) + 1, _PLACE_STEP)
     near = sorted((math.hypot(dx, dy), spot["x"] + dx, spot["y"] + dy) for dx in steps for dy in steps)
-    places = []
+    places, refused = [], []
+    end = time.monotonic() + _SEARCH_SECONDS
     for away, x, y in near:
-        if away > _CAST_REACH or len(places) == _PLACES:
+        if away > _CAST_REACH or len(places) == _PLACES or time.monotonic() >= end:
             break
         point = planner.transform((x, y), mirror)
-        if (all(math.dist((x, y), place) >= _PLACES_APART for place in places)
-                and grid.walk_clear(point, point, zones) and not any(grid.lava_intervals(point, point))):
-            places.append((x, y))
+        if (any(math.dist((x, y), place) < _PLACES_APART for place in places)
+                or any(math.dist((x, y), place) < _SEARCH_APART for place in refused)
+                or not grid.walk_clear(point, point, zones) or any(grid.lava_intervals(point, point))):
+            continue
+        # The far side of the water can be nearer to the spot than his own.
+        way = math.dist(here, point) <= _PLACE_RADIUS or grid.plan(
+            here, point, _PLACE_RADIUS, zones, allow_dash=False, approach=True, tight=bool(grid.lava_ids),
+            narrow=True, walk_ok=lambda _: True, lava_walks=False)
+        (places if way else refused).append((x, y))
     return places
 
 
