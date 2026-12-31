@@ -212,12 +212,15 @@ class StyxFights:
             if self._second and self._half_gone:
                 wait *= _ENRAGED
             launch = began + wait
-            if now - self._back < _BACK + 0.2 and began < self._back + 0.2:
+            # The beam pose can enter the picture mid-charge, with its own clock.
+            if kind != "beam" and now - self._back < _BACK + 0.2 and began < self._back + 0.2:
                 launch = began + _FADE_IN + min(_LAST_WAIT, wait)
             if kind == "combo":
                 return self._combo_from(began, facing, place, position)
-            if kind == "cast":
-                axis = facing  # in his combo the two casts go off to his sides
+            if kind in ("cast", "beam"):
+                # Casts can go off to his sides. Beams need his last drawn facing
+                # if he leaves the picture before their launch.
+                axis = facing
             return _Attack(kind, name, began, launch, place, axis, all_round=all_round)
         if cue == _BITE and name in _RATS:
             return _Attack("bite", name, began, began + 0.5, place, facing)
@@ -303,6 +306,9 @@ class StyxFights:
             elif known.kind == "beam" and known.fired and unit.get("angle") is not None:
                 known.axis, known.turned = math.radians(unit["angle"]), now
         for ident, attack in list(self.attacks.items()):
+            # Without a launch look, the visible beam wind-up still gives a time to start tracking its turn.
+            if attack.kind == "beam" and ident not in seen and now >= attack.launch:
+                attack.fired = True
             if attack.kind == "beam" and attack.fired and attack.turned < now:
                 self._turn_beams(attack, now, position)
             # What has been thrown flies on without him.

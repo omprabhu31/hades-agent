@@ -1456,3 +1456,38 @@ def test_his_other_blows_come_faster_too_with_his_bar_at_nothing(pose, wait):
         watch(unit(hpFrac=hp, windup={"kind": "pose", "name": pose, "ago": 0.0}))
         attack = watch.fights.attacks[1]
         assert attack.launch - attack.began == pytest.approx(0.8 * wait)
+
+
+@pytest.mark.parametrize("hp, wait, rate", [(0.4, 1.2, 22.5), (0.9, 2.0, 30.0)])
+def test_hades_beams_launch_on_schedule_after_he_leaves_the_picture(hp, wait, rate):
+    watch = Watch()
+    hero = (700.0, 0.0)
+    row = unit(at=(0.0, 0.0), angle=-45.0, hpFrac=hp)
+    watch(row | {"windup": {"name": "HadesBattleCastBeam_Start", "ago": wait - 0.2}}, at=hero)
+    launch = watch.fights.attacks[1].launch
+    box = (500.0, -500.0, 1500.0, 500.0)
+    while watch.now + STEP < launch - 1e-6:
+        watch(row, at=hero, hidden=(1,), box=box)
+        assert not watch.fights.attacks[1].fired
+
+    # Neither a newer fire timestamp nor the facing or position of a hidden row counts.
+    hidden = row | {"x": 999.0, "angle": 90.0, "firedAgo": 0.01}
+    while watch.now < launch + 0.3:
+        watch(hidden, at=hero, hidden=(1,), box=box)
+    attack = watch.fights.attacks[1]
+    assert attack.launch == launch
+    assert attack.fired
+    assert attack.place == (0.0, 0.0)
+    assert math.degrees(attack.axis) == pytest.approx(-45.0 + rate * (watch.now - launch))
+
+
+def test_a_beam_windup_entering_the_picture_keeps_its_own_clock():
+    watch = Watch()
+    watch.hide()
+    watch(unit(at=(450.0, 0.0), pose="HadesBattleCastBeam_Start", ago=0.78, hpFrac=0.4))
+
+    # live142: reacquiring Hades in mid-charge did not give the beam the short
+    # wind-up of his strike out of hiding.
+    attack = watch.fights.attacks[1]
+    assert watch.now - watch.fights._back < STEP * 2
+    assert attack.launch - watch.now == pytest.approx(1.2 - 0.78)
