@@ -25,6 +25,7 @@ AIMED = 0.2  # seconds before the throw
 BARREL = 55.0
 SAME = 0.12  # closer than this it is the same throw
 SEEN = 0.45  # a throw first seen later than this may have begun out of sight
+KNOWN = 0.2  # seconds between the soonest and the latest landing of a bomb whose time he as good as knows
 SOONEST, LATEST = 1.2, 2.9  # to the ground from a throw he did not see (36 recorded ones: 1.52 to 2.86 s)
 MARKED = 0.06  # a ring and a throw closer than this may belong together
 NEAR = 300.0  # and so may a ring this near to where the throw should come down (0.3 s between looks: up to 274)
@@ -173,8 +174,12 @@ class PestBombs:
         """Whether any is still to come down; with `visit`, in that room."""
         return visit in (None, self._visit) and any(now < bomb.latest for bomb in self._bombs)
 
-    def strikes(self, now, way, until, shielded=None, early=0.0) -> int:
-        """Bombs that come down on him within `until` seconds if he goes `way(seconds from now)`;
+    def strikes(self, now, way, until, shielded=None, early=0.0) -> float:
+        """Bombs that come down on him within `until` seconds if he goes `way(seconds from now)`.
+
+        One whose time he knows counts whole. One that may come at any moment counts by the share
+        of that time, as far as `until`, in which it would hit him: no way out is safe then, but
+        the shorter one is better than staying (handoff 402). It is over 0 if it could hit at all.
         `early`: or would, if they came down up to so much sooner, or half as much later."""
         def struck(place, left):
             if shielded and shielded[0] <= left <= shielded[1]:
@@ -188,5 +193,7 @@ class PestBombs:
             if first > last or bomb.latest <= now:
                 continue
             steps = math.ceil((last - first) / 0.1)  # of the time in which it may come down
-            hits += any(struck(bomb.place, first + (last - first) * k / max(steps, 1)) for k in range(steps + 1))
+            struck_at = [struck(bomb.place, first + (last - first) * k / max(steps, 1)) for k in range(steps + 1)]
+            known = bomb.latest - bomb.soonest <= KNOWN
+            hits += any(struck_at) if known else sum(struck_at) / len(struck_at)
         return hits
