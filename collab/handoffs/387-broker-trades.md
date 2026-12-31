@@ -20,3 +20,23 @@ May edit: `agent/macro/broker.py`, `agent/macro/house_trade.py`, the Broker's li
 - Tests: the chain from Nectar; the Keys offer first; only what is needed; the reserve of 60; an unconfirmed purchase; a row that vanishes; an absent counter; a wrong screen; STOP and a frozen stream; rank unknown or 5: no visit. Mod test for the priority rows and the counters.
 - `tests/test_broker.py tests/test_bridge_mod.py tests/test_sword_aspect.py tests/test_weapons.py` pass; pyflakes clean.
 ## Report
+
+### Implementation
+
+- The Broker buys only the approved trades, in order of Keys for Blood, Ambrosia for Blood, Diamonds for Ambrosia and Nectar for Diamonds. It buys towards the last surveyed sword rank and preserves the weapon Key reserve and 60 Nectar. It only starts an intermediate trade if the remaining offers are drawn and it can afford to convert the result into Blood.
+- A click requires the same Market page, trade and balances before and after moving the pointer. Confirmation checks the exact debit and credit, with the limited row gone or the repeatable page intact. The macro stops on an uncertain result or the visit deadline. Each attempt is written to `house.jsonl` as `broker_trade`, including its last observed balances if interrupted, and a completed visit writes a `broker` summary.
+- The bridge gates balances on the live resource HUD. `MarketScreen.lua` opens with the HUD shown, and `UIScripts.lua` omits a zero balance until its counter has appeared. An undrawn balance stays absent, and a trade cannot debit it. A credit into an undrawn balance is confirmed only when the counter appears showing one. A confirmed Blood purchase prompts a courtyard aspect check on the same House trip even if the Blood HUD counter has yet to appear there.
+
+### Offline checks
+
+All Python commands used the live-session lock with stdin redirected from `/dev/null`.
+
+- `-m pytest -q -p no:cacheprovider tests/test_broker.py tests/test_bridge_mod.py tests/test_sword_aspect.py tests/test_weapons.py` passed all 295 tests. Earlier runs found that the existing gift fixture claimed to display a Nectar counter without a live anchor. The fixture now models the drawn anchor.
+- `-m pytest -q -p no:cacheprovider tests/test_courtyard_loop.py` passed all 17 tests.
+- `-m pyflakes scripts agent` and `git diff --check` passed.
+
+### First eligible live visit
+
+- Confirm the stall and sole use prompt appear, the Market shows the priority prices and any limited Keys offer, and each logged debit and credit matches the HUD. Check that the first Diamond, Ambrosia or Blood counter appears after receiving one and stays readable when spent down to zero. Confirm a repeatable row stays clickable and the limited offer disappears.
+- Check that the visit closes the Market and reaches the bedroom door. In the same House trip, look for `sword_aspect` purchases matching the Blood bought, with the equipped aspect unchanged and the intended rank reached if funds covered it.
+- The existing stall visibility investigation and live validation remain open.

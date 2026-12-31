@@ -24,20 +24,22 @@ def wait_menu(macro, bridge, map_name: str, screen: str, condition, timeout: flo
     return obs if in_menu(obs, map_name, screen) and condition(obs) else {}
 
 
-def click_purchase(macro, bridge, button: dict, still_drawn) -> bool:
+def click_purchase(macro, bridge, button: dict, still_drawn, *, deadline: float | None = None) -> bool:
     """Recheck the exact offer after moving the cursor and before pressing."""
     safe = _safety(macro)
     safe()
-    if not still_drawn(bridge.policy_obs() or {}):
+    if not still_drawn(bridge.policy_obs() or {}) or (deadline is not None and time.monotonic() >= deadline):
         return False
     aim = ui_to_window(button["x"], button["y"], macro.bounds.width, macro.bounds.height)
     macro.c.apply(Action(aim=aim))
-    deadline = time.monotonic() + 0.15  # allow hover to settle, as in Macro.click_ui
-    while time.monotonic() < deadline:
+    hover_until = time.monotonic() + 0.15  # allow hover to settle, as in Macro.click_ui
+    if deadline is not None:
+        hover_until = min(hover_until, deadline)
+    while time.monotonic() < hover_until:
         safe()
         time.sleep(0.025)
     safe()
-    if not still_drawn(bridge.policy_obs() or {}):
+    if not still_drawn(bridge.policy_obs() or {}) or (deadline is not None and time.monotonic() >= deadline):
         return False
     macro.c.tap("attack", hold_s=0.06)
     return True

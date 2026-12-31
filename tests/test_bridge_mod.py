@@ -1119,7 +1119,7 @@ function Contains(t, wanted)
   return false
 end
 function IsAlive(a) return a.Id ~= 92 end
-function IdExists(a) return a.Id == 98 end
+function IdExists(a) return a.Id == 98 or a.Id == 100 end
 function GetGenusName(unit) return unit.GenusName or unit.Name end
 function GetUseData(unit) return unit.DrawnUseData end
 function CanReceiveGift() error("The bridge must not recompute gift eligibility") end
@@ -3703,10 +3703,13 @@ def test_broker_exports_only_rows_drawn_in_the_market_input_loop():
     rt.execute(STUBS + """
         function GetMapName() return "DeathArea" end
         function HandleScreenInput(screen) screen.KeepOpen = true; return "native return" end
-        for id = 70, 84 do locs[id] = { X = id, Y = 40 } end
-        GameState = { Resources = { LockKeys = 39, SuperLockKeys = 1 } }
-        ScreenAnchors = { UsePrompts = { [70] = 71 }, ResourceShowing = { LockKeys = true },
-                          ResourceAnchorIds = { LockKeys = 72, SuperLockKeys = 73 } }
+        for id = 70, 90 do locs[id] = { X = id, Y = 40 } end
+        GameState = { Resources = { LockKeys = 39, SuperLockKeys = 1, GiftPoints = 80,
+                                    SuperGems = 2, SuperGiftPoints = 1 } }
+        ScreenAnchors = { UsePrompts = { [70] = 71 },
+                          ResourceShowing = { LockKeys = true, GiftPoints = true, SuperGiftPoints = true },
+                          ResourceAnchorIds = { LockKeys = 72, SuperLockKeys = 73, GiftPoints = 79,
+                                                SuperGems = 80, SuperGiftPoints = 91 } }
         MapState = { ActiveObstacles = { [70] = { OnUsedFunctionName = "UseMarketObject" } } }
         ActiveScreens = {}
         CurrentRun.MarketItems = { { BuyName = "HiddenOffer" } }
@@ -3720,22 +3723,49 @@ def test_broker_exports_only_rows_drawn_in_the_market_input_loop():
                               Data = { BuyName = "HiddenOffer", BuyAmount = 1,
                                        CostName = "Gems", CostAmount = 10 } },
         }}
+        local function priority(index, id, buy, cost, currency)
+          market.Components["PurchaseButton" .. index] = { Id = id,
+            OnPressedFunctionName = "HandleMarketPurchase", Data = { Priority = true,
+              BuyName = buy, BuyAmount = 1, CostName = currency, CostAmount = cost } }
+          market.Components["PurchaseButtonTitle" .. index] = { Id = id + 1 }
+          market.Components["PurchaseButtonTitle" .. index .. "SellText"] = { Id = id + 2 }
+        end
+        priority(5, 82, "SuperGems", 10, "GiftPoints")
+        priority(6, 85, "SuperGiftPoints", 2, "SuperGems")
+        priority(7, 88, "SuperLockKeys", 1, "SuperGiftPoints")
     """)
     rt.execute(MOD.read_text())
     rt.execute("""
         local o = AgentBridge.Snapshot()
         assert(o.house.broker.x == 70 and o.house.broker.promptTarget)
-        assert(o.house.keys == 39 and o.house.titanBlood == nil and o.broker == nil)
+        assert(o.house.keys == 39 and o.house.nectar == 80 and o.broker == nil)
+        assert(o.house.titanBlood == nil and o.house.diamonds == nil and o.house.ambrosia == nil)
         locs[71] = nil
         assert(not AgentBridge.Snapshot().house.broker.promptTarget)
         ActiveScreens.Market = true
         assert(AgentBridge.Snapshot().broker == nil)
         assert(HandleScreenInput(market) == "native return")
-        local menu = AgentBridge.Snapshot().broker
-        assert(#menu.rows == 1 and menu.rows[1].buy == "SuperLockKeys" and menu.rows[1].amount == 1)
+        ScreenAnchors.ResourceShowing.SuperGems = true
+        ScreenAnchors.ResourceShowing.SuperLockKeys = true
+        locs[91] = { X = 91, Y = 40 }
+        o = AgentBridge.Snapshot()
+        assert(o.house.titanBlood == 1 and o.house.diamonds == 2 and o.house.ambrosia == 1)
+        local menu = o.broker
+        assert(#menu.rows == 4 and menu.rows[1].buy == "SuperLockKeys" and menu.rows[1].amount == 1)
         assert(menu.rows[1].currency == "LockKeys" and menu.rows[1].cost == 15 and menu.rows[1].limited)
+        assert(menu.rows[2].buy == "SuperGems" and menu.rows[2].currency == "GiftPoints"
+               and menu.rows[2].cost == 10 and menu.rows[2].limited == false)
+        assert(menu.rows[3].buy == "SuperGiftPoints" and menu.rows[3].currency == "SuperGems"
+               and menu.rows[3].cost == 2 and menu.rows[3].limited == false)
+        assert(menu.rows[4].buy == "SuperLockKeys" and menu.rows[4].currency == "SuperGiftPoints"
+               and menu.rows[4].cost == 1 and menu.rows[4].limited == false)
         market.Components.PurchaseButtonTitle3 = nil
-        assert(#AgentBridge.Snapshot().broker.rows == 0)
+        GameState.Resources.SuperGiftPoints = 0
+        assert(#AgentBridge.Snapshot().broker.rows == 3 and AgentBridge.Snapshot().house.ambrosia == 0)
+        ShowingCombatUI = false
+        o = AgentBridge.Snapshot()
+        assert(o.house.keys == nil and o.house.nectar == nil and o.house.titanBlood == nil
+               and o.house.diamonds == nil and o.house.ambrosia == nil)
         ActiveScreens.Dialog = true
         assert(AgentBridge.Snapshot().broker == nil)
     """)

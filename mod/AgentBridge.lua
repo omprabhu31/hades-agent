@@ -1291,6 +1291,13 @@ function Sections.houseWeapons(obs)
   if not house or obs.screen == "PauseScreen" then return end
   house.keys = drawnHouseResource(obs, "LockKeys")
   house.titanBlood = drawnHouseResource(obs, "SuperLockKeys")
+  house.nectar = drawnHouseResource(obs, "GiftPoints")
+  if house.map == "DeathArea" then
+    -- MarketScreen.lua opens with PersistCombatUI and draws the trade prices.
+    -- The balances themselves are on the House HUD (UIScripts.lua:585-681).
+    house.diamonds = drawnHouseResource(obs, "SuperGems")
+    house.ambrosia = drawnHouseResource(obs, "SuperGiftPoints")
+  end
   if house.map ~= "RoomPreRun" or #obs.screens ~= 0 then return end
   local prompts = (ScreenAnchors or {}).UsePrompts or {}
   local kits = {}
@@ -1557,10 +1564,6 @@ function Sections.houseGifts(obs, info, run)
 
   -- Resource count and equipped icon only while their HUD anchors are drawn
   -- (UIScripts.lua:585-681, 1265-1339, 1558-1604).
-  if obs.hud and anchors.ResourceShowing and anchors.ResourceShowing.GiftPoints
-    and anchors.ResourceAnchorIds and anchors.ResourceAnchorIds.GiftPoints then
-    house.nectar = GameState.Resources.GiftPoints
-  end
   if obs.hud and #obs.screens == 0 and anchors.TraitBacking then
     for _, trait in pairs(run.Hero.Traits or {}) do
       if trait.Slot == "Keepsake" and not trait.Hidden and trait.AnchorId and IdExists({ Id = trait.AnchorId }) then
