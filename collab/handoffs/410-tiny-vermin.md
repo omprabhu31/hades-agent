@@ -25,3 +25,63 @@ A small module of its own in `agent/policy/` with its hooks in `heuristic.py`, t
 - `tests/test_heuristic*.py` files that touch wind-ups pass; pyflakes clean.
 
 ## Report
+
+Implementation complete. Pending independent review and a live check.
+
+- `agent/policy/tiny_vermin.py` tracks the observed ram cue past its disappearance, estimates contact from visible range and closing movement, and detects a burrow from consecutive on-screen positions of the same enemy. The ram estimate uses a nominal launch time only at close range. Late or distant launches need visible closing movement. The tracker resets on a room visit.
+- `agent/policy/heuristic.py` exempts this enemy's cue from the generic immediate dodge in this room. Early attacks can continue. Attack, special and cast are withheld before predicted contact. The ram prefers a dash across its line. A burrow starts a guarded walk out of a 400-unit circle, followed by a hold outside it. If the wave is due and the wall leaves no improving step, a safe dash can still shield the hero. The existing terrain, landing, poison, rat-bite and shot checks apply. A competing bite can still take the dash.
+- `tests/test_tiny_vermin.py` covers the recorded ram and burrow positions, early and late weapon presses, another enemy sharing the cue, visibility and room reset.
+
+### Offline replay
+
+Scripts and outputs are kept in `runtime/analysis/410/`. `replay410.py 0` and `1` feed alternate pairs of frames through `HeuristicPolicy.act`. Both phases use the same recording and are a check on sensitivity to which frame lands on a decision. Damage timestamps are used only for scoring. `project` additionally advances the hero from the first visible jump using the commanded heading, nominal dash distance and 540 units/s walk speed. The recorded boss and hazards stay in place on their recorded timeline. Distances are the last projected positions sampled at or before the hit.
+
+Fourteen rams completed. A further cue at 106.259 s had no resolved ram in the recording. The table gives the dedicated dash orders in seconds after cue onset. A dash covers an old hit on timing alone if ordered 0.05 to 0.29 s before it. The orders cover **8/9** and **5/9** of the recorded contacts in phases 0 and 1 respectively. The five rams without logged contact cannot be scored for protection. No attack, cast or special was ordered while the late-ram weapon hold was active.
+
+| Cue in visit (s) | Recorded contact after cue (s) | Phase 0 order and coverage | Phase 1 order and coverage |
+| ---: | ---: | --- | --- |
+| 14.713 | 1.717 | 1.589, covered | 1.536, covered |
+| 18.399 | No hit | 1.630 | 1.680 |
+| 24.582 | 1.804 | 1.675, covered | 1.624, covered |
+| 35.450 | No hit | 1.956 | No ram dash |
+| 48.204 | 1.736 | 1.625, covered | 1.573, covered |
+| 55.406 | 1.609 | 1.568, late | 1.618, late |
+| 58.774 | 1.955 | 1.676, covered | 1.625, early |
+| 62.758 | 1.959 | 1.706, covered | 1.656, early |
+| 69.086 | 1.688 | 1.477, covered | 1.529, covered |
+| 74.795 | 1.842 | 1.747, covered | 1.799, late |
+| 80.992 | No hit | No ram dash | No ram dash |
+| 85.793 | No hit | 1.657 | 1.710 |
+| 92.680 | 1.752 | 1.615, covered | 1.666, covered |
+| 96.623 | No hit | 1.560 | 1.612 |
+
+Separate rat-bite dodges spent the dash during the 35.450 and 80.992 s rams. The late ram at 80.992 s was moving away when seen to start. The fast hit at 55.406 s remains a timing risk with either phase. The two later contacts at 58.774 and 62.758 s show how estimates based on the first approach can be early when the rat takes longer to close.
+
+The recording shows 13 abrupt displacements of the boss and eight logged shockwave hits. The eight hits were 0.820 to 1.373 s after the jump, at sampled radial distances of 89 to 338 units. The 400-unit clearance is a policy margin. The five other jumps have a nearby generic visible fire cue, whose weapon is unlabelled, so the table marks those times as estimates. The original hero was outside 400 units at four of those cues. No damage event identifies the exact wave timing or hitbox for the other jumps.
+
+The movement projection covers **8/8** logged shockwave hits in each phase. For each jump, the table shows projected range at the hit or estimated fire time and any dedicated dash order relative to the jump.
+
+| Jump in visit (s) | Hit or estimated fire after jump (s) | Original range (units) | Phase 0 range and dash | Phase 1 range and dash |
+| ---: | --- | ---: | --- | --- |
+| 9.721 | 1.095 estimated | 431 | 405, no dash | 420, no dash |
+| 12.850 | 1.373 hit | 171 | 422, no dash | 421, no dash |
+| 23.253 | 0.832 hit | 91 | 96, dash at 0.723 | 333, dash at 0.781 |
+| 30.913 | 1.012 hit | 182 | 192, dash at 0.784 | 187, dash at 0.732 |
+| 40.818 | 0.899 hit | 166 | 422, no dash | 426, no dash |
+| 43.765 | 1.057 hit | 338 | 451, no dash | 446, no dash |
+| 46.839 | 0.865 hit | 190 | 412, no dash | 411, no dash |
+| 53.574 | 0.925 estimated | 1332 | 1332, jump unseen | 1343, jump unseen |
+| 67.597 | 0.852 estimated | 141 | 409, no dash | 408, no dash |
+| 73.483 | 0.820 hit | 89 | 500, no dash | 470, no dash |
+| 91.083 | 0.883 estimated | 446 | 453, no dash | 446, jump unseen |
+| 101.561 | 0.959 estimated | 504 | 597, no dash | 612, no dash |
+| 104.546 | 1.221 hit | 142 | 435, no dash | 403, no dash |
+
+This is a timing check and movement projection using one recorded visit. It cannot establish damage saved, whether an order becomes a successful in-game dash, actual wall collision, weapon recovery, later tracking from the hero's changed trajectory, or how the adds and boss react. The two wall-limited burrows rely on the dash window and the projected 403-unit exit has little margin. Occluded or small jumps can go unrecognised, and the policy keeps its ordinary priority for poison and other incoming attacks. Check these in a subsequent live visit.
+
+### Verification
+
+- Under the shared lock, `-m pytest -q -p no:cacheprovider tests/test_tiny_vermin.py tests/test_policy_heuristic.py tests/test_asterius_swings.py tests/test_chariot.py` passed all 418 tests. Five selected regressions were also run against the previous policy and all failed as expected.
+- The locked `-m pyflakes scripts agent tests/test_tiny_vermin.py` and `git diff --check` passed.
+- `compare410.py` replayed the other mini-boss in the same room from live148. All 1,282 actions matched the previous policy across the two phases.
+- The full suite and live check are for the lead. The game, mod and saves were untouched.

@@ -36,6 +36,7 @@ from agent.policy import snakestones
 from agent.policy import pits
 from agent.policy import styx
 from agent.policy import theseus_spin
+from agent.policy import tiny_vermin
 from agent.policy.butterflies import Butterflies
 from agent.policy.elysium_splitter import SplitterThreat
 from agent.policy.far_crystals import FarCrystals
@@ -3122,6 +3123,7 @@ class HeuristicPolicy:
         self._bull_near = self._bull_due = False  # in reach of his next swing; and only a dash helps now
         self._rush: _Rush | None = None
         self._bull_at = None  # when and where he was last in the picture
+        self._vermin = tiny_vermin.TinyVermin()
         self._bull_runs = 0  # looks in a row at which he came on as fast as in a charge
         self._throw: _Throw | None = None
         self._theseus_at = None  # when and where he was last seen, and his facing
@@ -3427,6 +3429,7 @@ class HeuristicPolicy:
         if room != self._frame_room:
             self._frame_room = room
             self._assassin_tells.reset()
+            self._vermin.reset()
             self._dash_from = None  # he is somewhere else now, not carried there by a dash
             self._alecto_saws.reset()
             self._chariot_samples.clear()
@@ -4271,6 +4274,11 @@ class HeuristicPolicy:
         self.known_enemies = raw_obs.get("enemies")
         self._follow_search()
         self._observe_frame(raw_obs)
+        if room == tiny_vermin.ROOM:
+            vermin = next((enemy for enemy in raw_obs.get("enemies") or ()
+                           if enemy.get("name") == tiny_vermin.ENEMY and not enemy.get("lastSeen")
+                           and self._cue_view.drawn(unit_position(enemy))), None)
+            self._vermin.observe(self._game_now, position, vermin)
         if room == assassin.ROOM:
             self._watch_assassin(raw_obs, position)
         self._hydra_dart_dodge = False
@@ -4411,6 +4419,7 @@ class HeuristicPolicy:
             self._on_bank(position)
         self._narrow_stuck_bank(raw_obs, position)
         self._sword_opening = None
+        self._vermin_dash = None
         self._bull_answer = None
         self._see_god_marks(raw_obs, position)
         movement, button, aim = chosen_action = self._choose(raw_obs, hero, hud, position)
@@ -4700,7 +4709,7 @@ class HeuristicPolicy:
                        and self._frame_room[0] == styx.HADES_ROOM
                        and any(isinstance(row, dict) and row.get("name") == "SwordTwoComboTrait"
                                for row in hud.get("traits") or ()))
-        if (shielded or flurry_hold) and button in (ATTACK, SPECIAL, CAST):
+        if (shielded or flurry_hold or self._vermin.hold_weapon(self._game_now, position)) and button in (ATTACK, SPECIAL, CAST):
             button = IDLE
             self._sword_chain = None  # this swing is not taken
         if self.nova_weave and not rail_held:
@@ -4791,7 +4800,9 @@ class HeuristicPolicy:
         if button == DASH:
             self._dash_wait = self.config.dash_cooldown_steps
             self._dash_at, self._dash_from = self._game_now, self._game_place
-            self._dash_through = (self._rush_due or self._styx_due or self._spin_due or self._bull_due
+            if self._vermin_dash is not None:
+                self._vermin.note_dash(wave=self._vermin_dash == "wave")
+            self._dash_through = (self._vermin_dash is not None or self._rush_due or self._styx_due or self._spin_due or self._bull_due
                                   or self._mark_due or movement and movement == self._launch_dash or movement and self._dash_meets_bomb(raw_obs, position, movement))
             if self._throw_due and self._throw is not None:
                 self._throw.spent, self._throw.stands = True, None
@@ -7004,6 +7015,9 @@ class HeuristicPolicy:
                     and _is_crusher(enemy)):
                 continue  # outside its landing ellipse: _touchdown_reflex let it go
             name = windup.get("name")
+            if (self._frame_room[0] == tiny_vermin.ROOM and name == tiny_vermin.RAM_CUE
+                    and enemy.get("name") == tiny_vermin.ENEMY):
+                continue  # the dedicated reflex keeps its dash for contact
             if name == _SHIELD_PUNCH and enemy.get("name") == _SHIELD_ELITE:
                 chain = self._shield_spins.get(enemy.get("id"))
                 began = self._game_now - (windup.get("ago") or 0.0)
@@ -9139,6 +9153,59 @@ class HeuristicPolicy:
 
         order = [move for move in sorted(range(1, AIM_SECTORS + 1), key=along, reverse=True)[:5] if past(move)]
         return self._open_walk(obs, position, order, reach)
+
+    def _vermin_escape(self, obs, position, facing, targets, ranged, other_due, evade, check_reflex):
+        vermin, now = self._vermin, self._game_now
+        ram_due = vermin.ram_due(now, position, self._decision_seconds)
+        if not ram_due and vermin.wave is None:
+            return None
+
+        adds = [row for row in targets if row[3].get("name") != tiny_vermin.ENEMY
+                and not row[3].get("lastSeen") and not self._cue_view.lost_sight(row[3].get("id"))]
+        other_threats = [*ranged, *self._chariot_other_windups(adds, facing)]
+        threats = other_threats.copy()
+        wave_due = False
+        if vermin.wave is not None:
+            threats.append(_RangedZone(vermin.wave[1], tiny_vermin.WAVE_RADIUS))
+            wave_due = vermin.wave_due(now, position, self._decision_seconds)
+        if ram_due:
+            x, y = vermin.place
+            dx, dy = position[0] - x, position[1] - y
+            length = math.hypot(dx, dy)
+            normal = ((-dy / length, dx / length),) if length else ()
+            threats.append(_RangedZone(vermin.place, tiny_vermin.RAM_WIDTH, normal))
+
+        due = ram_due or wave_due
+        dodge = evade(threats, due or other_due, replan=True,
+                      reserve_dash=not (due or other_due or self._in_shot_lane))
+        if (due and (dodge is None or not dodge[0]) and self._protective_dash_ready
+                and self._previous_button != DASH):
+            # A wall can deny every improving step. Use the shield even if
+            # the best safe landing is still inside this blow.
+            source = vermin.place if ram_due else vermin.wave[1]
+            aim = aim_sector(math.atan2(position[1] - source[1], source[0] - position[0]))
+
+            def rank(move):
+                end = LavaView.end(position, move, self.config.dash_distance)
+                return -math.dist(source, end)
+
+            def allowed(move):
+                return check_reflex((move, DASH, aim), threats=other_threats) is None
+
+            move = self._safe_dash(obs, position, rank, allowed=allowed)
+            if move:
+                self.reflex_movement = self._ranged_walk = True
+                dodge = move, DASH, aim
+        if dodge is not None:
+            if dodge[1] == DASH and due:
+                self._vermin_dash = "ram" if ram_due else "wave"
+            return dodge
+        if vermin.wave is not None:
+            # Stay clear until the wave has passed. A walk towards the boss
+            # for the next swing would put him back inside the circle.
+            self.reflex_movement = True
+            return 0, IDLE, aim_sector(facing)
+        return None
 
     def _bull_dash(self, position, targets, ranged, evade):
         """The dash through a swing about to come. It goes before the reflexes
@@ -14268,6 +14335,12 @@ class HeuristicPolicy:
         if dodge is not None:
             return dodge
 
+        if position is not None and self._frame_room[0] == tiny_vermin.ROOM and not hero.get("poisoned"):
+            dodge = self._vermin_escape(obs, position, facing, targets, ranged,
+                                        release_dash or shot_dash, evade, check_reflex)
+            if dodge is not None:
+                return dodge
+
         previous_dodge = self._dodge_cue, self._whirl_cue, self._sidestep
         # A blow close by that needs the dash, or a spin, comes before a punch far off.
         windup = self._windup_reflex(targets, hazards, facing, position, far_punch=not (release_dash or shield_spins))
@@ -15591,7 +15664,7 @@ class HeuristicPolicy:
             close_away = (aim_sector(_bearing(threats[0], facing)) + _HALF_TURN) % AIM_SECTORS
             move, clear = self._pick_dash(
                 [(close_away + turn) % AIM_SECTORS for turn in (0, 1, -1, 2, -2)], _landing_rows(hazards))
-            self._damage_dash = bool(clear and self._protective_dash_ready)
+            self._damage_dash = bool(clear and self._protective_dash_ready and not self._vermin.reserve_dash)
             return move, (DASH if self._damage_dash else IDLE), aim
 
         threat = enemy_threat_class(target[3])
@@ -15743,7 +15816,7 @@ class HeuristicPolicy:
                         self.reflex_movement = not self.short_bank_pulse
                         return reposition, IDLE, aim
             if isinstance(movement, tuple):
-                if not self._dash_wait and self._previous_button != DASH:
+                if not self._dash_wait and self._previous_button != DASH and not self._vermin.reserve_dash:
                     self.reflex_movement = True
                     move, button = movement
                     return move, button, aim
