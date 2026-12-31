@@ -6,10 +6,13 @@ import pytest
 
 from agent.env import combat
 from agent.env.actions import ATTACK, CAST, IDLE, SPECIAL, decode_action
+from agent.env.navigation import CombatApproach
 from agent.env.observations import nearest_units
 from agent.input.watchdog import CombatInputWatchdog
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
+from agent.policy.unstick import UnstickPolicy
+from tests import test_far_crystals as far
 from tests.test_aim_from_him import WINDOW, heading, placed
 from tests.test_env_combat import FakeBridge, FakeClock, FakeController, _frozen_hero_run, scene
 
@@ -164,3 +167,50 @@ def test_watchdog_repeats_the_decoded_cast_cursor():
     retries = [fields for event, fields in events if event == "resync_action"]
     assert retries and retries[0]["buttons"] == ["cast"]
     assert heading(obs, retries[0]["aim"]) == pytest.approx(0.3)
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_the_runner_hands_each_step_the_bearing_of_its_own_decision(wrapped):
+    from scripts.run_agent import policy_episode
+
+    class Policy:
+        cast_aim = None
+        turn = 0
+
+        def reset(self):
+            pass
+
+        def act(self, obs):
+            self.turn += 1
+            self.cast_aim = None if self.turn == 2 else (0, 0.2)
+            return np.array([0, IDLE if self.turn == 2 else CAST, 0])
+
+    class Env:
+        cast_aim = None
+        seen = ()
+
+        def step(self, action):
+            self.seen += self.cast_aim,
+            return None, 0.0, len(self.seen) == 3, False, {"raw_obs": {}}
+
+        def close(self):
+            pass
+
+    env, policy = Env(), Policy()
+    policy_episode(UnstickPolicy(policy) if wrapped else policy)(env, None, {"raw_obs": {}}, lambda info: None)
+    assert env.seen == ((0, 0.2), None, (0, 0.2)) and env.cast_aim is None
+
+
+@pytest.mark.parametrize("mirror", [None, 3000.0])
+def test_a_throw_at_a_far_crystal_has_its_bearing(monkeypatch, mirror):
+    monkeypatch.setattr(CombatApproach, "terrain_view", lambda self, obs: (
+        ("room", 1), obs["room"]["map"][0], (True, obs["room"]["map"][1])))
+    game = far.Game((1690, 150), [far.FAR], mirror=mirror, ammo=1)
+    monkeypatch.setattr(game.policy._stones, "most_held", 3)
+    obs = game.obs()
+    assert game.policy.act(obs)[1] == CAST
+    hero, crystal = obs["hero"], obs["enemies"][0]
+    sector, bearing = game.policy.cast_aim
+    true = math.atan2(hero["y"] - crystal["y"], crystal["x"] - hero["x"])
+    assert math.remainder(bearing - true, math.tau) == pytest.approx(0)
+    assert abs(math.remainder(true - sector * math.pi / 4, math.tau)) > 0.1  # the heading alone is off

@@ -11628,8 +11628,10 @@ class HeuristicPolicy:
         fires = exposed and rail.held(obs.get("hero") or {}) and all(
             gap >= 1 or any(zone is lane for lane in self._rush_zones) for zone, gap in zip(threats, initial))
         if fires:
+            kept = self.cast_aim  # only a shot is taken from here, never a cast
             press = self._rail_press(obs, visible_hud(obs), position, facing, targets, targets, hazards, fuses,
                                      None, bomb=False)
+            self.cast_aim = kept
             attack = press[2] if press is not None and press[1] == ATTACK else None
         if exposed:
             clear = {move: rank for move in moves if (rank := walk_score(move)) is not None and rank > start}

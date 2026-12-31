@@ -1,5 +1,5 @@
 # 414: casts aimed at the enemy, not at the nearest of eight headings
-Status: IN PROGRESS
+Status: DONE, reviewed by a fresh Codex and a fresh Claude session; live check open
 Owner: Codex (implementer), Claude lead
 ## Goal
 A cast flies straight at the enemy it is meant for. A player aims freely with the mouse; the agent's cursor knows eight headings, so a cast can start up to 22.5 degrees off.
@@ -46,3 +46,8 @@ The brief's list of geometry checks needed one qualification. Ordinary casts can
 - Ran `-m pytest -q -p no:cacheprovider` through the shared lock, one file per invocation. `test_free_aim.py` passed 18, `test_aim_from_him.py` 298, `test_env_combat.py` 144, `test_call.py` 161, `test_rail.py` 12, `test_snakestones.py` 76, `test_fetch_stones.py` 45, `test_opening_cast.py` 169 and `test_far_crystals.py` 60. An initial test fixture lacked a navigator field, and a later moving-target test asked for a second cast during the first cast's root. Both fixtures were corrected and rerun.
 - `-m pyflakes scripts agent` through the lock and `git diff --check` both passed.
 - Ran `cut_414.py` and `replay_414.py` through the lock for Tartarus, Elysium and Styx. Cuts, scripts and the per-frame result are in the local analysis directory for 414.
+
+## Review
+Both: merge after fixes. Taken: a test that the runner hands the bearing on, through `UnstickPolicy` too, and clears it at the end (Claude); the rail's look for a shot in a dodge no longer overwrites the bearing of the cast (Claude, from reading); a test for a throw at a crystal over a pit. Left as it is: the bearing is checked from his place at the decision and sent a frame or a few later (both; Codex built a case with a move of 20 units in which the line then sent would light an urn). The eight headings had the same lag; in 24 recorded casts his own way turned the bearing by under 1.5 degrees mostly, 5.2 at worst (Claude). The fixes are the lead's, tested (six planted faults, all caught), not re-reviewed.
+## Live check
+`runtime/analysis/414/casts.py LIVE`: the share of casts more than 7.5 degrees off the enemy nearest to their line (of those up to 22.5), base 3,220 of 8,273 (39%) in live143 to live152. Pass at 20% or less after 300 casts. Hits per cast, base 5,019 of 8,273 (61%; 43 to 93% under 7.5 degrees by session): only a sign. Look at any cast that lights an urn beside him.

@@ -271,6 +271,7 @@ def policy_episode(policy, *, prepare_geometry=None, sword_trial=None):
             env.bank_guard_limit = None
             env.navigation_paused = False
             env.known_enemies = None
+            env.cast_aim = None
             env.guarded_spawn_wait = False
             env.wading = 0
             env.spawn_wait_ranged_clear = None
