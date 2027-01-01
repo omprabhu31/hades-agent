@@ -323,6 +323,35 @@ def test_walking_crossing_recovers_from_wet_pose_outside_corridor(monkeypatch):
     assert state["pos"][0] < 55
 
 
+def test_he_holds_the_key_through_a_walking_crossing(monkeypatch):
+    """Not a pulse and a settle at a time, which burns him for longer (handoff 424)."""
+    from test_macro_walk_detours import FAKE_WALL, _plate_world
+
+    grid = island_grid(140)
+    monkeypatch.setattr(planner, "load", lambda room: grid)
+    monkeypatch.setattr("agent.macro.driver.time.time", lambda: FAKE_WALL)
+
+    def crossing(**options):
+        macro, state = _plate_world(monkeypatch, speed=1, rate=305, captures_every=1 / 60,
+                                    transport=0.034, plate=(0, 0), start=(12.5, 12.5), traps=False)
+        snapshot = macro._snapshot
+
+        def in_room():
+            obs, *rest = snapshot()
+            return {**obs, "room": {"name": "B_Test"}, "doors": [{"id": 10, "x": 425, "y": 12.5}]}, *rest
+
+        macro._snapshot = in_room
+        macro.obs = lambda: in_room()[0]
+        assert macro.walk_to(325, 12.5, radius=15, timeout=6, lava_walk=((12.5, 12.5), 1), **options)
+        assert all(abs(y - 12.5) < 1 and x < 340 for _, x, y in state["trail"])
+        wet = [t for t, x, _ in state["trail"] if grid.lava_clearance((x, 12.5), (x, 12.5), 1) <= 0]
+        return wet[-1] - wet[0]
+
+    held = crossing()
+    refused = crossing(step_ok=lambda *args: True)  # every step checked by the caller: pulses, as before
+    assert refused > 1.5 * held
+
+
 @pytest.mark.parametrize("mapped_route", [False, True])
 def test_unusable_boat_route_leaves_legacy_approach_available(monkeypatch, mapped_route):
     from test_macro_walk_detours import FAKE_WALL, _plate_world
