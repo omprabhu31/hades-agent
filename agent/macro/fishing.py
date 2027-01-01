@@ -47,6 +47,7 @@ _BOOTH_SIDES = (((3690.0, 5235.0), (3640.0, 5265.0), (3585.0, 5310.0)),
 _BOOTH_SECONDS = 3.0  # a leg
 _LOUNGE_RADIUS = 30.0
 _LOUNGE_BACK_SECONDS = 25.0
+_TALLY_SECONDS = 5.0
 _LOUNGE_WIDTH = 250.0  # no nearer than this to any other place he walks to in the Hall
 _LOUNGE_DOOR = 150.0  # as near as `walk_hall` comes to its points
 LOUNGE_TRIES = 3  # a visit
@@ -302,8 +303,9 @@ def _pass_booth(macro, bridge, end, *, inward, until=None):
         return not in_world(obs, HALL) or (until is not None and until(obs))
 
     for side in _BOOTH_SIDES:
-        points = side if inward else side[::-1]
-        for point in points:
+        # Up to the next point of the way: a side is open only once its last leg is walked.
+        points = (*side, LOUNGE[3]) if inward else (*side[::-1], LOUNGE[1])
+        for done, point in enumerate(points):
             passed = walk(point)
             if over():
                 return passed
@@ -311,9 +313,10 @@ def _pass_booth(macro, bridge, end, *, inward, until=None):
                 break
         else:
             return True
-        walk(points[0])  # back off her before the other side
-        if over():
-            return False
+        for point in points[:done][::-1]:  # back the way he came before the other side
+            walk(point)
+            if over():
+                return False
     return False
 
 
@@ -336,21 +339,27 @@ def lounge_way_out(obs):
     here = hero.get("x"), hero.get("y")
     if None in here or (obs.get("house") or {}).get("map") != HALL or math.dist(here, LOUNGE[0]) <= _LOUNGE_DOOR:
         return []
-    way = (*LOUNGE, CHEF)
+    # Behind the counter, which runs from the kitchen's first point to the south-east, either side
+    # of the booth will do. Before it he goes back by the side he stands on: the other way would
+    # lead through Dusa or the table.
+    kx, ky = LOUNGE[3]
+    if here[1] - ky >= 0.4 * (here[0] - kx) - _LOUNGE_RADIUS:
+        legs = [((*LOUNGE, CHEF), leg) for leg in (2, 3, 4)]
+    else:
+        legs = [((*LOUNGE[:2], *side, LOUNGE[3]), leg) for side in _BOOTH_SIDES for leg in range(len(side) + 2)]
 
-    def off(leg):
+    def off(row):
+        way, leg = row
         (ax, ay), (bx, by) = way[leg], way[leg + 1]
         dx, dy = bx - ax, by - ay
         along = ((here[0] - ax) * dx + (here[1] - ay) * dy) / (dx * dx + dy * dy)
         along = min(1.0, max(0.0, along))
         return math.dist(here, (ax + along * dx, ay + along * dy))
 
-    leg = min(range(len(way) - 1), key=off)
-    if off(leg) > _LOUNGE_WIDTH:
+    way, leg = nearest = min(legs, key=off)
+    if off(nearest) > _LOUNGE_WIDTH:
         return []
-    back = list(way[leg::-1])
-    # On the tables' side of it already: nothing to go round.
-    return back[1:] if back[0] == _BOOTH and here[1] < _BOOTH[1] else back
+    return list(way[leg + (way[leg] == _BOOTH)::-1])  # between the booth and the kitchen: from the kitchen
 
 
 def leave_lounge(macro, bridge):
@@ -361,7 +370,7 @@ def leave_lounge(macro, bridge):
     def served(frame):
         return not in_world(frame, HALL) or not (frame.get("house", {}).get("chef") or {}).get("serving")
 
-    _wait_for(bridge, served, _LOUNGE_BACK_SECONDS / 2, safe=safe)
+    _wait_for(bridge, served, _TALLY_SECONDS, safe=safe)
     try:
         with macro._input_stop(end):
             for point in lounge_way_out(bridge.policy_obs() or {}):

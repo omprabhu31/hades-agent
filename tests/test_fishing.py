@@ -267,14 +267,19 @@ def lounge(monkeypatch, prompt_at=fishing.CHEF, blocked=(), here=(4830, 5100)):
     return pier
 
 
+def legs(pier):
+    """His walks, without the ones to where he stands already."""
+    return [point for point, before in zip(pier.walks, [None, *pier.walks]) if point != before]
+
+
 def test_chef_is_reached_through_the_lounge_and_he_comes_out_again(monkeypatch):
     pier = lounge(monkeypatch)
     assert fishing.turn_in_fish(pier, pier) == {"status": "turned_in"}
-    way = [*fishing.LOUNGE[:2], *fishing._BOOTH_SIDES[0], *fishing.LOUNGE[3:]]
-    assert pier.walks == [("hall", way[0]), *way, fishing.CHEF] and len(pier.presses) == 1
+    way = [*fishing.LOUNGE[:2], *fishing._BOOTH_SIDES[0], *fishing.LOUNGE[3:]]  # the fourth twice: it ends the side too
+    assert legs(pier) == [("hall", way[0]), *way, fishing.CHEF] and len(pier.presses) == 1
     pier.walks.clear()
     assert fishing.leave_lounge(pier, pier) == {"status": "left"}
-    assert pier.walks == way[::-1] and pier.at == way[0]
+    assert legs(pier) == way[::-1] and pier.at == way[0]
 
 
 def test_chef_prompt_halfway_ends_the_walk_and_he_turns_back_from_there(monkeypatch):
@@ -294,7 +299,7 @@ def test_a_prompt_already_drawn_needs_no_walk_there_but_one_back(monkeypatch):
     assert fishing.turn_in_fish(pier, pier) == {"status": "turned_in"}
     assert pier.walks == []
     assert fishing.leave_lounge(pier, pier) == {"status": "left"}
-    assert pier.walks == [*fishing.LOUNGE[:2:-1], *fishing._BOOTH_SIDES[0][::-1], *fishing.LOUNGE[1::-1]]
+    assert legs(pier) == [*fishing.LOUNGE[:2:-1], *fishing._BOOTH_SIDES[0][::-1], *fishing.LOUNGE[1::-1]]
 
 
 def test_a_blocked_way_to_the_chef_still_leads_out_of_the_lounge(monkeypatch):
@@ -305,15 +310,33 @@ def test_a_blocked_way_to_the_chef_still_leads_out_of_the_lounge(monkeypatch):
     assert pier.presses == []
     # Each side is tried once, and he steps back from her after each.
     assert pier.walks[3:] == [*bar[:2], bar[0], *stools[:2], stools[0]]
+
     pier.walks.clear()
     assert fishing.leave_lounge(pier, pier) == {"status": "left"}
     assert pier.walks == [tables, entrance]
 
 
+def test_a_side_shut_at_its_very_end_leaves_the_other(monkeypatch):
+    bar, stools = fishing._BOOTH_SIDES
+    pier = lounge(monkeypatch)
+    walk, shut = pier.walk_to, []
+
+    def walk_to(x, y, **keys):
+        if (x, y) == fishing.LOUNGE[3] and not shut:
+            shut.append(pier.walks.append((x, y)))
+            return False
+        return walk(x, y, **keys)
+
+    monkeypatch.setattr(pier, "walk_to", walk_to)
+    assert fishing.turn_in_fish(pier, pier) == {"status": "turned_in"}
+    at = pier.walks.index(fishing.LOUNGE[3])
+    assert pier.walks[at + 1:at + 5] == [*bar[::-1], stools[0]]
+
+
 def test_a_blocked_way_out_is_told_and_taken_up_again(monkeypatch):
     pier = lounge(monkeypatch, here=fishing.CHEF, blocked=[side[0] for side in fishing._BOOTH_SIDES])
     assert fishing.leave_lounge(pier, pier) == {"status": "still_inside"}
-    assert fishing.lounge_way_out(pier.obs())[0] in fishing.LOUNGE[2:4]
+    assert fishing.lounge_way_out(pier.obs())
 
 
 @pytest.mark.parametrize("shut", [0, 1])
@@ -354,8 +377,54 @@ def test_a_dialogue_beside_dusa_ends_the_walk_at_once(monkeypatch):
 
 
 def test_from_the_tables_side_of_the_booth_he_goes_straight_out(monkeypatch):
-    pier = lounge(monkeypatch, here=(3665, 5280))  # where Dusa held him in live158
-    assert fishing.lounge_way_out(pier.hall()) == [*fishing.LOUNGE[1::-1]]
+    pier = lounge(monkeypatch)
+    for pier.at in ((3781, 5289), (4030, 5164)):  # where Dusa held him in live158, and short of her
+        assert fishing.lounge_way_out(pier.hall()) == [*fishing.LOUNGE[1::-1]]
+
+
+def test_beside_the_booth_he_goes_back_by_the_side_he_stands_on(monkeypatch):
+    pier = lounge(monkeypatch)
+    for side in fishing._BOOTH_SIDES:
+        for n, pier.at in enumerate(side):
+            assert fishing.lounge_way_out(pier.hall())[-2 - n:] == [*side[:n][::-1], *fishing.LOUNGE[1::-1]]
+            assert set(fishing.lounge_way_out(pier.hall())) <= {*side, *fishing.LOUNGE[:2]}
+    for pier.at in ((3800, 5580), fishing.LOUNGE[3], (3605, 5425)):  # behind the counter, or as good as
+        assert fishing.lounge_way_out(pier.hall())[0] in fishing.LOUNGE[3:]
+        assert fishing.LOUNGE[2] in fishing.lounge_way_out(pier.hall())  # by whichever side is open
+    pier.at = 4025, 5440  # before it, south of the table
+    assert fishing.LOUNGE[3] not in fishing.lounge_way_out(pier.hall()) != []
+    pier.at = 3665, 5280  # past her on the bar's side, live158
+    assert fishing.lounge_way_out(pier.hall())[0] in fishing._BOOTH_SIDES[0]
+
+
+def test_the_step_back_from_dusa_ends_with_a_dialogue_too(monkeypatch):
+    bar, stools = fishing._BOOTH_SIDES
+    pier = lounge(monkeypatch, blocked=(bar[1],))
+    hall, walk = pier.hall, pier.walk_to
+
+    def walk_to(x, y, **keys):
+        passed = walk(x, y, **keys)
+        if pier.walks.count(bar[0]) == 2:
+            pier.frame = hall() | {"screens": ["Dialog"]}
+        return passed
+
+    monkeypatch.setattr(pier, "walk_to", walk_to)
+    assert fishing.turn_in_fish(pier, pier) == {"status": "chef_unreachable"}
+    assert pier.walks[-1] == bar[0] and stools[0] not in pier.walks
+
+
+def test_the_booths_legs_and_the_tally_have_their_own_times(monkeypatch):
+    pier = lounge(monkeypatch, here=fishing.CHEF)
+    times, walk = {}, pier.walk_to
+    monkeypatch.setattr(pier, "walk_to", lambda x, y, **keys: times.update({(x, y): keys["timeout"]}) or walk(x, y, **keys))
+    pier.presses = [0]
+    pier.rows = lambda p: p.hall(serving=True)  # it never ends
+    fishing.leave_lounge(pier, pier)
+    assert times[fishing._BOOTH_SIDES[0][0]] == fishing._BOOTH_SECONDS == 3.0
+    assert times[fishing.LOUNGE[4]] == 6.0 and 5.0 <= pier.now < 15.0
+    way = [fishing.CHEF, *fishing.LOUNGE[:2:-1], *fishing._BOOTH_SIDES[1][::-1], *fishing.LOUNGE[1::-1]]
+    # Room for the tally, a side that is shut, and the other one.
+    assert 5 + 6 + sum(map(math.dist, way, way[1:])) / 540 < fishing._LOUNGE_BACK_SECONDS
 
 
 def test_he_does_not_leave_while_the_tally_runs(monkeypatch):
