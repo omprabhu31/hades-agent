@@ -224,7 +224,9 @@ def test_live068_stall_slices_escalation_and_changes_target_after_failure(live06
         elif action[0] and approach._legs:
             followed.add(approach._route_key[1][0])
     assert holds > 1 and len(followed) >= 2
-    assert len(searches) == 3
+    # Each target gets a second search, round the slot he stood before (422).
+    assert [target for target, _ in searches[::2]] == [target for target, _ in searches[1::2]]
+    assert len(searches) == 6
     assert len({target for target, _ in searches}) == 3
     assert {slice_budget for _, slice_budget in searches} == {budget}
 
@@ -979,7 +981,9 @@ def test_live068_retires_stalled_adopted_route(live068_bank, monkeypatch, withhe
             pulses += 1
         if adopted_at is not None and not approach._legs and retired_at is None:
             retired_at = step
-            assert key in approach._island_failures
+            # The first look for a way round that slot comes before the enemy is given up (422).
+            assert approach._shut_slots.get(key) and key not in approach._island_failures
+            break
     assert adopted_at is not None and retired_at is not None, (adopted_at, retired_at, pulses)
     assert retired_at - adopted_at == (navigation.ISLAND_STALL_DECISIONS if withheld else navigation.STALLS_AFTER_HELD_WALKS)
 
