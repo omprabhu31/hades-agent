@@ -13,9 +13,10 @@ from .house_route import HALL, walk_hall
 
 COMPANY_SECONDS = 75.0
 # After the first gift and the first talk he goes round to the others (handoff 427).
-MORE_COMPANY = 4
+MORE_COMPANY = 6  # characters he gets to, whatever they have for him
 MORE_SECONDS = 90.0
-_MORE_LEAST_S = 20.0  # a walk, a gift and its lines fit in this
+_MORE_LEAST_S = 35.0  # a walk, a gift and a talk fit in this: 23 to 26 s for Nyx nearby (review)
+_MORE_BEFORE_END_S = 30.0  # of the session: to close a scene and leave the lounge (review)
 NECTAR_RESERVE = 20
 # GiftData.lua. Hades gives his keepsake on the second Nectar; the others
 # listed here give one on the first. The drawn prompt decides what can be given.
@@ -131,14 +132,16 @@ class HallCompany:
             record(talk=talk)
         if not (gift.get("settled", True) and talk.get("settled", True)):
             return
-        with macro._input_stop(min(deadline, time.monotonic() + MORE_SECONDS)) as stop:
+        with macro._input_stop(min(deadline - _MORE_BEFORE_END_S, time.monotonic() + MORE_SECONDS)) as stop:
             company.stop = stop
+            if talk_first != "NPC_Dusa_01":
+                company.lookouts.append(_TABLES)  # Dusa's place, out of the picture from the others (review)
             for _ in range(MORE_COMPANY):
                 if stop - time.monotonic() < _MORE_LEAST_S:
                     break
                 met = {"status": "interrupted"}
                 try:
-                    met = company.another()
+                    met = company.another(gifts=known_keepsakes is not None)
                 finally:
                     record(also=met)
                 if not met.get("target") or not met.get("settled", True):
@@ -404,18 +407,19 @@ class _Visit:
         self.places.pop(npc["id"], None)
         return gift, talk
 
-    def another(self):
-        """Somebody he has not been to with both, for a gift and a talk in one go."""
+    def another(self, gifts=True):
+        """Somebody he has not been to with both, for a gift and a talk in one go.
+
+        No gifts before the keepsake rack has been read, as for the first one."""
         def rank(npc, drawn):
             name = npc["name"]
-            if name not in _KEEPSAKES or name in _UNPROVEN or name in self.given and name in self.talked:
-                return None
-            return 0
+            done = name in self.talked and (name in self.given or not gifts)
+            return None if name not in _KEEPSAKES or name in _UNPROVEN or done else 0
 
         def both(obs, row):
             name, met = row["name"], {"target": row["name"]}
             left_alone = name in self.refused or self.missing.get(name, 0) >= _MISSING_LINES
-            if name not in self.given and (_nectar_amount(row) or not left_alone):
+            if gifts and name not in self.given and (_nectar_amount(row) or not left_alone):
                 given, pressed = self._give(obs, row)
                 met["gift"] = given["status"]
                 if pressed and not given.get("settled", True):
@@ -426,10 +430,14 @@ class _Visit:
             if name not in self.talked and row:
                 talk, _ = self._converse(obs, row)
                 met.update(talk=talk["status"], settled=talk.get("settled", True))
+                # Some gift lines wait for a talk (GiftScripts.lua, CanReceiveGift; review).
+                row = self._active(self.bridge.policy_obs() or {}, row["id"])
+                if met.get("gift") == "nectar_prompt_unavailable" and met["settled"] and _nectar_amount(row):
+                    given, _ = self._give(self.bridge.policy_obs() or {}, row)
+                    met.update(gift=given["status"], settled=given.get("settled", True))
             self.talked.add(name)
-            # With nothing to give or to hear he goes on to the next.
-            done = met.get("gift") == "gifted" or met.get("talk") in ("talked", "dialogue_open", "no_dialogue")
-            return dict(met, status="met" if done else "nothing_new"), done
+            new = met.get("gift") == "gifted" or met.get("talk") == "talked"
+            return dict(met, status="met" if new else "nothing_new"), True
 
         return self._try(rank, both, "nobody_else")
 

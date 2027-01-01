@@ -1351,10 +1351,13 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                 print("House company", fields, flush=True)
                                 _house_log(rec, runs_started, visit=visits.visit, **fields)
 
-                            hall_company.visit(macro, bridge, visits, known_keepsakes=known_keepsakes,
-                                               talk_first=talk_first, record=record_company, deadline=deadline)
-                            # Once a visit and with limits of its own: no part of a stall.
-                            stall_since = time.monotonic()
+                            try:
+                                hall_company.visit(macro, bridge, visits, known_keepsakes=known_keepsakes,
+                                                   talk_first=talk_first, record=record_company, deadline=deadline)
+                            finally:
+                                # Once a visit and with limits of its own: no part of a
+                                # stall, nor after an interruption (review).
+                                stall_since = time.monotonic()
                             continue
                         # Route out of the House (DeathLoopData.lua): Great Hall ->
                         # Zagreus's bedroom -> courtyard (RoomPreRun) -> new-run door.
