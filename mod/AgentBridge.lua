@@ -1518,6 +1518,68 @@ function Sections.contractor(obs)
   obs.contractor = menu
 end
 
+-- DeathLoopData.lua:4110-4145 draws the same notice for a first look and for
+-- unclaimed rewards. Remember that draw, not the conditions behind it.
+local fatedListId = 421158
+local fatedListNotice = "StatusIconWantsToTalkImportant"
+local fatedList = { titles = setmetatable({}, { __mode = "k" }) }
+
+function Sections.fatedList(obs, _, run)
+  local house = obs.house
+  if not house or house.map ~= "DeathAreaBedroom" or obs.screen ~= "InGameUI" then return end
+  local anchors = ScreenAnchors or {}
+  if #obs.screens == 0 then
+    local obstacle = (MapState and MapState.ActiveObstacles or {})[fatedListId]
+    local scroll = obstacle and obstacle.OnUsedFunctionName == "UseQuestLog"
+      and not obstacle.IsInvisible and liveId(fatedListId) and houseObject(fatedListId)
+    if not scroll then return end
+    local prompts = anchors.UsePrompts or {}
+    local hasPrompt = liveId(prompts[fatedListId])
+    local view = cameraView(run)
+    local drawn = view ~= nil and inPicture(scroll.x, scroll.y, view)
+    if not hasPrompt and not drawn then return end
+    -- The prompt has a place of its own on the screen: it does not show where the scroll is.
+    if not drawn then scroll.x, scroll.y = nil, nil end
+    scroll.promptTarget = hasPrompt
+    for target, prompt in pairs(prompts) do
+      if target ~= fatedListId and liveId(prompt) then scroll.promptTarget = false end
+    end
+    scroll.notice = fatedList.notice == obstacle and drawn
+      and inPicture(scroll.x, scroll.y - (obstacle.AnimOffsetZ or 0), view)
+    house.fatedList = scroll
+    return
+  end
+
+  local screen = anchors.QuestLogScreen
+  if #obs.screens ~= 1 or obs.screens[1] ~= "QuestLog" or not (screen and screen.KeepOpen) then return end
+  local comps = screen.Components
+  local function button(key)
+    local component = comps[key]
+    return component and liveId(component.Id) and houseObject(component.Id) or nil
+  end
+  local close = button("CloseButton")
+  if not close then return end
+  local menu = { close = close, rows = {} }
+  -- QuestLogScreen.lua:868-909 fades and disables off-page rows and arrows;
+  -- their native ids survive the page turn.
+  local last = math.min(screen.ScrollOffset + screen.ItemsPerPage, screen.NumItems)
+  if screen.ScrollOffset > 0 then menu.up = button("ScrollUp") end
+  if last < screen.NumItems then menu.down = button("ScrollDown") end
+  local titles = fatedList.titles[screen] or {}
+  for index = screen.ScrollOffset + 1, last do
+    local key = "QuestButton" .. index
+    local row = button(key)
+    local title = row and titles[row.id]
+    local component = comps[key]
+    if title and component.Data and title.name == component.Data.Name then
+      row.name, row.state = title.name, title.state
+      menu.rows[#menu.rows + 1] = row
+    end
+  end
+  if #menu.rows ~= last - screen.ScrollOffset then menu.rows = nil end
+  obs.fatedList = menu
+end
+
 -- RoomPresentation.lua draws the point, the bobber and the hero's cast.
 -- Keep their presentation separate from the game's fishing logic.
 local fishing = {}
@@ -1796,7 +1858,7 @@ function Sections.runCharacters(obs, info, run)
 end
 
 local SectionOrder = { "hero", "room", "units", "interactables", "doors", "pickups", "screens", "well", "house", "mirror", "houseGifts",
-                       "houseWeapons", "swordAspect", "contractor", "broker", "runCharacters", "fishing", "runGifts" }
+                       "houseWeapons", "swordAspect", "contractor", "fatedList", "broker", "runCharacters", "fishing", "runGifts" }
 
 AB.MagmaLandings = nil
 AB.SplitShotEvents = {}
@@ -2491,6 +2553,9 @@ observe("SetAnimation", nil, function(_, args)
 end)
 observe("CreateAnimation", nil, function(_, args)
   eachDestination(args, drawAnimation, false)
+  if args.DestinationId == fatedListId and args.Name == fatedListNotice then
+    fatedList.notice = (MapState and MapState.ActiveObstacles or {})[fatedListId]
+  end
   if args.DestinationId == chefId and args.Name == "StatusIconWantsToTalk" then
     fishing.chefIcon = CurrentDeathAreaRoom
   end
@@ -2502,6 +2567,13 @@ end)
 observe("StopAnimation", nil, function(_, args)
   if args.Name then eachDestination(args, stopAnimation, args.Name) end
   for _, name in pairs(args.Names or {}) do eachDestination(args, stopAnimation, name) end
+  eachDestination(args, function(id)
+    if id ~= fatedListId then return end
+    if args.Name == fatedListNotice then fatedList.notice = nil end
+    for _, name in pairs(args.Names or {}) do
+      if name == fatedListNotice then fatedList.notice = nil end
+    end
+  end)
   if args.DestinationId == chefId and args.Name == "StatusIconWantsToTalk" then
     fishing.chefIcon = nil
   end
@@ -2610,6 +2682,20 @@ local runGiftTemplates = {
 observe("CreateTextBox", nil, function(_, args)
   readMenuText(nil, args)
   local id = args.Id
+  local questScreen = (ScreenAnchors or {}).QuestLogScreen
+  if id and questScreen and ActiveScreens and ActiveScreens.QuestLog then
+    local titles = fatedList.titles[questScreen] or {}
+    fatedList.titles[questScreen] = titles
+    -- The row title's colour gives its state (QuestLogScreen.lua:106-195).
+    local colour = args.Color
+    if type(colour) == "table" and type(args.Text) == "string" then
+      local state
+      if Color and colour == Color.Black then state = "collected"
+      elseif colour[1] == 245 and colour[2] == 200 and colour[3] == 47 then state = "ready"
+      elseif colour[1] == 215 and colour[2] == 215 and colour[3] == 215 then state = "open" end
+      if state then titles[id] = { name = args.Text, state = state } end
+    end
+  end
   local room = CurrentRun and CurrentRun.CurrentRoom
   if not id or not room then return end
   if args.Text == "NewTraitUnlocked_Title" then
@@ -2644,6 +2730,10 @@ local function forgetGiftText(id)
 end
 observe("ModifyTextBox", nil, function(_, args)
   readMenuText(nil, args)
+  local titles = fatedList.titles[(ScreenAnchors or {}).QuestLogScreen]
+  local title = titles and titles[args.Id]
+  -- CashOutQuest keeps the original button and paints its title black.
+  if title and Color and args.Color == Color.Black then title.state = "collected" end
   if args.Id and (args.Text ~= nil or args.LuaValue ~= nil) then
     runGiftText[args.Id] = nil
   end
@@ -2668,6 +2758,8 @@ observe("DestroyTextBox", nil, function(_, args)
   local function forget(id)
     AB.WareLabels[id] = nil
     forgetGiftText(id)
+    local titles = fatedList.titles[(ScreenAnchors or {}).QuestLogScreen]
+    if titles then titles[id] = nil end
     if id == fishing.promptId then fishing.promptId = nil end
     if id == fishing.resultId then fishing.resultId = nil end
   end
@@ -2677,6 +2769,7 @@ end)
 
 local function forgetDrawnId(id)
   forgetGiftText(id)
+  if id == fatedListId then fatedList.notice = nil end
   if id == fishing.spot then fishing.spot = nil end
   if fishing.bobber and id == fishing.bobber.id then fishing.bobber = nil end
   if id == chefId then fishing.chefIcon, fishing.chefScene = nil, nil end

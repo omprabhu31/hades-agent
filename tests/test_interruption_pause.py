@@ -969,6 +969,66 @@ def test_he_talks_to_nyx_once_a_visit_until_the_mirror_can_be_turned(rig, monkey
     assert order == ["NPC_Nyx_01", "mirror", None if offered else "NPC_Nyx_01", "mirror"]
 
 
+@pytest.mark.parametrize("case", ["failed", "left open", "interrupted"])
+def test_the_fated_list_is_tried_once_after_the_mirror_and_never_left_open(rig, monkeypatch, tmp_path, case):
+    left_open = case == "left open"
+
+    class Bridge(SpeedBridge):
+        @property
+        def latest_obs(self):
+            return SimpleNamespace(frame=int(run_agent.time.time() * 20), data={}, t=run_agent.time.time())
+
+        def policy_obs(self):
+            return {"room": {"name": "DeathAreaBedroom", "house": True, "combat": False}, "hero": {"dead": True},
+                    "house": {"map": "DeathAreaBedroom", "fatedList": {"id": 421158, "notice": True},
+                              "exits": [{"kind": "room", "to": "RoomPreRun", "x": 10.0, "y": 20.0}]},
+                    "screens": list(screens), "screen": "InGameUI", "hud": True}
+
+    screens, order, logged = [], [], []
+
+    def collect(macro, bridge, collected):
+        assert "list" not in order, "a second try in the same visit"
+        order.append("list")
+        if case == "interrupted":
+            collected.append("FirstProphecy")
+            raise KeyboardInterrupt
+        screens[:] = ["QuestLog"] if left_open else []
+        return {"status": "close_unconfirmed" if left_open else "prompt_unavailable", "collected": [], "seconds": 1.0}
+
+    def close():
+        order.append("close")
+        screens.clear()
+
+    backend = rig.backend
+    backend.retarget = lambda wid: None
+    monkeypatch.setattr(run_agent, "Controller", lambda backend: rig.controller)
+    monkeypatch.setattr(run_agent, "QuartzBackend", lambda wid: backend)
+    monkeypatch.setattr(run_agent, "focus_game", lambda **kwargs: (1, backend.bounds))
+    monkeypatch.setattr(run_agent, "running_game_pids", lambda: [] if "exit" in order else [1])
+    monkeypatch.setattr(run_agent.subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_agent, "HadesCombatEnv", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_agent, "spend_darkness", lambda *args, **kwargs: order.append("mirror") or ["bought"])
+    monkeypatch.setattr(run_agent.fated_list, "collect_prophecies", collect)
+    monkeypatch.setattr(run_agent, "_house_log", lambda *args, **row: logged.append(row))
+    monkeypatch.setattr(run_agent, "Macro", lambda *args: SimpleNamespace(
+        new_visit=lambda: None, reset_boon_rerolls=lambda: None, close_screen=close,
+        fishing_until=0.0, pause_shop_budget=lambda _: None, hero_xy=lambda: (0.0, 0.0),
+        interact=lambda: order.append("exit"), walk_with_detours=lambda *args, **kwargs: True))
+    rec = SimpleNamespace(dir=tmp_path, start_capture=lambda: None, poll=lambda: None, start_visit=lambda _: None,
+                          end_visit=lambda: None)
+    vars(rig.args).update(max_minutes=2, max_episodes=0, rooms=1, runs=1, seed=0)
+
+    if case == "interrupted":
+        with pytest.raises(KeyboardInterrupt):
+            run_agent._loop(rig.args, Bridge(), rec, None, None, None)
+        row, = (row["fated_list"] for row in logged if "fated_list" in row)
+        assert row["status"] == "interrupted" and row["collected"] == ["FirstProphecy"] and "seconds" in row
+        return
+    assert run_agent._loop(rig.args, Bridge(), rec, None, None, None) == 0
+    assert order == ["mirror", "list"] + ["close"] * left_open + ["exit"]
+    assert [row["fated_list"]["collected"] for row in logged if "fated_list" in row] == [[]]
+
+
 @pytest.mark.parametrize("interruption", ["brief", "resume", "stop", "exit", "revive-freeze"])
 def test_combat_observation_stall_in_frontmost_game(rig, monkeypatch, tmp_path, interruption):
     import numpy as np

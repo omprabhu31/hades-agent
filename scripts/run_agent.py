@@ -35,7 +35,7 @@ from agent.input.controller import InputOverride, InputStopped
 from agent.input.quartz import (FocusUnavailable, GameWindowNotFound, QuartzBackend, focus_game, hid_idle_seconds,
                                 open_system_prompt)
 from agent.input.watchdog import CombatInputWatchdog
-from agent.macro import characters, planner, styx
+from agent.macro import characters, fated_list, planner, styx
 from agent.macro.broker import HALL, MARKET, broker_budget, buy_titan_blood
 from agent.macro.contractor import buy_work_orders
 from agent.macro.fishing import fish, fishing_spot, turn_in_fish
@@ -1167,6 +1167,11 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             c.tap("escape")  # both menus bind Cancel to close
                             time.sleep(0.8)
                         continue
+                    if screens == [fated_list.SCREEN] and o.get("screen") in (None, "InGameUI"):
+                        # Left open by an interruption, a missed close or a stray press.
+                        macro.close_screen()
+                        time.sleep(0.8)
+                        continue
                     if styx.PACT in screens:
                         # Only the press at the run door starts an escape from it.
                         macro.close_screen()
@@ -1246,6 +1251,18 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             continue
                         if house.get("map") == "DeathAreaBedroom" and visits.pending("mirror"):
                             do_mirror()  # permanent upgrades before each run (docs/plan.md Stage A)
+                            continue
+                        if (house.get("fatedList") or {}).get("notice") and visits.pending("fated_list"):
+                            visits.record("fated_list", True)
+                            collected, started = [], time.monotonic()
+                            try:
+                                result = fated_list.collect_prophecies(macro, bridge, collected)
+                            except BaseException:
+                                _house_log(rec, runs_started, visit=visits.visit, fated_list={
+                                    "status": "interrupted", "collected": collected,
+                                    "seconds": round(time.monotonic() - started, 3)})
+                                raise
+                            _house_log(rec, runs_started, visit=visits.visit, fated_list=result)
                             continue
                         if house.get("map") == COURTYARD:
                             if not armed(o):
