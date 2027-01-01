@@ -180,6 +180,9 @@ _STALL_MIN_MOVES = 8  # allow for release decisions and brief search holds
 _STALL_HEADING_RETRY = 15  # retry after 1.5 s at the default decision cadence
 _FLOOR_TRAIL = 16  # poses remembered for the way out of a slot in the walls (handoff 214)
 _ESCAPE_STALL_WINDOW = 3  # advance to the next heading if the committed step also fails
+# A way out of the lava may be this much longer than the shortest to keep clear of a
+# drawn blast, or because he is on it already. Lava costs more with every tick.
+_LAVA_EXIT_SLACK = 300.0
 # Live076-080: the longest clean stand in a fight that then moved again was
 # 11.2 s (A_Combat21). The two step-limit stands were 154 s and 338 s.
 _STUCK_RECOVERY_SECONDS = 12.0
@@ -3784,11 +3787,15 @@ class HeuristicPolicy:
         # The input guard can deliberately hold still while a hazard passes.
         # Only movement sent to the controller provides evidence of a stall.
         self._motion_trail.append((self._previous_position, self._previous_move))
-        if self._escape_heading and len(self._motion_trail) >= _ESCAPE_STALL_WINDOW:
+        hero = obs.get("hero") or {}
+        # Stunned, or on his way back from a death, he stands whatever he presses.
+        free = (hero.get("hp") is None or hero["hp"] > 0) and not hero.get("petrified")
+        committed = self._escape_heading or free and self._lava_exit_heading
+        if committed and len(self._motion_trail) >= _ESCAPE_STALL_WINDOW:
             recent = list(self._motion_trail)[-_ESCAPE_STALL_WINDOW:]
-            if all(move == self._escape_heading and math.dist(position, point) <= _STALL_DISPLACEMENT
+            if all(move == committed and math.dist(position, point) <= _STALL_DISPLACEMENT
                    for point, move in recent):
-                self._stall_headings[self._escape_heading] = self._motion_decision + _STALL_HEADING_RETRY
+                self._stall_headings[committed] = self._motion_decision + _STALL_HEADING_RETRY
                 self._escape_heading = 0
                 self._motion_trail.clear()
                 return
@@ -14183,6 +14190,13 @@ class HeuristicPolicy:
                 # `escapes` has checked each exit itself. A bank further on
                 # is no reason to stay in the pool and burn.
                 choices = checked or unshot
+
+            if not on_pool:
+                # A heading he could not move on is no way out, whatever the map says, and no
+                # blast is worth a walk across the whole lava (418).
+                choices = [choice for choice in choices if choice[1] not in self._stall_headings] or choices
+                shortest = min((distance for distance, _ in choices), default=0.0)
+                choices = [choice for choice in choices if choice[0] <= shortest + _LAVA_EXIT_SLACK]
 
             def ranked(choice):
                 distance, move = choice
