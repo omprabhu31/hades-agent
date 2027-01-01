@@ -38,7 +38,7 @@ from agent.input.watchdog import CombatInputWatchdog
 from agent.macro import characters, fated_list, planner, styx
 from agent.macro.broker import HALL, MARKET, broker_budget, buy_titan_blood
 from agent.macro.contractor import buy_work_orders
-from agent.macro.fishing import fish, fishing_spot, turn_in_fish
+from agent.macro.fishing import LOUNGE_TRIES, fish, fishing_spot, leave_lounge, lounge_way_out, turn_in_fish
 from agent.macro.driver import TALK_RING_MOVED, Macro, collectable_pickups, is_ware
 from agent.macro.house import SPEARPOINT, equip_keepsake, gift_nectar
 from agent.macro.house_company import NECTAR_RESERVE, HallCompany, advance_hall_dialogue, company_due
@@ -729,6 +729,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
     codex_looks = 0  # this visit
     codex_refusals = 0  # in a row
     fish_to_turn_in = False  # A catch seen in this session can guide him back to the chef.
+    lounge_tries: dict[int, int] = {}  # House visit -> walks out of the lounge
     rod_confirmed = False
     broker_blood_pending = False  # Recheck the sword menu after a confirmed Blood purchase.
     weapon_key_reserve = remaining_weapon_keys({})  # Assume no unlocks until the courtyard is seen.
@@ -1215,6 +1216,16 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     else:
                         if house.get("map") == "RoomPreRun" and visits.pending("rack"):
                             do_rack()  # Verify current ownership before the courtyard gift.
+                            continue
+                        if lounge_way_out(o) and lounge_tries.get(visits.visit, 0) < LOUNGE_TRIES and not chef_due:
+                            # Before any other errand: their walks don't know the lounge.
+                            lounge_tries[visits.visit] = lounge_tries.get(visits.visit, 0) + 1
+                            started = time.monotonic()
+                            try:
+                                way_out = leave_lounge(macro, bridge)
+                            finally:
+                                stall_since += time.monotonic() - started
+                            _house_log(rec, runs_started, visit=visits.visit, lounge=way_out)
                             continue
                         if house.get("map") == HALL and errands:
                             # Back from Hades' bedroom: straight to the door. The calls here
