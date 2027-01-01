@@ -9,24 +9,24 @@ from torch import nn
 
 from agent.policy.heuristic import _DASH_RANGE_TRAITS, _HERO_SPEED, gap_step_clear
 
-from agent.env.actions import AIM_SECTORS, ATTACK, CALL, CAST, DASH, IDLE, MOVEMENTS, SPECIAL
+from agent.env.actions import AIM_SECTORS, ATTACK, CALL, DASH, IDLE, MOVEMENTS, aim_sector
 from agent.env.camera_view import cue_box, cue_in_view
+from agent.env.lightning import picture
 from agent.env.observations import (
-    DEFAULT_FRAME_STEP, FRAME_SECONDS, HistoryEncoder, OBSERVATION_SIZE, nearest_units,
+    DEFAULT_FRAME_STEP, FRAME_SECONDS, HistoryEncoder, OBSERVATION_SIZE, beam_hazards, nearest_units,
     unit_position, visible_hud,
 )
 from agent.env.navigation import COMBAT_GUARD_STEP, COMBAT_WALK_STEP, CombatApproach, LavaView
 from agent.env.shot_view import WEAPONS
 from agent.macro import planner
 
-OPTIONS = ("teacher", *(f"dash_{move}" for move in MOVEMENTS[1:]),
-           *(f"walk_{move}" for move in MOVEMENTS[1:]), "attack", "special", "cast")
+OPTIONS = ("teacher", "dash_away", "dash_left", "dash_right", "walk_away", "hold_attack")
 FLAGS = ("reflex_movement", "stuck_recovery", "wading", "approach_pulse",
          "short_bank_pulse", "guarded_spawn_wait")
 SHOT_KINDS = tuple(sorted({weapon.kind for weapon in WEAPONS.values()}))
 SHOT_FIELDS = 6 + len(SHOT_KINDS)
 SHOT_COUNT = 4
-FEATURE_SIZE = OBSERVATION_SIZE + len(MOVEMENTS) + CALL + 1 + AIM_SECTORS + len(FLAGS) + SHOT_FIELDS * SHOT_COUNT + 8
+FEATURE_SIZE = OBSERVATION_SIZE + len(MOVEMENTS) + CALL + 1 + AIM_SECTORS + len(FLAGS) + SHOT_FIELDS * SHOT_COUNT + 8 + 3
 WALK_LENGTH = 3
 _THREAT_DISTANCE = 700
 _CLEARANCE_LIMIT = 400.0
@@ -37,33 +37,35 @@ class State:
     features: np.ndarray
     mask: np.ndarray
     threat: bool
+    headings: tuple[int, ...] = ()
+    walk_headings: tuple[int, ...] = ()
 
 
 def is_walk(option: int) -> bool:
-    return 9 <= option <= 16
+    return option == 4
 
 
-def option_action(option: int, proposed: np.ndarray) -> np.ndarray:
+def option_action(option: int, proposed: np.ndarray, headings: tuple[int, ...]) -> np.ndarray:
     if option == 0:
         return proposed
     action = proposed.copy()
-    if option < 9:
-        action[:2] = option, DASH
+    if option < 4:
+        action[:2] = headings[option - 1], DASH
     elif is_walk(option):
-        action[:2] = option - 8, IDLE
+        action[:2] = headings[3], IDLE
     else:
-        action[1] = (ATTACK, SPECIAL, CAST)[option - 17]
+        action[1] = IDLE
     return action
 
 
-def _terrain(raw, approach, base, position, dash_ready):
+def _terrain(raw, anchors, approach, base, position, dash_ready):
     """Probe the teacher's aligned map. Never turn an uncertain map into permission."""
     distances = np.zeros(8, dtype=np.float32)
     walk = np.zeros(8, dtype=bool)
     dash = walk.copy()
     if position is None or not hasattr(base, "config"):
         return distances, walk, dash
-    _, grid, (aligned, mirror) = approach.terrain_view(raw)
+    _, grid, (aligned, mirror) = approach.terrain_view({**raw, **anchors})
     if not aligned:
         return distances, walk, dash
     lava = LavaView(raw, grid, mirror, magma=getattr(base, "_magma_pools", ()))
@@ -108,12 +110,22 @@ class Features:
         self.last_hp = None
         self.hit_frame = None
         self.last_button = IDLE
+        self.anchors = {"doors": {}, "breakables": {}}
 
     def encode(self, raw: dict, teacher, proposed: np.ndarray) -> State:
         hero = raw.get("hero") or {}
         position = unit_position(hero)
         current_view = raw.get("view")
         box = cue_box(hero, current_view, self.last_view)
+        screen = box
+        shown = picture(current_view)
+        if shown is not None:
+            x, y, wide, high = shown
+            screen = x - wide, x + wide, y - high, y + high
+            for key, remembered in self.anchors.items():
+                for row in raw.get(key) or ():
+                    if row.get("id") is not None and cue_in_view(screen, unit_position(row)):
+                        remembered[row["id"]] = row.copy()
         self.last_view = current_view or self.last_view
         self.frame += max(1, raw.get("elapsed_frames", DEFAULT_FRAME_STEP))
         hud = visible_hud(raw)
@@ -130,12 +142,23 @@ class Features:
         for key in ("enemies", "traps", "breakables", "interactables", "beams"):
             visible[key] = [row for row in raw.get(key) or ()
                             if not row.get("lastSeen") and cue_in_view(box, unit_position(row))]
-        for key in ("enemies", "traps"):
-            threat |= any(distance <= _THREAT_DISTANCE and row.get("windup")
-                          for distance, _, _, row in nearest_units(hero, visible[key]))
-
         shots = nearest_units(hero, raw.get("shots") or ())
-        threat |= bool(shots and shots[0][0] <= _THREAT_DISTANCE)
+        candidates = [unit_position(row) for key in ("enemies", "traps")
+                      for row in visible[key] if row.get("windup")]
+        if shots:
+            candidates.append(unit_position(shots[0][3]))
+        beam_away = None
+        if position is not None:
+            for beam in beam_hazards(raw):
+                point = _beam_point(beam, position, screen) if beam.active else None
+                if point is not None:
+                    candidates.append(point)
+                    if beam_away is None and math.dist(position, point) < 1e-6:
+                        beam_away = beam.angle + math.pi / 2
+        near = min(candidates, key=lambda point: math.dist(point, position), default=None) if position else None
+        if near is not None and math.dist(near, position) > _THREAT_DISTANCE:
+            near = None
+        threat = threat or near is not None
         extra = np.zeros(FEATURE_SIZE - OBSERVATION_SIZE, dtype=np.float32)
         movement, button, aim = map(int, proposed)
         extra[movement] = 1
@@ -157,19 +180,28 @@ class Features:
         base = getattr(teacher, "base", teacher)
         mask = np.zeros(len(OPTIONS), dtype=bool)
         mask[0] = True
-        protected = any(flags[1:]) or button == CALL
-        dash_ready = (self.last_button != DASH
-                      and not any(row.get("name") in _DASH_RANGE_TRAITS for row in hero.get("traits") or ())
-                      and (button == DASH or bool(getattr(base, "_protective_dash_ready", False))))
-        distances, walk, dash = _terrain(raw, self.approach, base, position, dash_ready and not protected)
-        extra[-8:] = distances
-        if not protected:
-            mask[1:9] = dash
-            mask[9:17] = walk if not flags[0] else False
-            mask[17:20] = True, True, (hud.get("castAmmo") or 0) > 0
-            if button in (ATTACK, SPECIAL, CAST):
-                mask[17 + (ATTACK, SPECIAL, CAST).index(button)] = False
-        return State(np.concatenate((self.history.encode(visible, self.frame), extra)), mask, threat)
+        can_choose = (near is not None and not any(flags) and button in (IDLE, ATTACK)
+                      and self.last_button != DASH)
+        dash_ready = (not any(row.get("name") in _DASH_RANGE_TRAITS for row in hero.get("traits") or ())
+                      and bool(getattr(base, "_protective_dash_ready", False)))
+        anchors = {key: list(rows.values()) for key, rows in self.anchors.items()}
+        distances, walk, dash = _terrain(raw, anchors, self.approach, base, position, dash_ready and can_choose)
+        extra[-11:-3] = distances
+        headings = (0, 0, 0, 0)
+        walk_headings = ()
+        if near is not None:
+            dx, dy = position[0] - near[0], near[1] - position[1]
+            away = math.atan2(dy, dx) if dx or dy else beam_away or 0.0
+            extra[-3:] = math.cos(away), math.sin(away), math.hypot(dx, dy) / _THREAT_DISTANCE
+            if can_choose:
+                if dx or dy or beam_away is not None:
+                    left, right = away + math.pi / 2, away - math.pi / 2
+                    walk_headings = _headings(away, walk, distances)
+                    headings = tuple(next(iter(_headings(angle, dash, distances)), 0)
+                                     for angle in (away, left, right)) + (next(iter(walk_headings), 0),)
+                mask[1:5] = [bool(move) for move in headings]
+                mask[5] = button == ATTACK
+        return State(np.concatenate((self.history.encode(visible, self.frame), extra)), mask, threat, headings, walk_headings)
 
     def record_action(self, action):
         self.history.record_action(action)
@@ -177,7 +209,7 @@ class Features:
 
 
 def prior_logits(mask: torch.Tensor, threat: torch.Tensor) -> torch.Tensor:
-    keep = torch.where(threat, 0.95, 0.995)
+    keep = torch.full_like(threat, 0.95, dtype=torch.float32)
     alternatives = mask.sum(dim=-1) - 1
     other = ((1 - keep) / alternatives.clamp_min(1)).log()
     follow = torch.where(alternatives > 0, keep.log(), 0.0)
@@ -200,7 +232,11 @@ class ResidualPolicy(nn.Module):
         return self.actor[-1].weight.device
 
     def forward(self, features, prior):
-        logits = self.actor(features) + prior
+        raw = self.actor(features)[..., 1:]
+        scale = torch.where(raw >= 0, 6.0, 1.5)
+        # Anchor the teacher logit so the alternatives cannot all vanish through it.
+        corrections = scale * torch.tanh(raw / scale)
+        logits = torch.cat((torch.zeros_like(prior[..., :1]), corrections), dim=-1) + prior
         return logits.log_softmax(dim=-1), self.critic(features).squeeze(-1)
 
     @torch.no_grad()
@@ -214,6 +250,39 @@ class ResidualPolicy(nn.Module):
         prior = prior_logits(torch.as_tensor(state.mask, device=self.device),
                              torch.as_tensor(state.threat, device=self.device))
         log_probs, value = self(features, prior)
-        probs = log_probs.exp().cpu()
-        option = int(torch.multinomial(probs, 1, generator=generator))
+        option = 0
+        if state.mask.sum() > 1:
+            option = int(torch.multinomial(log_probs.exp().cpu(), 1, generator=generator))
         return option, float(log_probs[option]), float(value)
+
+
+def _headings(angle, allowed, clearance):
+    """Test the three snapped headings nearest the bearing, within 45 degrees."""
+    centre = aim_sector(angle)
+    candidates = []
+    for offset in (0, -1, 1):
+        index = (centre + offset) % AIM_SECTORS
+        error = abs(math.remainder(index * math.pi / 4 - angle, math.tau))
+        if allowed[index] and error <= math.pi / 4 + 1e-9:
+            candidates.append((-clearance[index], error, index + 1))
+    return tuple(index for _, _, index in sorted(candidates))
+
+
+def _beam_point(beam, hero, box):
+    """Return the nearest point on the portion of an active beam in view."""
+    if box is None:
+        return None
+    start, end = beam.origin, beam.end
+    delta = end[0] - start[0], end[1] - start[1]
+    entry, exit = 0.0, 1.0
+    for origin, direction, low, high in zip(start, delta, box[::2], box[1::2], strict=True):
+        if abs(direction) < 1e-9:
+            if not low <= origin <= high:
+                return None
+        else:
+            a, b = sorted(((low - origin) / direction, (high - origin) / direction))
+            entry, exit = max(entry, a), min(exit, b)
+    if entry > exit:
+        return None
+    fraction = sum((p - q) * d for p, q, d in zip(hero, start, delta, strict=True)) / beam.length ** 2
+    return tuple(q + min(exit, max(entry, fraction)) * d for q, d in zip(start, delta, strict=True))

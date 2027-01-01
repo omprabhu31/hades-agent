@@ -222,7 +222,7 @@ def policy_episode(policy, *, prepare_geometry=None, sword_trial=None, correctio
         if prepare_geometry is not None:
             prepare_geometry(info["raw_obs"])
         if correction is not None:
-            correction.begin(env, info["raw_obs"], info["arm"])
+            correction.begin(env, info["raw_obs"], info["arm"], info.get("episode"))
         total, steps, reroutes, paused = 0.0, 0, 0, 0
         try:
             while True:
@@ -252,7 +252,7 @@ def policy_episode(policy, *, prepare_geometry=None, sword_trial=None, correctio
                         env.navigation_paused = True
                 obs, r, term, trunc, info = env.step(action)
                 if correction is not None:
-                    r = correction.observe(env, info)
+                    r = correction.observe(env, info, r)
                 reroutes += bool(info.get("rerouted"))
                 paused += env.navigation_paused
                 info["navigation"] = {"rerouted_steps": reroutes, "paused_steps": paused}
@@ -384,6 +384,8 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
     configs = {"combat": asdict(combat_cfg), **configs, **(extra_configs or {})}
     rec = RunRecorder(a.name, args={**vars(a), "policy": policy_name or "custom", **(extra_meta or {})},
                       configs=configs, seed=a.seed, bridge_log=str(bridge.path), clips=not a.no_clips)
+    if correction is not None:
+        correction.recorder = rec
     rec.require_clips = require_clips and not a.no_clips  # evaluation and PPO, from the start (review)
     print("run dir", rec.dir, flush=True)
 
@@ -717,6 +719,8 @@ def _rescue_room(env, bridge, controller, recorder, rescue_fn, record, visit_roo
                 pause_for_override(error, episode=record["episode"], room=visit_room[0], phase="rescue")
     finally:
         controller.release_all()
+        if "rescue_finished" in record:
+            record["rescue_finished"] = outcome == "cleared"
         recorder.record_rescue(record, outcome)
         _run_log(recorder, "rescues", event="rescue", episode=record["episode"], room=visit_room[0],
                  depth=visit_room[1], outcome=outcome, steps=steps, input_error=input_error)
@@ -1473,7 +1477,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                 if room.get("combat"):
                     episode += 1
                     rec.start_episode(episode)
-                    arm = arm_for_visit(visit_started) if arm_for_visit is not None else None
+                    arm = arm_for_visit(visit_started, room.get("name")) if arm_for_visit is not None else None
                     pause_start = pause.total_s
                     pause_count = pause.count
                     metrics = None
@@ -1494,7 +1498,9 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                   "max_hp": ((metrics.ledger.get("heroMaxHealth") if metrics is not None else None)
                                              or (raw.get("hero") or {}).get("maxHp")),
                                   "navigation": None if interrupted else info.get("navigation"),
-                                  **({"arm": arm} if arm is not None else {}),
+                                  **({"arm": arm_for_visit(visit_started, room.get("name")),
+                                      "rescued": False, "rescue_finished": False}
+                                     if arm is not None else {}),
                                   **({"sword_arm": initial["sword_arm"]} if "sword_arm" in initial else {}),
                                   **(metrics.as_dict() if metrics is not None else {}),
                                   "time": datetime.now(timezone.utc).isoformat()}
@@ -1518,7 +1524,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     def after_step(step):
                         metrics.update(env.metrics_message)
                         if "decision" in step:
-                            _run_log(rec, "decisions", episode=episode, arm=arm, **step["decision"])
+                            _run_log(rec, "decisions", episode=episode,
+                                     arm=arm_for_visit(visit_started, room.get("name")), **step["decision"])
                         guard_step(step)
 
                     try:
@@ -1547,6 +1554,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                 initial["retry_room"] = bool(visit_truncations or pause.count != pause_count)
                                 if arm is not None:
                                     initial["arm"] = arm
+                                    initial["episode"] = episode
                                 info, total, steps = episode_fn(env, obs, initial, after_step)
                             except InputOverride as error:
                                 pause_for_override(error, episode=episode, room=room.get("name"))
@@ -1577,11 +1585,13 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     record = record_episode()
                     print("episode", record, flush=True)
                     if record["outcome"] == "input_lost":
+                        if arm is not None and on_episode_end is not None:
+                            on_episode_end(record, rec)  # archive the failed input segment without training
                         print(info["input_error"] + "; stopping the agent run", flush=True)
                         return INPUT_LOST
                     # A pause invalidates the whole PPO episode, including any
                     # fresh segment collected after resuming.
-                    if on_episode_end is not None and not record.get("interrupted"):
+                    if on_episode_end is not None and (arm is not None or not record.get("interrupted")):
                         on_episode_end(record, rec)
                     if a.max_episodes and episode >= a.max_episodes:
                         # Finish this room (reward, door) so its clip is whole,

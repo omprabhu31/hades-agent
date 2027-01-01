@@ -12,7 +12,7 @@ from agent.learn.residual import ResidualPolicy
 from agent.learn.live import backup_training_save, run_agent as runner
 from agent.learn.records import checkpoint_reference, require_episode_clip
 from agent.learn.residual_live import BOSS_DAMAGE, DAMAGE_BUDGET, NORMAL_DAMAGE, REWARD, ResidualRun
-from agent.learn.residual_ppo import ResidualTrainer, load_checkpoint, load_critic, save_checkpoint
+from agent.learn.residual_ppo import ResidualTrainer, load_checkpoint, load_critic
 from agent.learn.network import resolve_device, seed_training
 
 
@@ -57,30 +57,29 @@ def main(argv=None):
     except (OSError, RuntimeError, ValueError) as error:
         parser.error(str(error))
 
-    session = ResidualRun(trainer, evaluate=args.evaluate, first_arm=args.seed)
+    session = ResidualRun(trainer, evaluate=args.evaluate, seed=args.seed)
 
     def prepare_run(parsed):
         backup = backup_training_save(parsed.save_slot)
         return {"slot": parsed.save_slot, "save_backup": str(backup)}
 
     def episode_end(record, recorder):
-        require_episode_clip(record, recorder)
+        if not record.get("interrupted") and record["outcome"] != "input_lost":
+            require_episode_clip(record, recorder)
         session.episode_end(record, recorder)
 
-    status = runner.main(
-        ["--name", "residual-eval" if args.evaluate else "residual-ppo", "--rooms", str(sys.maxsize),
-         "--seed", str(args.seed), *options],
-        correction=session, reward_config=REWARD, prepare_run=prepare_run, require_clips=True,
-        on_episode_end=episode_end, extra_meta={"device": str(device), "evaluate": args.evaluate, **references},
-        extra_configs={"residual_ppo": asdict(trainer.config),
-                       "residual_reward": {**asdict(REWARD), "enemy_health_weight": NORMAL_DAMAGE,
-                                           "boss_phase_weight": BOSS_DAMAGE, "damage_budget": DAMAGE_BUDGET}},
-    )
-    if session.recorder is not None and status != runner.CLIP_FAILED and not args.evaluate:
-        final = session.recorder.dir / "checkpoints" / "final.pt"
-        save_checkpoint(final, trainer)
-        print("checkpoint", final, flush=True)
-    return status
+    try:
+        return runner.main(
+            ["--name", "residual-eval" if args.evaluate else "residual-ppo", "--rooms", str(sys.maxsize),
+             "--seed", str(args.seed), *options],
+            correction=session, reward_config=REWARD, prepare_run=prepare_run, require_clips=True,
+            on_episode_end=episode_end, extra_meta={"device": str(device), "evaluate": args.evaluate, **references},
+            extra_configs={"residual_ppo": asdict(trainer.config),
+                           "residual_reward": {**asdict(REWARD), "enemy_health_weight": NORMAL_DAMAGE,
+                                               "boss_phase_weight": BOSS_DAMAGE, "damage_budget": DAMAGE_BUDGET}},
+        )
+    finally:
+        session.finish()
 
 
 if __name__ == "__main__":

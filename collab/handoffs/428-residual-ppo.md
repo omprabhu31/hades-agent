@@ -58,3 +58,35 @@ The reviews' scripts are in `runtime/analysis/428/review-codex/` and `review-cla
 **L. Critic.** `runtime/analysis/429/extract.py` calls `Features.encode(view, teacher, proposal)` and `RoomReward`; keep these usable, or say what changed.
 
 Acceptance, besides the above: a bandit like Claude's `toy2.py` (30% threat states, 5 alternatives, one of them 0.5 better there, the rest worse, noise 1, 1,500 choice states an update) raises the good option's probability at least fivefold within 22 updates on each of three seeds; with no better option the share of overrides does not rise. Tests for each finding. Everything else from the criteria above.
+
+## Revision 2 report
+
+- A and F. Reduced the action space to six choices. Corrections require a nearby drawn wind-up, a gated shot or the visible part of an active beam. They preserve the teacher's protected actions and reflexes. Dash and walk headings are chosen from the checked headings within 45 degrees. The room map aligns only on anchors seen in the current visit, including those remembered across retries.
+- B and C. The learning rate is 5e-4. The teacher logit is anchored, alternative corrections have a smooth bound from -1.5 to 6, and the initial teacher probability is 0.95 at a choice state. PPO measures exact KL over the rollout's choice states after each minibatch and undoes both weights and Adam state if it exceeds 0.015.
+- D and E. An unsent teacher dash gives back its charge, an applied override dash spends it, and a withheld attack clears its pending chain and firing state. Applied actions feed the history and the dash guard. Replaced buttons and rerouted residual movement keep their reward in the critic trace and receive no actor credit.
+- G and H. A step limit bootstraps from the last frame's critic value less 3. The forward pass uses the last teacher proposal so it can score the new frame without advancing the teacher. Feature, choice, reward and update exceptions trigger a logged fallback for the rest of the session.
+- I and J. Saved a checkpoint after every update and finalised checkpoints in the CLI cleanup. A broken clip invalidates checkpoints that follow it. Learner decisions and their delivery flags are archived as per-episode NPZ files, including separate segments of a paused episode. Interrupted data is marked unusable for PPO.
+- K. Seeded training blocks draw three learner rooms and one teacher room. Frozen evaluation draws one each. Bosses and mini-bosses share a separate block sequence per region. Retries keep the original arm. The episode records distinguish a rescue attempt from a rescue clear.
+- L. The extractor can still call `Features.encode(view, teacher, proposal)` and `RoomReward`. Features now contain 585 floats, including three for threat bearing and distance. Regenerate 429 arrays and use residual checkpoint format 2.
+
+### Bandit
+
+`runtime/analysis/428/revision2_bandit.py SEED GAIN` used 30% threat states, 1,500 choice states per update, unit reward noise and 22 updates. The initial probability of the good choice was 1%, and total overrides started at 5%. The positive condition used +0.5 for the good choice and -0.5 for the other overrides. Every action had the same true reward in the control.
+
+| Seed | Good option at update 22 | Equal-reward overrides at update 22 |
+| --- | ---: | ---: |
+| 0 | 72.13% | 1.81% |
+| 1 | 55.01% | 2.20% |
+| 2 | 77.37% | 4.06% |
+
+The bounded logits and KL checks alone let equal-reward overrides reach 13.75% on seed 0. One pooled standard error of conservatism still let seed 2 reach 7.43%. The final trainer subtracts 1.28 estimated standard errors from the normalised advantages of overrides using observed option and teacher counts. This is an additional actor-loss choice relative to the brief. The bandit demonstrates behaviour on these synthetic seeds, with live improvement still unmeasured.
+
+### Verification
+
+All Python ran through the shared lock with stdin closed. Pytest used `OMP_NUM_THREADS=1`, `-m pytest -q -p no:cacheprovider` and named files.
+
+- 73 passed across the four learning suites, the residual suite and Rail. 480 passed in the runner regression batch. A final focused run after the input-loss archiving change passed 151 tests across the learning CLI, step-limit rescue, interruption and residual suites. Pyflakes and `git diff --check` passed.
+- The heuristic feedback batches produced 968 passed, 10 skipped and one xfailed with two failures, then 721 passed and two skipped with three failures, then 367 passed. Re-running all five failures with the parent heuristic from `f266395f` reproduced the same failures. They are two `test_puddles.py` cases whose fake floor lacks `lava_ids`, and three existing navigation assertions in `test_bc03_combat_approach.py`. The first broad batch took 32.68 s wall time, exceeding the intended per-command budget. Its processor time was not captured. Later batches were split.
+- `runtime/analysis/428/decision_time.py` measured 332 decisions on archived observations with four synthetic shot rows added. Added wall time was 0.549 ms mean, 0.346 ms median, 1.750 ms p95 and 2.800 ms maximum. Maximum CPU time was 2.710 ms.
+
+Live play and held-out improvement over the teacher still need to be measured. No game, saves or mod were used for validation.

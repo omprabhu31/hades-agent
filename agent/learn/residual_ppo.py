@@ -11,15 +11,16 @@ from torch.nn import functional as F
 
 from .residual import FEATURE_SIZE, OPTIONS, ResidualPolicy, State, prior_logits
 
-_VERSION = 1
+_VERSION = 2
 
 
 @dataclass(frozen=True)
 class ResidualConfig:
     gamma: float = 0.995
     gae_lambda: float = 0.95
-    learning_rate: float = 1e-4
+    learning_rate: float = 5e-4
     prior_coefficient: float = 0.01
+    uncertainty_coefficient: float = 1.28
     target_kl: float = 0.01
     rollout_steps: int = 2048
     batch_size: int = 256
@@ -37,6 +38,7 @@ class Transition:
     reward: float = 0.0
     steps: int = 0
     delivered: bool = True
+    bootstrap: float = 0.0
 
     def add_reward(self, reward, gamma):
         self.reward += gamma ** self.steps * reward
@@ -47,7 +49,7 @@ def advantages(rooms, config):
     """End each trace where the learner hands the room back to the macro."""
     estimated, returns = [], []
     for room in rooms:
-        trace = next_value = 0.0
+        trace, next_value = 0.0, room[-1].bootstrap
         room_advantages = []
         for row in reversed(room):
             discount = config.gamma ** row.steps
@@ -118,7 +120,8 @@ class ResidualTrainer:
         threat = torch.tensor([row.state.threat for row in rows], device=device)
         action = torch.tensor([row.option for row in rows], device=device)
         old_log_prob = torch.tensor([row.log_prob for row in rows], device=device)
-        eligible = (mask.sum(dim=-1) > 1) & torch.tensor([row.delivered for row in rows], device=device)
+        choice_states = mask.sum(dim=-1) > 1
+        eligible = choice_states & torch.tensor([row.delivered for row in rows], device=device)
         estimated, returns = (torch.as_tensor(values, device=device) for values in advantages(self.rooms, cfg))
         # The forced states still train the critic and carry their reward back
         # to previous choices. There is no actor gradient at those states.
@@ -126,10 +129,17 @@ class ResidualTrainer:
         if actor_advantages.numel() > 1:
             estimated[eligible] = ((actor_advantages - actor_advantages.mean())
                                    / (actor_advantages.std(unbiased=False) + 1e-8))
+            # Rare overrides otherwise get promoted by noise in a handful of
+            # samples. Compare their normalised advantages conservatively
+            # against the teacher using the pooled standard error.
+            counts = F.one_hot(action[eligible], len(OPTIONS)).sum(dim=0).clamp_min(1)
+            by_option = action[eligible]
+            uncertainty = (counts[0].reciprocal() + counts[by_option].reciprocal()).sqrt()
+            estimated[eligible] -= cfg.uncertainty_coefficient * uncertainty * (by_option != 0)
         prior = prior_logits(mask, threat)
+        choice_features, choice_prior, choice_mask = features[choice_states], prior[choice_states], mask[choice_states]
         with torch.no_grad():
-            old_dist = torch.cat([self.policy(x, p)[0] for x, p in
-                                  zip(features.split(cfg.batch_size), prior.split(cfg.batch_size), strict=True)])
+            old_dist = self.policy(choice_features, choice_prior)[0]
         if not bool(torch.isfinite(returns).all() and torch.isfinite(old_log_prob).all()):
             raise FloatingPointError("Non-finite residual rollout")
 
@@ -149,11 +159,6 @@ class ResidualTrainer:
                 log_ratio = selected - old_log_prob[batch][chosen]
                 ratio = log_ratio.exp()
                 n = max(1, int(chosen.sum()))
-                with torch.no_grad():
-                    kl = float(_kl(old_dist[batch][chosen], dist, batch_mask).sum() / n)
-                if kl > cfg.target_kl:
-                    early_stop = True
-                    break
                 adv = estimated[batch][chosen]
                 clipped = ratio.clamp(1 - cfg.clip_ratio, 1 + cfg.clip_ratio)
                 actor_loss = -torch.minimum(ratio * adv, clipped * adv).sum() / n
@@ -165,8 +170,22 @@ class ResidualTrainer:
                 self.optimizer.zero_grad(set_to_none=True)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(self.policy.parameters(), 0.5, error_if_nonfinite=True)
+                # Adam changes its moments as well as the weights. Revert both
+                # if this minibatch would move the whole rollout too far.
+                before = deepcopy(self.policy.state_dict())
+                optimizer_before = deepcopy(self.optimizer.state_dict())
                 self.optimizer.step()
                 with torch.no_grad():
+                    new_dist = self.policy(choice_features, choice_prior)[0]
+                    next_kl = float(_kl(old_dist, new_dist, choice_mask).sum() / max(1, len(old_dist)))
+                    if not np.isfinite(next_kl):
+                        raise FloatingPointError("Non-finite residual KL")
+                    if next_kl > 1.5 * cfg.target_kl:
+                        self.policy.load_state_dict(before)
+                        self.optimizer.load_state_dict(optimizer_before)
+                        early_stop = True
+                        break
+                    kl = next_kl
                     entropy = -(dist.exp() * dist.masked_fill(~batch_mask, 0)).sum() / n
                     clip_fraction = ((ratio - 1).abs() > cfg.clip_ratio).float().sum() / n
                     for key, metric in zip(totals, (loss, actor_loss, value_loss, prior_kl, entropy, clip_fraction),
@@ -186,7 +205,7 @@ class ResidualTrainer:
 
 def _pack(row):
     return (torch.from_numpy(row.state.features), torch.from_numpy(row.state.mask), row.state.threat,
-            row.option, row.log_prob, row.value, row.reward, row.steps, row.delivered)
+            row.option, row.log_prob, row.value, row.reward, row.steps, row.delivered, row.bootstrap)
 
 
 def _unpack(row):

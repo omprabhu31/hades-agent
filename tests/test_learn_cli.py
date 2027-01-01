@@ -312,15 +312,16 @@ def test_residual_cli_records_arm_and_resumes_frozen_evaluation(tmp_path, macro_
     run, = (tmp_path / "runs").iterdir()
     records = read_rows(run / "episodes.jsonl")
     assert [row["arm"] for row in records] == ["learner", "learner"]
+    assert not any(row["rescue_finished"] for row in records)
     assert [row["return"] for row in records] == [1.994, 1.994]
     assert all((run / row["clip"]).is_file() for row in records)
     decisions = read_rows(run / "decisions.jsonl")
     assert len(decisions) == 6
-    assert all(row["arm"] == "learner" and row["mask_size"] > 1 for row in decisions)
+    assert all(row["arm"] == "learner" and row["mask_size"] == 1 for row in decisions)
     checkpoint = run / "checkpoints" / "final.pt"
     assert load_residual(checkpoint).updates == 0
     assert events[:3:2] == [("slot", 3), ("slot", 3)]
     assert train_residual.main(["--resume", str(checkpoint), "--evaluate", *args]) == 0
     evaluation, = set((tmp_path / "runs").iterdir()) - {run}
-    assert all(row["arm"] == "learner" for row in read_rows(evaluation / "episodes.jsonl"))
+    assert all(row["arm"] == "teacher" for row in read_rows(evaluation / "episodes.jsonl"))
     assert not (evaluation / "checkpoints").exists()
