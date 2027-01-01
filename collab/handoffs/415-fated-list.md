@@ -18,3 +18,26 @@ May edit: `mod/AgentBridge.lua` (one new section and what it needs), a new `agen
 - Tests of the macro with a fake bridge (several rows, two pages, unconfirmed click, unexpected screen, prompt never comes, icon not drawn, close fails) and of the section in the way the mod's other sections are tested (offline Lua tests if the repo has them; if not, say so).
 - The related tests and pyflakes clean. Report: what changed, what was run, what cannot be known before the live check (for example how near he can get to the scroll).
 ## Report
+
+- `mod/AgentBridge.lua` reports the scroll and its use prompt and notice in the bedroom. In the open list it reports the currently drawn titles, row states and controls. A collected title is confirmed from the game's text colour change. The first-look trigger uses the same notice the game draws for an unclaimed reward.
+- `agent/macro/fated_list.py` approaches the scroll, checks the prompt before interacting, clicks each ready row once and carries on to the next page only when the last visible row was ready. It reserves time for closing within a 35 s visit budget and checks the active screen to confirm closure. The runner places it after the Mirror, records the attempt before input and writes the status, confirmed names and elapsed seconds to `house.jsonl`. If the list survives an interruption, the runner can retry Cancel without repeating collection.
+- `tests/test_fated_list.py` and the new Lua bridge test in `tests/test_bridge_mod.py` cover paging, confirmation, missing prompt and notice, an unexpected screen, the deadline and close recovery. The bridge test also checks that a live but off-page control is withheld, and that saved quest status alone cannot mark a row collected.
+
+Verification through the shared 353 lock wrapper, with stdin closed and a 20 s CPU limit per command:
+
+```text
+-m pytest -q -p no:cacheprovider tests/test_fated_list.py tests/test_contractor.py tests/test_mirror.py tests/test_house_mirror_stalls.py tests/test_house_route.py
+82 passed
+-m pytest -q -p no:cacheprovider tests/test_bridge_mod.py -k 'fated_list or contractor_exports or mirror_menu or portrait_comes'
+4 passed, 252 deselected
+-m pytest -q -p no:cacheprovider tests/test_interruption_pause.py -k 'house_dialogue or hud_hidden_for_good or talks_to_nyx'
+4 passed, 90 deselected
+-m pyflakes scripts agent tests/test_fated_list.py
+passed
+git diff --check
+passed
+```
+
+The first two focused Lua runs exposed missing or misordered camera setup in the new fixture. The corrected fixture passed. An expanded pyflakes run including all of `tests/test_bridge_mod.py` flagged a pre-existing f-string without placeholders at line 1596, also present in the branch baseline. The full suite is for the lead.
+
+The live check still needs to establish whether the notice is in view after the Mirror, how close the hero can get to the scroll, when the prompt is drawn and whether native click positions and redraw timings work through collection, closing and leaving the bedroom. If the native close controls both remain ineffective, the game still holds the hero in the menu and the runner's watchdog applies. No disagreement with the brief.

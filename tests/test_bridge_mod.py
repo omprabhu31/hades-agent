@@ -3481,6 +3481,79 @@ def test_contractor_exports_only_visible_work_orders_and_controls():
     """)
 
 
+def test_fated_list_exports_the_drawn_notice_and_only_the_visible_page(lua):
+    lua.execute('function GetMapName() return "DeathAreaBedroom" end')
+    follow_hero(lua, [(-2000, -1000), (2000, 1000)], 0)
+    lua.execute("""
+        Color.Black = { 0, 0, 0, 255 }
+        local id = 421158
+        local notice = "StatusIconWantsToTalkImportant"
+        locs[id] = { X = 80, Y = 40 }
+        for i = 70, 78 do locs[i] = { X = i, Y = 40 } end
+        local scroll = { OnUsedFunctionName = "UseQuestLog" }
+        MapState = { ActiveObstacles = { [id] = scroll } }
+        ActiveScreens = {}
+        ScreenAnchors = { UsePrompts = { [id] = 70 } }
+        GameState = { QuestStatus = { First = "CashedOut" }, ScreensViewed = {} }
+        local function snapshot()
+          local obs = AgentBridge.Snapshot()
+          assert(obs.errors == nil)
+          return obs
+        end
+        local function world() return snapshot().house.fatedList end
+        assert(world().id == id and world().promptTarget and not world().notice)
+        CreateAnimation({ Name = notice, DestinationId = id })
+        assert(world().notice)
+        ScreenAnchors.UsePrompts[id] = nil
+        locs[id].X = 1800
+        assert(world() == nil)
+        locs[id].X = 80
+        ScreenAnchors.UsePrompts[id] = 70
+        ScreenAnchors.UsePrompts[1] = 71
+        assert(not world().promptTarget)
+        StopAnimation({ Names = { notice }, DestinationIds = { id } })
+        assert(not world().notice)
+        CreateAnimation({ Name = notice, DestinationId = id })
+        MapState.ActiveObstacles[id] = { OnUsedFunctionName = "UseQuestLog" }
+        assert(not world().notice)
+
+        local screen = { KeepOpen = false, ScrollOffset = 0, ItemsPerPage = 2, NumItems = 3,
+          Components = {
+            CloseButton = { Id = 72 }, ScrollUp = { Id = 73 }, ScrollDown = { Id = 74 },
+            QuestButton1 = { Id = 75, OnPressedFunctionName = "CashOutQuest",
+              Data = { Name = "First", RewardResourceAmount = 99 } },
+            QuestButton2 = { Id = 76, Data = { Name = "Second" } },
+            QuestButton3 = { Id = 77, Data = { Name = "Third" } },
+          },
+        }
+        ScreenAnchors.QuestLogScreen = screen
+        ActiveScreens.QuestLog = true
+        assert(snapshot().fatedList == nil)
+        screen.KeepOpen = true
+        CreateTextBox({ Id = 75, Text = "First", Color = {245, 200, 47, 255} })
+        assert(snapshot().fatedList.rows == nil)
+        CreateTextBox({ Id = 76, Text = "Second", Color = {215, 215, 215, 255} })
+        CreateTextBox({ Id = 77, Text = "Third", Color = Color.Black })
+        local menu = snapshot().fatedList
+        assert(menu.close.id == 72 and menu.up == nil and menu.down.id == 74)
+        assert(#menu.rows == 2 and menu.rows[1].name == "First" and menu.rows[1].state == "ready")
+        assert(menu.rows[2].state == "open" and menu.rows[1].RewardResourceAmount == nil and menu.NumItems == nil)
+        ModifyTextBox({ Id = 75, Color = Color.Black })
+        assert(snapshot().fatedList.rows[1].state == "collected")
+        screen.ScrollOffset = 2
+        menu = snapshot().fatedList
+        assert(#menu.rows == 1 and menu.rows[1].name == "Third" and menu.rows[1].state == "collected")
+        assert(menu.up.id == 73 and menu.down == nil)
+        ActiveScreens.Dialog = true
+        assert(snapshot().fatedList == nil)
+        ActiveScreens.Dialog = nil
+        DestroyTextBox({ Id = 77 })
+        assert(snapshot().fatedList.rows == nil)
+        ActiveScreens.QuestLog = nil
+        assert(snapshot().fatedList == nil)
+    """)
+
+
 def test_magma_exports_only_nearby_lob_impacts_in_the_next_observation(lua):
     lua.execute("""
       topScreen = "InGameUI"
