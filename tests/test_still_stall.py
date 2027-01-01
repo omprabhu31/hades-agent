@@ -68,6 +68,7 @@ def test_each_end_of_a_corridor_does_not_send_the_opposite_heading(monkeypatch):
     sent = []
     for x, sign in ((0.0, 1.0), (80.0, -1.0)):
         class _OneWay:
+            lava_ids = ()
             def terrain_step_clear(self, start, end, **_kwargs):
                 return (end[0] - start[0]) * sign > 20
 

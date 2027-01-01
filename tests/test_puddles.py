@@ -277,6 +277,7 @@ def test_the_shaken_ground_counts_only_without_a_pool_to_go_to(monkeypatch):
 
 class Floor:
     """An open floor without a wall."""
+    lava_ids = ()
 
     def terrain_step_clear(self, *args, **kwargs):
         return True
