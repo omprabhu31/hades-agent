@@ -503,6 +503,8 @@ def test_a_ledge_a_little_nearer_to_the_lava_than_the_margin_has_its_way_off(wed
     ends = [view.end(WEDGED, move, navigation.NARROW_BANK_GUARD) for move in range(1, 9)]
     assert not any(view.walk_clear(WEDGED, end, end) and view.terrain_clear(WEDGED, end) for end in ends)
     assert view.ledge_exit(WEDGED, 300) == ((), 3)
+    in_lava = view.end(WEDGED, 7, 60)
+    assert view.intervals(in_lava, in_lava) and view.hop_obstacle(in_lava, 3, 300) is None
     for over_lava in (1, 2, 7):
         assert view.hop_obstacle(WEDGED, over_lava, 300) is None
     left, dashes, _ = play(wedged, WEDGED)
@@ -513,4 +515,7 @@ def test_a_hop_may_not_come_nearer_to_the_lava_than_he_stands(wedged, monkeypatc
     view, clearance = wedged[2], LavaView._walk_clearance
     monkeypatch.setattr(LavaView, "_walk_clearance",
                         lambda self, start, end: clearance(self, start, end) - (start != end) * 0.1)
+    assert view.hop_obstacle(WEDGED, 3, 300) is None
+    # Not through lava by way of the tolerance either.
+    monkeypatch.setattr(LavaView, "_walk_clearance", lambda self, start, end: 5e-7 if start == end else -2e-7)
     assert view.hop_obstacle(WEDGED, 3, 300) is None

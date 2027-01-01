@@ -1,5 +1,5 @@
 # 416: clicks on the Fated List's titles, and the way out of a wedge beside the lava
-Status: IN REVIEW (live check open)
+Status: DONE (reviewed by a fresh Codex and a fresh Claude session; live check open)
 Owner: Claude (lead)
 
 Two faults of live156 (seed 161, commit 04532b01), one small fix each.
@@ -21,8 +21,11 @@ Not changed: after three tries in a room he still stands as before; `_observe_st
 
 ## Checks
 - `tests/test_fated_list.py`, `tests/test_ledge_exit.py` (two new, at the real place), `tests/test_narrow_bank.py`: 68 passed; pyflakes clean. Three planted faults (old margin, no margin, old click) all caught.
-- `runtime/analysis/416/ledge.py freeze.jsonl`: on the recorded looks, at the last place, he dashes 3 s after coming to rest. Scripts: `why.py` (which condition refuses each heading), `exit.py` (the hop's conditions, a map).
+- `runtime/analysis/416/ledge.py freeze.jsonl`: on the recorded looks the rule now presses a dash 3.3 s after he first came to rest, at (7455, 5360), and twice more (the recorded hero cannot follow, so each counts as failed), the third at the last place. That the dash up carries him over this rock is not proven; he had crossed it downwards. Scripts: `why.py` (which condition refuses each heading), `exit.py` (the hop's conditions, a map).
 
 ## Live check
 - A: `fated_list` rows of `house.jsonl`: `collected` with names; otherwise look.
 - B: any stand of 15 s or more in a `B_` fight: look. Revert if such a hop costs lava damage twice.
+
+## Reviews
+Codex and Claude: merge after fixes. Taken by the lead, tested, not re-reviewed: the test menu still took the old click by accident; a path that touches lava is refused before the rounding tolerance; the replay sentence above. Neither could rule out that the first click came too early, so a row that is still gold after 3 s gets one more click. Not taken: a small floor for the distance to the lava where he stands (Claude: refusing would only leave him standing there).
