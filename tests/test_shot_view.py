@@ -12,7 +12,7 @@ from agent.bridge.game import PREFIX, GameBridge
 from agent.bridge.tail import LogTailBridge
 from agent.env import CombatConfig, HadesCombatEnv, combat, shot_view
 from agent.env.actions import DASH, IDLE
-from agent.env.shot_view import BOLTS, CHECKED_WITH_CHILL, CIRCLE, DEATH_ROWS, SLOWING_TRAITS, WEAPONS, ShotView
+from agent.env.shot_view import BOLTS, CHECKED_WITH_CHILL, CHECKED_WITH_COLDER_CHILL, CIRCLE, COLDER_CHILL, DEATH_ROWS, SLOWING_TRAITS, WEAPONS, ShotView
 from agent.macro import planner
 from agent.policy import HeuristicPolicy
 from agent.policy.heuristic import _RangedZone
@@ -397,11 +397,11 @@ def test_gate_5_chill_hides_the_shots_not_checked_with_it(grid, weapon, projecti
 
 
 @pytest.mark.parametrize("name", sorted(SLOWING_TRAITS))
-def test_gate_5_each_slowing_boon_hides_every_shot(grid, name):
+def test_gate_5_each_slowing_boon_hides_a_witchs_shot(grid, name):
     assert not any(Game(launch(), traits=[{"name": name, "god": "Demeter"}]).until(12).values())
 
 
-@pytest.mark.parametrize("name", sorted(SLOWING_TRAITS))
+@pytest.mark.parametrize("name", sorted(SLOWING_TRAITS - {COLDER_CHILL}))
 def test_gate_5_a_slowing_boon_taken_in_flight_ends_a_saws_rows(grid, name):
     game = Game({**launch(weapon="SawTrapWeapon", x=-700), "projectile": "SawTrapWeapon"}, traits=CHILL)
     assert game.until(10.4)[10.4]
@@ -412,7 +412,36 @@ def test_gate_5_a_slowing_boon_taken_in_flight_ends_a_saws_rows(grid, name):
 
 
 def test_her_colder_chill_counts_as_slowing():
-    assert "MaximumChillBonusSlow" in SLOWING_TRAITS
+    assert COLDER_CHILL in SLOWING_TRAITS
+
+
+def test_gate_5_only_the_saw_keeps_its_rows_with_her_colder_chill(grid):
+    """User, 2027-01-01: the saw blade alone, with this trait alone."""
+    assert CHECKED_WITH_COLDER_CHILL == {"SawTrapWeapon"}
+    saw = {**launch(weapon="SawTrapWeapon", x=-700), "projectile": "SawTrapWeapon"}
+    colder = {"name": COLDER_CHILL, "god": "Demeter"}
+    plain = Game(saw).until(10.4)[10.4]
+    assert plain and Game(saw, traits=[colder]).until(10.4)[10.4] == plain
+    assert Game(saw, traits=[*CHILL, colder]).until(10.4)[10.4] == plain
+    for name in SLOWING_TRAITS - {COLDER_CHILL}:
+        assert not any(Game(saw, traits=[colder, {"name": name}]).until(11).values())
+    for weapon in CHECKED_WITH_CHILL - {"SawTrapWeapon"}:
+        fired = {**launch(weapon=weapon, x=-700), "projectile": shot_view.WEAPONS[weapon].projectile or weapon}
+        if weapon == "HydraRoar":
+            fired["t"] = 10.6  # aimed 0.5 s before
+        assert any(Game(fired, traits=CHILL).until(11.5).values())
+        assert not any(Game(fired, traits=[*CHILL, colder]).until(11.5).values())
+
+
+def test_gate_5_her_colder_chill_taken_and_lost_in_flight(grid):
+    colder = {"name": COLDER_CHILL, "god": "Demeter"}
+    saw = {**launch(weapon="SawTrapWeapon", x=-700), "projectile": "SawTrapWeapon"}
+    for fired, kept in ((saw, True), (launch(x=-700), False)):
+        game = Game(fired, traits=CHILL)
+        assert game.until(10.4)[10.4]
+        for traits in ([*CHILL, colder], CHILL):  # a shot dropped once stays dropped
+            game.hero["traits"] = traits
+            assert bool(game.step()) is kept
 
 
 def test_gate_5_a_boon_of_hers_taken_and_lost_in_flight(grid):
