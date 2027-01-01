@@ -183,6 +183,7 @@ _ESCAPE_STALL_WINDOW = 3  # advance to the next heading if the committed step al
 # A way out of the lava may be this much longer than the shortest to keep clear of a
 # drawn blast, or because he is on it already. Lava costs more with every tick.
 _LAVA_EXIT_SLACK = 300.0
+_LAVA_STILL_LOOKS = 4  # so many looks in a row without a step, and something shuts this way out
 # Live076-080: the longest clean stand in a fight that then moved again was
 # 11.2 s (A_Combat21). The two step-limit stands were 154 s and 338 s.
 _STUCK_RECOVERY_SECONDS = 12.0
@@ -3159,6 +3160,8 @@ class HeuristicPolicy:
         self._weaving = False  # the special is held down
         self._previous_position: tuple[float, float] | None = None
         self._on_lava = False
+        self._lava_shut: set[int] = set()  # ways out he could not move on, for this stay in the lava
+        self._lava_still = 0
         self._lava_exit_heading = None
         self._unmapped_lava_heading = None
         self._lava_bank_exit = False
@@ -3787,15 +3790,11 @@ class HeuristicPolicy:
         # The input guard can deliberately hold still while a hazard passes.
         # Only movement sent to the controller provides evidence of a stall.
         self._motion_trail.append((self._previous_position, self._previous_move))
-        hero = obs.get("hero") or {}
-        # Stunned, or on his way back from a death, he stands whatever he presses.
-        free = (hero.get("hp") is None or hero["hp"] > 0) and not hero.get("petrified")
-        committed = self._escape_heading or free and self._lava_exit_heading
-        if committed and len(self._motion_trail) >= _ESCAPE_STALL_WINDOW:
+        if self._escape_heading and len(self._motion_trail) >= _ESCAPE_STALL_WINDOW:
             recent = list(self._motion_trail)[-_ESCAPE_STALL_WINDOW:]
-            if all(move == committed and math.dist(position, point) <= _STALL_DISPLACEMENT
+            if all(move == self._escape_heading and math.dist(position, point) <= _STALL_DISPLACEMENT
                    for point, move in recent):
-                self._stall_headings[committed] = self._motion_decision + _STALL_HEADING_RETRY
+                self._stall_headings[self._escape_heading] = self._motion_decision + _STALL_HEADING_RETRY
                 self._escape_heading = 0
                 self._motion_trail.clear()
                 return
@@ -3819,6 +3818,23 @@ class HeuristicPolicy:
         if self._escape_heading in self._stall_headings:
             self._escape_heading = 0
         self._motion_trail.clear()
+
+    def _observe_lava_exit(self, hero, position) -> None:
+        """Note a way out of the lava as shut when he stays where he is although he walks on it.
+
+        For the whole stay: taken up again after a while it would draw him back to the same wall."""
+        # Rooted by a cast, in the pause before an extra life or turned to stone he stands whatever he presses.
+        free = ((hero.get("hp") is None or hero["hp"] > 0) and not hero.get("petrified")
+                and not self.rooted_by_cast and self._previous_button != DASH)
+        heading = self._lava_exit_heading
+        if (free and heading and self._previous_move == heading and self._previous_position is not None
+                and math.dist(position, self._previous_position) <= _STALL_DISPLACEMENT):
+            self._lava_still += 1
+        else:
+            self._lava_still = 0
+        if self._lava_still >= _LAVA_STILL_LOOKS:
+            self._lava_shut.add(heading)
+            self._lava_still = 0
 
     def _hittable_enemy(self, enemy) -> bool:
         """A foe the sword can hurt. Invulnerable rows and hazards are not."""
@@ -14194,7 +14210,8 @@ class HeuristicPolicy:
             if not on_pool:
                 # A heading he could not move on is no way out, whatever the map says, and no
                 # blast is worth a walk across the whole lava (418).
-                choices = [choice for choice in choices if choice[1] not in self._stall_headings] or choices
+                self._observe_lava_exit(hero, position)
+                choices = [choice for choice in choices if choice[1] not in self._lava_shut] or choices
                 shortest = min((distance for distance, _ in choices), default=0.0)
                 choices = [choice for choice in choices if choice[0] <= shortest + _LAVA_EXIT_SLACK]
 
@@ -14232,6 +14249,8 @@ class HeuristicPolicy:
                 return move, button, aim_sector(facing)
         else:
             self._lava_exit_heading = None
+            self._lava_shut.clear()
+            self._lava_still = 0
             self._magma_crossing = 0
             if not hero.get("lava"):
                 self._magma_exit = False

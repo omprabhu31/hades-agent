@@ -1,5 +1,5 @@
 # 418: the way out of the lava is a short one, and one he can move on
-Status: REVIEW
+Status: DONE (reviewed by a fresh Codex and a fresh Claude session; live check open)
 Owner: Claude (lead)
 
 ## Why
@@ -12,11 +12,20 @@ live157 (seed 162, commit 04532b01), third attempt, B_Combat09, depth 17: dead, 
 ## What
 `agent/policy/heuristic.py`, mapped lava only (magma pools keep their own rule, they are small):
 - An exit may be at most 300 units (a dash) longer than the shortest one, whatever is drawn and whatever heading he is on (`_LAVA_EXIT_SLACK`).
-- Headings on the stall list are left out, unless nothing else is left. A lava exit goes on that list after three decisions on it without movement, as the committed recovery step does already, and not after a second. While his HP is 0 (the pause before an extra life) or he is petrified, standing says nothing about a wall.
+- A way out he walks on for four looks in a row without getting anywhere counts as shut for the rest of this stay in the lava, unless nothing else is left (`_lava_shut`, cleared on dry floor). Looks at which he can't move don't count: HP 0 (the pause before an extra life), petrified, rooted by a cast, a dash.
+
+## Reviews
+Codex and Claude (fresh sessions) on aa9264cf: merge after fixes.
+- Both: the first version used the shared stall list, which forgets after 1.5 s. Claude simulated a hidden wall on the near side: he went to and fro between it and the far way out until he died. Now remembered for the whole stay, apart from that list; a test with a hero who walks and a hidden wall covers it. A leftover recovery heading no longer matters.
+- Both: a cast's root counted as a wall. Fixed.
+- Codex: the limit can leave only exits under a blast. Kept: 300 units more are some 1.1 s and 12 to 16 HP, as much as most blasts, and within the limit the blasts still rank first.
+- Claude: no burn on the first 900 units. The keepsake on the tray (`ShieldAfterHitTrait`) shields him after a hit, and one had landed at 32.7 s; an inference.
+- What stopped him at (6087.6, 8506.1) neither could find.
+The fixes are tested, not reviewed again.
 
 ## Checks
-- Replay of the recorded looks (`runtime/analysis/418/replay.py`, `OFF=1` takes the odd ones): the old code gives the live run's "left" at 32.96 s and never changes it; the new code goes up (130 units), and on the spot where he was stuck tries 6, 5, 1, 2, 3, 4 in turn, 0.3 s each. The recorded hero can't follow, so the replay proves the choice, not the rescue.
-- `tests/test_lava_exit.py` (5), with the Asphodel crossing, ledge and approach tests: 197 passed, 12 skipped, 1 xfailed; pyflakes clean. Five planted faults (`418/mutate.py`), all caught.
+- Replay of the recorded looks (`runtime/analysis/418/replay.py`, `OFF=1` takes the odd ones): the old code gives the live run's "left" at 32.96 s and never changes it; the new code goes up (130 units), and where he was stuck tries the other ways in turn. The recorded hero can't follow, so the replay proves the choice, not the rescue.
+- `tests/test_lava_exit.py`: 9 passed; the Asphodel crossing, ledge and bank tests pass; pyflakes clean. Seven planted faults (`418/mutate.py`), all caught.
 
 ## Live check
 HP lost to `LavaTileWeapon` in `B_` rooms: live157 334, of which 333 in this visit. Any stay of 3 s or more in lava: look. Revert if he goes back and forth in lava between two headings.

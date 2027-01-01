@@ -1,7 +1,9 @@
 """418: the way out of mapped lava is a short one, and one he can move on."""
 import pytest
 
+from agent.env.navigation import LavaView
 from agent.macro import planner
+from agent.policy import heuristic
 from agent.policy.heuristic import HeuristicPolicy
 
 
@@ -44,7 +46,30 @@ def test_a_heading_within_the_slack_is_kept(act):
 
 def test_he_gives_up_a_way_out_he_can_not_move_on(act):
     moves = [act() for _ in range(8)]
-    assert moves[0] == 1 and set(moves) - {0, 1}
+    looks = heuristic._LAVA_STILL_LOOKS
+    assert moves[:looks + 1] == [1] * (looks + 1) and moves[looks + 1] not in (0, 1)
+
+
+def walk(act, looks, shut, pace=30.0):
+    """He really walks; the ways in `shut` lead into a wall the map does not show. The place he gets to."""
+    x, y = 22.0, 12.5
+    for look in range(looks):
+        move = act(x=x, y=y)
+        if move and move not in shut:
+            x, y = LavaView.end((x, y), move, pace)
+        if not -2000 <= x <= 60 or not -200 <= y <= 400:
+            return look
+    return None
+
+
+def test_a_hidden_wall_does_not_draw_him_back(act):
+    """The only way out is the 2,022 units to the left. (Claude's review: he went to and fro until he died.)"""
+    looks = walk(act, 200, shut={1, 2, 3, 4, 6, 7, 8})
+    assert looks is not None and looks < 110
+
+
+def test_an_open_way_is_taken_at_once(act):
+    assert walk(act, 10, shut=set()) <= 2
 
 
 @pytest.mark.parametrize("state", [{"hp": 0}, {"petrified": True}])
@@ -52,4 +77,17 @@ def test_standing_without_control_is_no_sign_of_a_wall(act, state):
     act()
     for _ in range(8):
         act(**state)
-    assert 1 not in act.policy._stall_headings
+    assert [act() for _ in range(3)] == [1] * 3 and not act.policy._lava_shut
+
+
+def test_a_cast_that_roots_him_is_no_sign_of_a_wall(act, monkeypatch):
+    monkeypatch.setattr(HeuristicPolicy, "rooted_by_cast", property(lambda self: True))
+    assert {act() for _ in range(8)} == {1}
+
+
+def test_dry_floor_forgets_what_was_shut(act):
+    for _ in range(6):
+        act()
+    assert act.policy._lava_shut
+    act(x=200.0, lava=False)
+    assert not act.policy._lava_shut
