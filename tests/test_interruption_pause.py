@@ -9,7 +9,7 @@ from agent.input import Action, Bounds, Controller, FakeBackend, InputStopped
 from agent.input.controller import DEFAULT_BINDINGS, InputOverride
 from agent.input.quartz import FocusUnavailable, GameWindowNotFound
 from agent.learn import live
-from agent.macro.house import SPEARPOINT
+from agent.macro.house import DUSTER, SPEARPOINT
 from scripts import compare_cycles, eval_policy, run_agent, train_ppo
 
 
@@ -854,8 +854,12 @@ def test_no_press_when_the_door_opened_during_the_walk(rig, monkeypatch, tmp_pat
     assert walks[-1] == (5977.6, 4123.9)  # and on to the courtyard
 
 
-@pytest.mark.parametrize("owned", [["MaxHealthKeepsakeTrait"], ["MaxHealthKeepsakeTrait", SPEARPOINT], None])
-def test_he_talks_to_achilles_once_a_visit_until_he_owns_the_spearpoint(rig, monkeypatch, tmp_path, owned):
+@pytest.mark.parametrize("owned, then", [
+    (["MaxHealthKeepsakeTrait"], "NPC_Achilles_01"),
+    (["MaxHealthKeepsakeTrait", SPEARPOINT], "NPC_Dusa_01"),
+    (["MaxHealthKeepsakeTrait", SPEARPOINT, DUSTER], None),
+    (None, None)])
+def test_he_talks_to_achilles_then_dusa_until_he_owns_their_keepsakes(rig, monkeypatch, tmp_path, owned, then):
     class Bridge(SpeedBridge):
         @property
         def latest_obs(self):
@@ -911,7 +915,6 @@ def test_he_talks_to_achilles_once_a_visit_until_he_owns_the_spearpoint(rig, mon
 
     assert run_agent._loop(rig.args, Bridge(), rec, None, None, None) == 0
     # One stop a visit: Nyx goes first until the Mirror has been read.
-    then = "NPC_Achilles_01" if owned == ["MaxHealthKeepsakeTrait"] else None
     assert order == ["NPC_Nyx_01", "mirror", then, "mirror"]
 
 
