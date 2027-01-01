@@ -589,6 +589,12 @@ ISLAND_RETRY_DISTANCE = 150.0
 # Lava splashes further off than this are left out of the way to an island
 # (handoff 207). Each lasts 6 s; the ways there take longer.
 SPLASH_RANGE = 300.0
+# A waypoint that begins so many routes in a row and is never reached is a slot
+# the step checks will not let him through, though the map has it open (live160's
+# B_Combat02: 247 s in front of one, 427 HP, with an open way round it). The next
+# searches go round it.
+MAX_SLOT_ROUTES = 4
+SLOT_RADIUS = 60.0
 # Decisions he waits at a takeoff for a splash over the landing to end. He
 # stands still, so they come about every 0.1 s.
 MAX_SPLASH_WAITS = 80
@@ -684,12 +690,19 @@ class CombatApproach:
         self._blocked_walks = {}  # last blocked pose for each heading on the current dry route
         self._detours = 0  # headings left out since the last real progress
         self._detour_pose = None  # where the first of them was
+        self._slots = {}  # routes begun by a waypoint he has not reached, this visit
+        self._shut_slots = ()  # those the searches go round
+        self._open_for_good = ()  # shut once, and there was no way round
+        self._slots_visit = None
+        self._slots_asked = False  # whether this target's ways may leave a slot out
         self.held = False  # the policy's word: a press may still hold him
 
     def fresh_attempt(self):
         """Reset steering after an episode ends, keeping this visit's search budget."""
         approach = CombatApproach()
         approach._island_visit = self._island_visit
+        approach._slots, approach._shut_slots = self._slots.copy(), self._shut_slots
+        approach._slots_visit, approach._open_for_good = self._slots_visit, self._open_for_good
         approach._island_hold_counts.update(self._island_hold_counts)
         approach._island_search_slices = self._island_search_slices
         approach._bank_recovery_poses = self._bank_recovery_poses.copy()
@@ -703,6 +716,8 @@ class CombatApproach:
         """Start anew with full search budgets, but without refunding resumes."""
         approach = CombatApproach()
         approach._island_visit = self._island_visit
+        approach._slots, approach._shut_slots = self._slots.copy(), self._shut_slots
+        approach._slots_visit, approach._open_for_good = self._slots_visit, self._open_for_good
         approach._resumes.update(self._resumes)
         return approach
 
@@ -806,6 +821,32 @@ class CombatApproach:
             self._paused = paused
             # Nor does a dodge say anything about the wall beside him.
             self._blocked_walks, self._detours, self._detour_pose = blocked
+
+    def _note_slot(self, legs, enemy_key) -> None:
+        """Count a new route by the waypoint it begins with, and shut one that keeps coming back."""
+        if not self._slots_asked or len(legs) < 2 or legs[0].takeoff is not None:
+            return  # the last point moves with the enemy; takeoffs have their own tries
+        point = legs[0].point
+        slot = next((seen for seen in self._slots if math.dist(seen, point) <= SLOT_RADIUS), point)
+        self._slots[slot] = self._slots.get(slot, 0) + 1
+        if self._slots[slot] >= MAX_SLOT_ROUTES:
+            self._shut_slot(slot, enemy_key)
+
+    def _shut_slot(self, point, enemy_key) -> bool:
+        """Leave this waypoint out of the next searches. Once a visit, if there is no way round it."""
+        if any(math.dist(point, slot) <= SLOT_RADIUS for slot in (*self._shut_slots, *self._open_for_good)):
+            return False
+        self._shut_slots += (point,)
+        # What failed before did so on the way through it.
+        self._failed_escalations.pop(enemy_key, None)
+        self._island_failures.clear()
+        self._failed_plans.clear()
+        return True
+
+    def _open_slots(self) -> None:
+        self._open_for_good += self._shut_slots
+        self._shut_slots = ()
+        self._slots.clear()
 
     def _charge_resume(self, enemy_key) -> bool:
         """Pay one search slice for taking a crossing up again, if any is left.
@@ -939,6 +980,11 @@ class CombatApproach:
         inside = tuple(sorted(zone for zone in planner.transform_zones(hazards, mirror)
                               if planner.zone_gap(zone, start, start) <= zone[2]))
         inside_zone = bool(inside)
+        if self._slots_visit != route_context[::2]:
+            self._slots_visit = route_context[::2]
+            self._slots.clear()
+            self._shut_slots = self._open_for_good = ()
+        self._slots_asked = bool(grid.lava_ids) and not enemy.get("boss")
         self._pauses = self._pauses + 1 if inside_zone else 0
         if self._pauses > MAX_ROUTE_PAUSE_DECISIONS:
             self._paused = None
@@ -1112,6 +1158,9 @@ class CombatApproach:
                     break
                 if leg.takeoff is not None:
                     self._bank_attempts.pop(enemy_key, None)
+                for slot in [slot for slot in self._slots if math.dist(slot, leg.point) <= SLOT_RADIUS]:
+                    if slot not in self._shut_slots:
+                        del self._slots[slot]
                 self._legs = self._legs[1:]
             if not self._legs and escalating:
                 # The endpoint was reached within the waypoint tolerance.
@@ -1157,16 +1206,19 @@ class CombatApproach:
                 reverse = bool(not grid.lava_ids and pending and (
                     pending.reverse or (start_cell != root_cell and not can_join(origin))))
             destination = pending.failure_key[1] if pending else goal
-            search_context = reach, planner.search_zones(root_cell, planner.cell_at(*destination), reach, zones)
+            plan_zones = zones
+            if self._shut_slots and self._slots_asked:
+                plan_zones = tuple(sorted((*zones, *((*slot, SLOT_RADIUS) for slot in self._shut_slots))))
+            search_context = reach, planner.search_zones(root_cell, planner.cell_at(*destination), reach, plan_zones)
             restart = (pending is None or pending.context != search_context or pending.reverse != reverse
-                       or (pending.widened and any(not _zone_present(zone, pending.zones) for zone in zones))
+                       or (pending.widened and any(not _zone_present(zone, pending.zones) for zone in plan_zones))
                        or (island and not escalating and math.dist(destination, goal) >= ISLAND_RETRY_DISTANCE)
                        or max(abs(a - b) for a, b in zip(start_cell, root_cell)) >= planner.SEARCH_PAD)
             if (island and not escalating and self._island_search_slices >= MAX_VISIT_ISLAND_SEARCH_SLICES
                     and (restart or pending.handover_slices is None)):
                 return self._fallback(failed=False)
             if restart:
-                search_context = reach, planner.search_zones(start_cell, planner.cell_at(*goal), reach, zones)
+                search_context = reach, planner.search_zones(start_cell, planner.cell_at(*goal), reach, plan_zones)
                 # Exact-edge and raster-only searches have separate failure keys.
                 failure_key = start, goal, search_context, bool(zones)
                 failed = self._island_failures.get(enemy_key) if island else None
@@ -1199,9 +1251,9 @@ class CombatApproach:
                 options["widen"] = not enemy.get("boss") and (escalating or not grid.lava_ids)
                 if options["widen"]:
                     options["on_widen"] = lambda: widened.append(True)
-                search = grid.combat_search(start, goal, reach, zones, budget, **options)
+                search = grid.combat_search(start, goal, reach, plan_zones, budget, **options)
                 pending = self._pending_plans[plan_key] = _PendingCombatSearch(
-                    search_context, failure_key, search, reverse, widened=widened, zones=zones)
+                    search_context, failure_key, search, reverse, widened=widened, zones=plan_zones)
                 legs = next(search)
             else:
                 if pending.handover_slices is not None:
@@ -1270,6 +1322,10 @@ class CombatApproach:
                 del self._pending_plans[plan_key]
                 self._island_pending = False
             if legs is None:
+                if plan_zones is not zones:
+                    # No way round it: the next search may use the slot again.
+                    self._open_slots()
+                    return self._fallback(failed=False) if island else None
                 if island:
                     return self._fallback()
                 self.no_route = True
@@ -1298,6 +1354,7 @@ class CombatApproach:
                         return self._fallback() if island else None
                     legs = [planner.Leg(origin), *legs]
                 self._legs = legs
+                self._note_slot(legs, enemy_key)
                 self.route_adopted = island
                 self._search_holds = 0
                 self._island_failures.pop(enemy_key, None)
@@ -1656,6 +1713,11 @@ class CombatApproach:
         return None
 
     def _fallback(self, *, failed=True, stalled_at=None):
+        if (self._slots_asked and self._route_key is not None and len(self._legs) > 1
+                and self._legs[0].takeoff is None and self._shut_slot(self._legs[0].point, self._route_key[1])):
+            # He can't get on from here to the next point of a walk. That says
+            # nothing yet about the enemy: first look for a way round the point.
+            failed, stalled_at = False, None
         if self._island_attempt is not None:
             enemy_key, failure = self._island_attempt
             if stalled_at is not None:
