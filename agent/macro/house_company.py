@@ -35,10 +35,13 @@ _UNPROVEN = {"NPC_Thanatos_01"}
 # Walk these to see who is around, including when the camera centre is unknown.
 _NYX_SIDE, _LOUNGE, _WEST, _LANDING, _DESK = (5550, 4700), (4740, 5390), (3241, 4262), (2970, 3380), (3750, 3500)
 _TABLES = LOUNGE[1]  # Dusa, behind the lounge's tables (live158)
-_LOOKOUTS = (_NYX_SIDE, _LOUNGE, _TABLES, _WEST, _LANDING, _DESK)
+_LOOKOUTS = (_NYX_SIDE, _LOUNGE, _WEST, _LANDING, _DESK)
 # From where those are seen whose talk opens something.
-_SEEN_FROM = {"NPC_Nyx_01": _NYX_SIDE, "NPC_Achilles_01": _LANDING, "NPC_Dusa_01": _TABLES}
-_DUSA_FIRST = 2  # visits of a session on which the talk goes to her first
+_SEEN_FROM = {"NPC_Nyx_01": _NYX_SIDE, "NPC_Achilles_01": _LANDING}
+# Where to look for Dusa: until they have met behind the tables, later about the Hall.
+_HAUNTS = (_TABLES, _NYX_SIDE, _WEST, _LANDING)
+_SEEK_S = 30.0
+_DUSA_FIRST = 2  # visits of a session on which he looks for her first
 _MISSING_LINES = 3  # visits in a row without a gift line, then he is left alone
 _APPROACH_S = 9.0
 _LOUNGE_APPROACH_S = 14.0  # the lounge's own points come on top
@@ -110,8 +113,15 @@ class HallCompany:
         try:
             with macro._input_stop(stop_at) as stop:
                 company = _Visit(self.refused, self.missing, macro, bridge, stop)
-                gift = company.gift(known_keepsakes)
-                talk = company.talk(talk_first) if gift.get("settled", True) else {"status": "gift_scene_open"}
+                met = company.meet(talk_first) if talk_first == "NPC_Dusa_01" else (None, None)
+                open_scene = any(not (result or {}).get("settled", True) for result in met)
+                gift = met[0] or ({"status": "scene_open"} if open_scene else company.gift(known_keepsakes))
+                if met[1]:
+                    talk = met[1]
+                elif not gift.get("settled", True):
+                    talk = {"status": "gift_scene_open"}
+                else:
+                    talk = company.talk(talk_first)
         finally:
             record(gift=gift)
             record(talk=talk)
@@ -158,7 +168,10 @@ class _Visit:
             self._rows(obs)
             return not _world(obs) or (abort is not None and abort(obs))
 
-        out, into, lounge = lounge_way(self.bridge.policy_obs() or {}, place)
+        obs = self.bridge.policy_obs() or {}
+        if not _world(obs):
+            return  # a dialogue opened on the last walk
+        out, into, lounge = lounge_way(obs, place)
         end = min(self.stop, time.monotonic() + (_LOUNGE_APPROACH_S if out or lounge else _APPROACH_S))
 
         def over(obs):
@@ -268,6 +281,108 @@ class _Visit:
                 return result
         return dict(result, status="time_limit")
 
+    def _give(self, obs, row):
+        name = row["name"]
+        result = {"target": name}
+        amount = _nectar_amount(row)
+        before = obs["house"].get("nectar")
+        if not amount:
+            self.missing[name] = self.missing.get(name, 0) + 1
+            return dict(result, status="nectar_prompt_unavailable"), False
+        self.missing.pop(name, None)
+        if before is None:
+            return dict(result, status="nectar_count_unavailable"), False
+        if before - amount < NECTAR_RESERVE:
+            return dict(result, status="nectar_reserved", nectar_before=before), False
+        self.safe()
+        # The game takes whatever is offered at the press: Ambrosia too.
+        fresh = self.bridge.policy_obs() or {}
+        if (_nectar_amount(self._active(fresh, row["id"])) != amount
+                or fresh["house"].get("nectar") != before):
+            return dict(result, status="offer_changed", nectar_before=before), False
+        if self.macro.c.tap("gift") is False:
+            return dict(result, status="input_unavailable"), True
+
+        def changed_or_talking(seen):
+            return (_talking(seen)
+                    or (seen.get("house") or {}).get("nectar") == before - amount)
+
+        seen = self._wait(changed_or_talking, _GIFT_CONFIRM_S)
+        if seen is None:
+            current = self.bridge.policy_obs() or {}
+            same_count = (current.get("house") or {}).get("nectar") == before
+            active = self._active(current, row["id"])
+            refused = same_count and bool(active) and not _nectar_amount(active)
+            if refused:
+                self.refused[name] = "refused"
+            return dict(result, status="refused" if refused else "unconfirmed",
+                        nectar_before=before, settled=_world(current)), True
+        after = None
+
+        def spent(frame):
+            nonlocal after
+            if (frame.get("house") or {}).get("nectar") == before - amount:
+                after = before - amount
+
+        # Finish the dialogue even if the HUD never confirms the spend.
+        spent(seen)
+        settled = self._settle(min(self.stop, time.monotonic() + _GIFT_SCENE_S), spent)
+        if after is not None:
+            self.refused.pop(name, None)
+        return dict(result, status="gifted" if after is not None else "unconfirmed",
+                    nectar_before=before, nectar_after=after, settled=settled), True
+
+    def _converse(self, obs, row):
+        name = row["name"]
+        result = {"target": name}
+        if not row.get("talkPrompt"):
+            return dict(result, status="nothing_to_say"), False
+        self.safe()
+        if not self._active(self.bridge.policy_obs() or {}, row["id"]).get("talkPrompt"):
+            return dict(result, status="prompt_changed"), False
+        if self.macro.interact() is False:
+            return dict(result, status="input_unavailable"), True
+        if self._wait(_talking, _MENU_TIMEOUT) is None:
+            return dict(result, status="no_dialogue"), True
+        done = self._settle(self.stop)
+        if done:
+            self.missing.pop(name, None)  # a talk may have been what the gift waited for
+        return dict(result, status="talked" if done else "dialogue_open", settled=done), True
+
+    def meet(self, name):
+        """Look for `name`, then give and talk in one go: (gift, talk), each None if it is still to be had.
+
+        The game moves Dusa about the Hall once they have met (NPCData.lua, from 24681)."""
+        gift = talk = None
+        end = min(self.stop, time.monotonic() + _SEEK_S)
+
+        def seen(obs=None):
+            return next((npc for npc in self.places.values() if npc["name"] == name), None)
+
+        self._rows(self.bridge.policy_obs() or {})
+        for lookout in _HAUNTS:
+            if seen() or time.monotonic() >= end:
+                break
+            self._walk(lookout, lambda obs: self._rows(obs) and seen())
+        npc = seen()
+        if npc is None:
+            return gift, talk
+        self._approach(npc)
+        for act in (self._give, self._converse):
+            self.safe()
+            obs = self.bridge.policy_obs() or {}
+            row = self._active(obs, npc["id"])  # none while a scene is open
+            if not row or time.monotonic() >= self.stop:
+                break
+            result, pressed = act(obs, row)
+            if pressed and act == self._give:
+                gift = result
+            elif pressed:
+                talk = result
+        self.gone.add(npc["id"])  # enough of her for this visit
+        self.places.pop(npc["id"], None)
+        return gift, talk
+
     def gift(self, owned):
         obs = self.bridge.policy_obs() or {}
         if not _world(obs):
@@ -288,58 +403,7 @@ class _Visit:
                 return None
             return _KEEPSAKES[name] in owned, not shown
 
-        def give(obs, row):
-            name = row["name"]
-            result = {"target": name}
-            amount = _nectar_amount(row)
-            before = obs["house"].get("nectar")
-            if not amount:
-                self.missing[name] = self.missing.get(name, 0) + 1
-                return dict(result, status="nectar_prompt_unavailable"), False
-            self.missing.pop(name, None)
-            if before is None:
-                return dict(result, status="nectar_count_unavailable"), False
-            if before - amount < NECTAR_RESERVE:
-                return dict(result, status="nectar_reserved", nectar_before=before), False
-            self.safe()
-            # The game takes whatever is offered at the press: Ambrosia too.
-            fresh = self.bridge.policy_obs() or {}
-            if (_nectar_amount(self._active(fresh, row["id"])) != amount
-                    or fresh["house"].get("nectar") != before):
-                return dict(result, status="offer_changed", nectar_before=before), False
-            if self.macro.c.tap("gift") is False:
-                return dict(result, status="input_unavailable"), True
-
-            def changed_or_talking(seen):
-                return (_talking(seen)
-                        or (seen.get("house") or {}).get("nectar") == before - amount)
-
-            seen = self._wait(changed_or_talking, _GIFT_CONFIRM_S)
-            if seen is None:
-                current = self.bridge.policy_obs() or {}
-                same_count = (current.get("house") or {}).get("nectar") == before
-                active = self._active(current, row["id"])
-                refused = same_count and bool(active) and not _nectar_amount(active)
-                if refused:
-                    self.refused[name] = "refused"
-                return dict(result, status="refused" if refused else "unconfirmed",
-                            nectar_before=before, settled=_world(current)), True
-            after = None
-
-            def spent(frame):
-                nonlocal after
-                if (frame.get("house") or {}).get("nectar") == before - amount:
-                    after = before - amount
-
-            # Finish the dialogue even if the HUD never confirms the spend.
-            spent(seen)
-            settled = self._settle(min(self.stop, time.monotonic() + _GIFT_SCENE_S), spent)
-            if after is not None:
-                self.refused.pop(name, None)
-            return dict(result, status="gifted" if after is not None else "unconfirmed",
-                        nectar_before=before, nectar_after=after, settled=settled), True
-
-        return self._try(rank, give, "no_eligible_target")
+        return self._try(rank, self._give, "no_eligible_target")
 
     def talk(self, first):
         def rank(npc, drawn):
@@ -348,27 +412,10 @@ class _Visit:
                 return None
             return name != first, not bool(drawn.get("talkPrompt"))
 
-        def converse(obs, row):
-            name = row["name"]
-            result = {"target": name}
-            if not row.get("talkPrompt"):
-                return dict(result, status="nothing_to_say"), False
-            self.safe()
-            if not self._active(self.bridge.policy_obs() or {}, row["id"]).get("talkPrompt"):
-                return dict(result, status="prompt_changed"), False
-            if self.macro.interact() is False:
-                return dict(result, status="input_unavailable"), True
-            if self._wait(_talking, _MENU_TIMEOUT) is None:
-                return dict(result, status="no_dialogue"), True
-            done = self._settle(self.stop)
-            if done:
-                self.missing.pop(name, None)  # a talk may have been what the gift waited for
-            return dict(result, status="talked" if done else "dialogue_open", settled=done), True
-
         # Look where the one stands whose talk matters, before somebody else gets it.
         lookout = _SEEN_FROM.get(first)
         if lookout in self.lookouts and all(npc["name"] != first for npc in self.places.values()):
             self.lookouts.remove(lookout)
             self._walk(lookout, lambda seen: self._rows(seen) and any(
                 npc["name"] == first for npc in self.places.values()))
-        return self._try(rank, converse, "nothing_to_say")
+        return self._try(rank, self._converse, "nothing_to_say")

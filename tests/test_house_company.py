@@ -222,7 +222,7 @@ def _change_at_the_press(monkeypatch, hall, act, change):
 
 def test_an_offer_that_turns_into_ambrosia_is_not_pressed(monkeypatch):
     hall = Hall(monkeypatch, [npc(talk=False)])
-    _change_at_the_press(monkeypatch, hall, "give", lambda row: row.update(giftPrompt=AMBROSIA))
+    _change_at_the_press(monkeypatch, hall, "_give", lambda row: row.update(giftPrompt=AMBROSIA))
     gift, _ = hall.run()
     assert gift["status"] == "offer_changed"
     assert not any(press[0] == "gift" for press in hall.inputs)
@@ -230,7 +230,7 @@ def test_an_offer_that_turns_into_ambrosia_is_not_pressed(monkeypatch):
 
 def test_a_talk_prompt_that_goes_away_is_not_pressed(monkeypatch):
     hall = Hall(monkeypatch, [npc(gift=None)])
-    _change_at_the_press(monkeypatch, hall, "converse", lambda row: row.update(talkPrompt=False))
+    _change_at_the_press(monkeypatch, hall, "_converse", lambda row: row.update(talkPrompt=False))
     _, talk = hall.run()
     assert talk["status"] == "prompt_changed"
     assert not any(press[0] == "interact" for press in hall.inputs)
@@ -286,8 +286,8 @@ def dusa_hall(monkeypatch, *others, here=(5400, 4700)):
     return hall
 
 
-def visit(hall, first):
-    hall.company.visit(hall, hall, hall.visits, known_keepsakes=None, talk_first=first,
+def visit(hall, first, owned=None):
+    hall.company.visit(hall, hall, hall.visits, known_keepsakes=owned, talk_first=first,
                        record=lambda **row: hall.records.append(row), deadline=75)
     return hall.records[-1]["talk"], [point[1:] for point in hall.inputs if point[0] == "walk"]
 
@@ -306,6 +306,55 @@ def test_from_dusa_he_goes_to_others_by_the_lounges_points(monkeypatch):
     talk, walks = visit(hall, HYPNOS)
     assert talk["target"] == HYPNOS and talk["status"] == "talked"
     assert walks[:2] == [LOUNGE[1], LOUNGE[0]]
+
+
+def moved(hall, *place, gift=NECTAR):
+    """Once they have met the game moves her about; her prompt then offers both."""
+    hall.rows[0].update(x=place[0], y=place[1])
+    walk = hall.walk_hook
+
+    def prompts(x, y, timeout):
+        walk(x, y, timeout)
+        for row in hall.rows:
+            row["giftPrompt"] = gift if row["usePrompt"] else None
+    hall.walk_hook = prompts
+    return hall
+
+
+@pytest.mark.parametrize("place", [(5950, 4750), (3000, 3650), (3300, 4100)])
+def test_dusa_is_looked_for_about_the_hall_before_others_get_anything(monkeypatch, place):
+    hall = moved(dusa_hall(monkeypatch, npc(HYPNOS, id_=8, prompt=False), here=(4830, 5100)), *place)
+    talk, _ = visit(hall, DUSA)
+    assert hall.records[-2]["gift"]["target"] == DUSA and hall.records[-2]["gift"]["status"] == "gifted"
+    assert talk["target"] == DUSA
+
+
+def test_the_first_talk_with_dusa_needs_one_walk_and_the_gift_goes_to_another(monkeypatch):
+    hall = dusa_hall(monkeypatch, npc(HYPNOS, id_=8, prompt=False))
+    walk = hall.walk_hook
+
+    def prompts(x, y, timeout):
+        walk(x, y, timeout)
+        hall.rows[1]["giftPrompt"] = NECTAR if hall.rows[1]["usePrompt"] else None
+    hall.walk_hook = prompts
+    talk, walks = visit(hall, DUSA, owned=())
+    assert talk["target"] == DUSA and walks.count((3714, 5308)) == 1
+    assert DUSA not in hall.company.missing  # not asked again on the visit
+    assert hall.records[-2]["gift"]["target"] == HYPNOS and hall.records[-2]["gift"]["status"] == "gifted"
+
+
+def test_without_dusa_the_others_get_both(monkeypatch):
+    hall = dusa_hall(monkeypatch, npc(HYPNOS, id_=8, gift=None, prompt=False))
+    del hall.rows[0]
+    talk, _ = visit(hall, DUSA)
+    assert talk["target"] == HYPNOS and talk["status"] == "talked"
+
+
+def test_an_open_scene_with_dusa_ends_the_stop(monkeypatch):
+    hall = dusa_hall(monkeypatch, npc(HYPNOS, id_=8, prompt=False))
+    hall.stuck = True
+    talk, _ = visit(hall, DUSA)
+    assert talk["status"] == "dialogue_open" and hall.records[-2]["gift"]["status"] == "scene_open"
 
 
 def test_a_dialogue_on_the_way_through_the_lounge_ends_the_walk(monkeypatch):
