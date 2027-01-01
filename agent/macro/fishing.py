@@ -30,10 +30,19 @@ _PLACES_APART = 100.0
 _PLACE_RADIUS = 30.0
 _SEARCH_APART = 60.0  # and as far from a place no way leads to
 _SEARCH_SECONDS = 1.0
-_CHEF_SECONDS = 25.0
+_CHEF_SECONDS = 40.0
 # Where the chef always stands, like the contractor's desk (DeathArea, id 423399). The
 # bridge shows him only while he is on the screen.
 CHEF = 3409.5, 5844.2
+# The way through the lounge, from the last point of the Great Hall's net to the chef's counter,
+# read from the game's map (handoff 417). Tables, seats and the lounge's door stand close by, so
+# each point is walked to exactly, and he comes back by the same points (`leave_lounge`).
+LOUNGE = ((4740.0, 5390.0), (4120.0, 5120.0), (3720.0, 5320.0), (3590.0, 5440.0), (3460.0, 5680.0))
+_LOUNGE_RADIUS = 30.0
+_LOUNGE_BACK_SECONDS = 10.0
+_LOUNGE_WIDTH = 250.0  # no nearer than this to any other place he walks to in the Hall
+_LOUNGE_DOOR = 150.0  # as near as `walk_hall` comes to its points
+LOUNGE_TRIES = 3  # a visit
 
 
 def _unsafe(obs):
@@ -224,7 +233,10 @@ def fish(macro, spot, log):
 
 
 def turn_in_fish(macro, bridge, *, deadline=None):
-    """Use the chef's sole drawn prompt and let the visible tally finish."""
+    """Use the chef's sole drawn prompt and let the visible tally finish.
+
+    He may still be in the lounge afterwards: the caller sends him out with
+    `leave_lounge` once the House is playable again."""
     safe = _safety(macro)
     end = time.monotonic() + _CHEF_SECONDS
     if deadline is not None:
@@ -234,19 +246,23 @@ def turn_in_fish(macro, bridge, *, deadline=None):
         chef = (obs.get("house") or {}).get("chef") or {}
         return in_world(obs, HALL) and chef.get("promptTarget")
 
+    def to_counter():
+        if not walk_hall(macro, bridge, LOUNGE[0], until=prompt, deadline=end):
+            return
+        for point in LOUNGE:
+            if (prompt(bridge.policy_obs() or {})
+                    or not _walk_lounge(macro, point, end, radius=_LOUNGE_RADIUS, until=prompt)):
+                return
+        if not prompt(bridge.policy_obs() or {}):
+            _walk_lounge(macro, CHEF, end, radius=90, until=prompt)
+
     safe()
-    obs = bridge.policy_obs() or {}
-    if not in_world(obs, HALL) or time.monotonic() >= end:
+    if not in_world(bridge.policy_obs() or {}, HALL) or time.monotonic() >= end:
         return {"status": "chef_unavailable"}
     try:
         with macro._input_stop(end):
-            if not prompt(obs):
-                if not walk_hall(macro, bridge, CHEF, until=prompt, deadline=end):
-                    return {"status": "chef_unreachable"}
-                left = end - time.monotonic()
-                if left > 0 and not prompt(bridge.policy_obs() or {}):
-                    macro.walk_to(*CHEF, radius=90, timeout=min(6.0, left),
-                                  until=prompt, abort=lambda frame: not in_world(frame, HALL))
+            if not prompt(bridge.policy_obs() or {}):
+                to_counter()
             safe()
             if not prompt(bridge.policy_obs() or {}) or time.monotonic() >= end:
                 return {"status": "chef_unreachable"}
@@ -261,3 +277,55 @@ def turn_in_fish(macro, bridge, *, deadline=None):
     frame = _wait_for(bridge, finished, max(0.0, end - time.monotonic()), safe=safe) or {}
     confirmed = in_world(frame, HALL) and (frame["house"].get("chef") or {}).get("turnedIn")
     return {"status": "turned_in" if confirmed else "turn_in_unconfirmed"}
+
+
+def _walk_lounge(macro, point, end, *, radius, until=None):
+    left, broken = end - time.monotonic(), False
+
+    def over(frame):
+        # `walk_to` looks at `abort` only between two held keys, at `until` with every frame.
+        nonlocal broken
+        broken = not in_world(frame, HALL)
+        return broken or (until is not None and until(frame))
+
+    return (left > 0 and macro.walk_to(*point, radius=radius, timeout=min(6.0, left), until=over,
+                                       abort=lambda frame: not in_world(frame, HALL)) and not broken)
+
+
+def lounge_way_out(obs):
+    """The points from where he stands in the lounge back to its entrance; none anywhere else."""
+    hero = obs.get("hero") or {}
+    here = hero.get("x"), hero.get("y")
+    if None in here or (obs.get("house") or {}).get("map") != HALL or math.dist(here, LOUNGE[0]) <= _LOUNGE_DOOR:
+        return []
+    way = (*LOUNGE, CHEF)
+
+    def off(leg):
+        (ax, ay), (bx, by) = way[leg], way[leg + 1]
+        dx, dy = bx - ax, by - ay
+        along = ((here[0] - ax) * dx + (here[1] - ay) * dy) / (dx * dx + dy * dy)
+        along = min(1.0, max(0.0, along))
+        return math.dist(here, (ax + along * dx, ay + along * dy))
+
+    leg = min(range(len(way) - 1), key=off)
+    return list(way[leg::-1]) if off(leg) <= _LOUNGE_WIDTH else []
+
+
+def leave_lounge(macro, bridge):
+    """Out to the lounge's entrance, where the Hall's net begins: no other walk knows the way from here."""
+    safe = _safety(macro)
+    end = time.monotonic() + _LOUNGE_BACK_SECONDS
+
+    def served(frame):
+        return not in_world(frame, HALL) or not (frame.get("house", {}).get("chef") or {}).get("serving")
+
+    _wait_for(bridge, served, _LOUNGE_BACK_SECONDS / 2, safe=safe)
+    try:
+        with macro._input_stop(end):
+            for point in lounge_way_out(bridge.policy_obs() or {}):
+                safe()
+                if not _walk_lounge(macro, point, end, radius=_LOUNGE_RADIUS):
+                    break
+    except MacroError:
+        pass
+    return {"status": "still_inside" if lounge_way_out(bridge.policy_obs() or {}) else "left"}

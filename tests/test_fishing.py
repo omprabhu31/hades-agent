@@ -229,24 +229,157 @@ def test_no_place_in_lava_or_out_of_reach_or_without_his_own(monkeypatch):
     assert approach(monkeypatch, shore(), hero={"hp": 100})[1] == []
 
 
-@pytest.mark.parametrize("reachable", [True, False])
-def test_chef_walks_to_the_prompt_and_waits_for_the_tally(monkeypatch, reachable):
+def lounge(monkeypatch, prompt_at=fishing.CHEF, blocked=None, here=(4830, 5100)):
+    """The Hall with the chef: his prompt is drawn while the hero stands at `prompt_at`.
+
+    A walk stops halfway to `blocked`, and where `until` or `abort` holds."""
     def hall(**chef):
-        return {"screen": "InGameUI", "house": {"map": "DeathArea", "chef": CHEF | chef}}
+        return {"screen": "InGameUI", "house": {"map": "DeathArea", "chef": CHEF | chef},
+                "hero": {"x": pier.at[0], "y": pier.at[1]}}
 
-    pier = Pier(monkeypatch, 0.1, lambda p: hall(promptTarget=False, turnedIn=p.now >= 1))
-    pier.frame = hall(promptTarget=False)
-    walks = []
+    def tally(p):
+        return hall(promptTarget=False, serving=p.now < 1, turnedIn=p.now >= 1)
 
-    def walk(_, __, goal, **kwargs):
-        walks.append(goal)
-        pier.frame = hall(promptTarget=reachable)
-        return reachable
+    pier = Pier(monkeypatch, 0.1, tally)
+    pier.at, pier.walks = here, []
+    pier.hall = hall
+    pier.frame = hall(promptTarget=here == prompt_at)
 
+    def walk_to(x, y, *, radius, timeout, abort, until=None):
+        assert radius <= 30 or (x, y) == fishing.CHEF  # tables and a door stand close by
+        assert timeout > 0
+        pier.walks.append((x, y))
+        start = pier.at
+        for share in (0.5, 1.0):
+            pier.at = start[0] + share * (x - start[0]), start[1] + share * (y - start[1])
+            pier.now += share * math.dist(start, (x, y)) / 540 / 1.5
+            pier.frame = hall(promptTarget=pier.at == prompt_at)
+            if abort(pier.obs()) or (x, y) == blocked:
+                return False
+            if until is not None and until(pier.obs()):
+                return True
+        return True
+
+    monkeypatch.setattr(pier, "walk_to", walk_to, raising=False)
+    monkeypatch.setattr(fishing, "walk_hall", lambda macro, bridge, goal, **_: pier.walks.append(("hall", goal)) or True)
     # Both polling helpers share the same virtual clock.
-    monkeypatch.setattr(fishing, "walk_hall", walk)
     monkeypatch.setattr("agent.macro.mirror.time", fishing.time)
-    assert fishing.turn_in_fish(pier, pier)["status"] == ("turned_in" if reachable else "chef_unreachable")
-    assert walks == [fishing.CHEF] and pier.presses == ([0] if reachable else [])
-    if reachable:
-        assert pier.now >= 1
+    return pier
+
+
+def test_chef_is_reached_through_the_lounge_and_he_comes_out_again(monkeypatch):
+    pier = lounge(monkeypatch)
+    assert fishing.turn_in_fish(pier, pier) == {"status": "turned_in"}
+    way = list(fishing.LOUNGE)
+    assert pier.walks == [("hall", way[0]), *way, fishing.CHEF] and len(pier.presses) == 1
+    pier.walks.clear()
+    assert fishing.leave_lounge(pier, pier) == {"status": "left"}
+    assert pier.walks == way[::-1] and pier.at == way[0]
+
+
+def test_chef_prompt_halfway_ends_the_walk_and_he_turns_back_from_there(monkeypatch):
+    _, tables, booth, *_ = fishing.LOUNGE
+    halfway = (tables[0] + booth[0]) / 2, (tables[1] + booth[1]) / 2
+    pier = lounge(monkeypatch, prompt_at=halfway)
+    assert fishing.turn_in_fish(pier, pier) == {"status": "turned_in"}
+    assert pier.at == halfway
+    pier.walks.clear()
+    assert fishing.leave_lounge(pier, pier) == {"status": "left"}
+    assert pier.walks == [tables, fishing.LOUNGE[0]]
+
+
+def test_a_prompt_already_drawn_needs_no_walk_there_but_one_back(monkeypatch):
+    pier = lounge(monkeypatch, here=fishing.CHEF)
+    assert fishing.turn_in_fish(pier, pier) == {"status": "turned_in"}
+    assert pier.walks == []
+    assert fishing.leave_lounge(pier, pier) == {"status": "left"}
+    assert pier.walks == list(fishing.LOUNGE[::-1])
+
+
+def test_a_blocked_way_to_the_chef_still_leads_out_of_the_lounge(monkeypatch):
+    entrance, tables, booth, *_ = fishing.LOUNGE
+    pier = lounge(monkeypatch, blocked=booth)
+    assert fishing.turn_in_fish(pier, pier) == {"status": "chef_unreachable"}
+    assert pier.presses == [] and pier.walks[-1] == booth
+    pier.walks.clear()
+    assert fishing.leave_lounge(pier, pier) == {"status": "left"}
+    assert pier.walks == [tables, entrance]
+
+
+def test_a_blocked_way_out_is_told_and_taken_up_again(monkeypatch):
+    pier = lounge(monkeypatch, here=fishing.CHEF, blocked=fishing.LOUNGE[2])
+    assert fishing.leave_lounge(pier, pier) == {"status": "still_inside"}
+    assert fishing.lounge_way_out(pier.obs())[0] == fishing.LOUNGE[2]
+
+
+def test_he_does_not_leave_while_the_tally_runs(monkeypatch):
+    pier = lounge(monkeypatch, here=fishing.CHEF)
+    pier.presses = [0]
+    starts, walk = [], pier.walk_to
+    monkeypatch.setattr(pier, "walk_to", lambda *a, **k: starts.append(pier.now) or walk(*a, **k))
+    fishing.leave_lounge(pier, pier)
+    assert starts[0] >= 1
+
+
+def test_a_refused_press_is_told(monkeypatch):
+    pier = lounge(monkeypatch, here=fishing.CHEF)
+    monkeypatch.setattr(pier, "interact", lambda: False)
+    assert fishing.turn_in_fish(pier, pier) == {"status": "turn_in_refused"}
+
+
+def test_a_tally_that_never_ends_is_not_taken_for_a_success(monkeypatch):
+    pier = lounge(monkeypatch, here=fishing.CHEF)
+    pier.rows = lambda p: p.hall(promptTarget=False, serving=True)
+    assert fishing.turn_in_fish(pier, pier) == {"status": "turn_in_unconfirmed"}
+    assert pier.now >= fishing._CHEF_SECONDS and len(pier.presses) == 1
+    assert fishing.leave_lounge(pier, pier) == {"status": "left"}
+
+
+def test_the_visits_deadline_ends_the_way_to_the_chef(monkeypatch):
+    pier = lounge(monkeypatch)
+    assert fishing.turn_in_fish(pier, pier, deadline=1.0) == {"status": "chef_unreachable"}
+    assert fishing.CHEF not in pier.walks and pier.presses == []
+
+
+def test_a_dialogue_on_the_way_ends_the_walk(monkeypatch):
+    pier = lounge(monkeypatch, here=fishing.CHEF)
+    hall = pier.hall
+
+    def walk_to(x, y, *, radius, timeout, abort, until):
+        pier.walks.append((x, y))
+        assert until(hall() | {"screens": ["Dialog"]})  # with a key held, `abort` is not asked
+        return True
+
+    monkeypatch.setattr(pier, "walk_to", walk_to)
+    assert fishing.leave_lounge(pier, pier) == {"status": "still_inside"}
+    assert len(pier.walks) == 1
+
+
+def test_only_the_lounge_has_a_way_out(monkeypatch):
+    from agent.macro.house_route import _HALL_POINTS
+
+    pier = lounge(monkeypatch)
+    for pier.at in (*_HALL_POINTS.values(), (4960, 5530), (2911, 5089), (4650, 5350)):
+        assert fishing.lounge_way_out(pier.hall()) == []
+    pier.at = fishing.LOUNGE[1]
+    assert fishing.lounge_way_out(pier.hall())
+    assert fishing.lounge_way_out(pier.hall() | {"house": {"map": "RoomPreRun"}}) == []
+    assert fishing.lounge_way_out({"house": {"map": "DeathArea"}}) == []
+
+
+def test_an_interruption_at_the_chef_goes_straight_up(monkeypatch):
+    pier = lounge(monkeypatch)
+
+    def stopped():
+        raise InputStopped("stop")
+
+    monkeypatch.setattr(pier, "interact", stopped)
+    with pytest.raises(InputStopped):
+        fishing.turn_in_fish(pier, pier)
+    assert pier.walks[-1] == fishing.CHEF
+
+
+def test_the_way_through_the_lounge_fits_the_time():
+    places = [(2830, 5040), (3670, 4720), (4570, 4540), (4830, 5100), *fishing.LOUNGE, fishing.CHEF]
+    assert sum(map(math.dist, places, places[1:])) / 540 < fishing._CHEF_SECONDS / 2
+    assert sum(map(math.dist, places[4:], places[5:])) / 540 < fishing._LOUNGE_BACK_SECONDS / 2
