@@ -135,9 +135,9 @@ def test_a_screen_or_a_fight_ends_the_hold_of_any_walk(monkeypatch, change):
 
 def test_a_crossing_ends_on_its_landing_not_behind_it(monkeypatch):
     macro, state = _in_river(monkeypatch, [(-400, -900), (100, -900), (100, 900), (-400, 900)],
-                             wet=lambda x, y: -400 < x < 100, pace=(430.0, 430.0))  # the slow lasts a little longer
-    assert macro.walk_to(103.0, 0.0, radius=15, timeout=3, lava_walk=((0.0, 0.0), 1))
-    assert abs(state["pos"][0] - 103) <= 16
+                             wet=lambda x, y: -400 < x < 100, pace=(430.0, 756.0))
+    assert macro.walk_to(112.0, 0.0, radius=15, timeout=3, lava_walk=((0.0, 0.0), 1))
+    assert abs(state["pos"][0] - 112) <= 15
 
 
 def test_the_hold_ends_when_no_new_frame_comes(monkeypatch):
