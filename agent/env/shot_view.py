@@ -178,7 +178,8 @@ SLOWING_TRAITS = {
 # enemy, not a shot that has left, but each has to pass a live check with such a
 # boon first (handoffs 282 and 303; user, 2026-12-27). The first three did in live124,
 # the ballista and the Hydra's darts and Roars in live130 and live133 (357), the
-# saw blades in live133 to live146 (403). The Gorgons' shots are not in it: too few
+# saw blades in live133 to live146 (403), the elite Dracon's darts in live144 to
+# live159 (426). The Gorgons' shots are not in it: too few
 # that missed him with such a boon (373).
 CHILLING_GOD = "Demeter"
 # Hers too, though neither their name nor the tray's god says so: the boon tray
@@ -189,7 +190,7 @@ CHILLING_TRAITS = {
     "JoltDurationTrait", "BlizzardOrbTrait", "IceStrikeArrayTrait", "StationaryRiftTrait",
 }
 CHECKED_WITH_CHILL = {"SpreadShotWeapon", "LightRangedWeapon", "RangedBurrowerWeapon",
-                      "ArcherTrapWeapon", "HydraDart", "HydraRoar", "SawTrapWeapon"}
+                      "RangedBurrowerWeaponElite", "ArcherTrapWeapon", "HydraDart", "HydraRoar", "SawTrapWeapon"}
 # With her second slowdown on the tray, and no other slowing trait, only these. It
 # was kept out as an unchecked slowdown of enemies; the blades' places were as good
 # with it (423; user, 2027-01-01).
