@@ -259,7 +259,7 @@ def turn_in_fish(macro, bridge, *, deadline=None):
             return
         for point in LOUNGE:
             if (prompt(bridge.policy_obs() or {})
-                    or not _lounge_leg(macro, bridge, point, end, inward=True, until=prompt)):
+                    or not lounge_leg(macro, bridge, point, end, inward=True, until=prompt)):
                 return
         if not prompt(bridge.policy_obs() or {}):
             _walk_lounge(macro, CHEF, end, radius=90, until=prompt)
@@ -287,7 +287,8 @@ def turn_in_fish(macro, bridge, *, deadline=None):
     return {"status": "turned_in" if confirmed else "turn_in_unconfirmed"}
 
 
-def _lounge_leg(macro, bridge, point, end, *, inward, until=None):
+def lounge_leg(macro, bridge, point, end, *, inward, until=None):
+    """One of the lounge's points, exactly; ends at once where `until` holds or the Hall is not playable."""
     if point == _BOOTH:
         return _pass_booth(macro, bridge, end, inward=inward, until=until)
     return _walk_lounge(macro, point, end, radius=_LOUNGE_RADIUS, until=until)
@@ -362,6 +363,16 @@ def lounge_way_out(obs):
     return list(way[leg + (way[leg] == _BOOTH)::-1])  # between the booth and the kitchen: from the kitchen
 
 
+def lounge_way(obs, goal):
+    """The lounge's points between his place and `goal`, out of it and into it, and whether `goal` lies in it.
+
+    Into it no farther than the tables: nobody he visits stands beyond them."""
+    out = lounge_way_out(obs)
+    inside = lounge_way_out({"house": {"map": HALL}, "hero": {"x": goal[0], "y": goal[1]}})
+    into = [] if not inside else LOUNGE[:1] if inside == [LOUNGE[0]] else LOUNGE[:2]
+    return [p for p in out if p not in into], [p for p in into if p not in out], bool(inside)
+
+
 def leave_lounge(macro, bridge):
     """Out to the lounge's entrance, where the Hall's net begins: no other walk knows the way from here."""
     safe = _safety(macro)
@@ -375,7 +386,7 @@ def leave_lounge(macro, bridge):
         with macro._input_stop(end):
             for point in lounge_way_out(bridge.policy_obs() or {}):
                 safe()
-                if not _lounge_leg(macro, bridge, point, end, inward=False):
+                if not lounge_leg(macro, bridge, point, end, inward=False):
                     break
     except MacroError:
         pass

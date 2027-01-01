@@ -40,7 +40,7 @@ from agent.macro.broker import HALL, MARKET, broker_budget, buy_titan_blood
 from agent.macro.contractor import buy_work_orders
 from agent.macro.fishing import LOUNGE_TRIES, fish, fishing_spot, leave_lounge, lounge_way_out, turn_in_fish
 from agent.macro.driver import TALK_RING_MOVED, Macro, collectable_pickups, is_ware
-from agent.macro.house import SPEARPOINT, equip_keepsake, gift_nectar
+from agent.macro.house import DUSTER, SPEARPOINT, equip_keepsake, gift_nectar
 from agent.macro.house_company import NECTAR_RESERVE, HallCompany, advance_hall_dialogue, company_due
 from agent.macro.hades_bedroom import HADES_BEDROOM, enter as enter_hades_bedroom, look_at_portrait, wait_for_exit
 from agent.macro.house_route import HouseVisits, HudWait, gift_done, hall_way, mirror_done, rack_done, ready_for_action
@@ -1344,6 +1344,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                 talk_first = "NPC_Nyx_01"
                             elif known_keepsakes is not None and SPEARPOINT not in known_keepsakes:
                                 talk_first = "NPC_Achilles_01"
+                            elif known_keepsakes is not None and DUSTER not in known_keepsakes:
+                                talk_first = "NPC_Dusa_01"  # takes Nectar only once they have met
 
                             def record_company(**fields):
                                 print("House company", fields, flush=True)
