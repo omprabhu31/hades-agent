@@ -190,8 +190,9 @@ CHILLING_TRAITS = {
 }
 CHECKED_WITH_CHILL = {"SpreadShotWeapon", "LightRangedWeapon", "RangedBurrowerWeapon",
                       "ArcherTrapWeapon", "HydraDart", "HydraRoar", "SawTrapWeapon"}
-# With her second slowdown on the tray, and no other slowing trait, only these: it
-# slows enemies, and their places were as good with it (423; user, 2027-01-01).
+# With her second slowdown on the tray, and no other slowing trait, only these. It
+# was kept out as an unchecked slowdown of enemies; the blades' places were as good
+# with it (423; user, 2027-01-01).
 COLDER_CHILL = "MaximumChillBonusSlow"
 CHECKED_WITH_COLDER_CHILL = {"SawTrapWeapon"}
 # The bridge sends each launch, death and deflection in three snapshots.
