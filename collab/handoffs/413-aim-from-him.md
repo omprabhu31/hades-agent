@@ -1,5 +1,5 @@
 # 413: the aim starts where he is drawn
-Status: DONE, reviewed by a fresh Codex and a fresh Claude session; live check open
+Status: DONE, reviewed by a fresh Codex and a fresh Claude session; live check passed in live154
 Owner: Claude lead
 ## Goal
 A swing, special or cast goes in the ordered direction wherever in the picture he stands.

@@ -1,5 +1,5 @@
 # 414: casts aimed at the enemy, not at the nearest of eight headings
-Status: DONE, reviewed by a fresh Codex and a fresh Claude session; live check open
+Status: DONE, reviewed by a fresh Codex and a fresh Claude session; live check passed in live154
 Owner: Codex (implementer), Claude lead
 ## Goal
 A cast flies straight at the enemy it is meant for. A player aims freely with the mouse; the agent's cursor knows eight headings, so a cast can start up to 22.5 degrees off.
