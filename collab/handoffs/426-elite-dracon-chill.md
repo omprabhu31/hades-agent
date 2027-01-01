@@ -1,5 +1,5 @@
 # 426: the elite Dracon's darts with a boon of Demeter
-Status: REVIEWED, write-up corrected
+Status: DONE (merged 2027-01-01)
 Owner: Claude (lead)
 ## Goal
 The policy gets the estimated places of `RangedBurrowerWeaponElite` also while he holds a boon of Demeter, as it does those of the ordinary Dracon (303).
