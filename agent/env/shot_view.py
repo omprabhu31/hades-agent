@@ -190,6 +190,10 @@ CHILLING_TRAITS = {
 }
 CHECKED_WITH_CHILL = {"SpreadShotWeapon", "LightRangedWeapon", "RangedBurrowerWeapon",
                       "ArcherTrapWeapon", "HydraDart", "HydraRoar", "SawTrapWeapon"}
+# With her second slowdown on the tray, and no other slowing trait, only these: it
+# slows enemies, and their places were as good with it (423; user, 2027-01-01).
+COLDER_CHILL = "MaximumChillBonusSlow"
+CHECKED_WITH_COLDER_CHILL = {"SawTrapWeapon"}
 # The bridge sends each launch, death and deflection in three snapshots.
 MAX_FRAME_STEP = 3
 # At most this many deaths fit in a snapshot (SNAP_CAP in AgentBridge.lua).
@@ -341,7 +345,7 @@ class ShotView:
         self._view = None
         self._alignment = None
         self._slowed = None  # unknown until the boon tray has been seen
-        self._chilled = False
+        self._chilled = self._colder = False
         self._losses: dict = {}
         self._launches: dict = {}  # (seq, time): time, launches already taken
         self._endings: dict[tuple, Ending] = {}
@@ -393,7 +397,9 @@ class ShotView:
             self._drop_all("missed events")
         self._losses = losses
         if isinstance(hero.get("traits"), list):
-            self._slowed = any(map(_slows, hero["traits"]))
+            slowing = {trait["name"] for trait in hero["traits"] if _slows(trait)}
+            self._colder = slowing == {COLDER_CHILL}
+            self._slowed = bool(slowing) and not self._colder
             self._chilled = any(map(_chills, hero["traits"]))
 
         self._follow_hero(hero, now)
@@ -424,6 +430,8 @@ class ShotView:
                          if now - ending.arrived <= _EVENT_MEMORY}
         if self._slowed is not False:
             self._drop_all("slowed")
+        elif self._colder:
+            self._drop([shot for shot in self.shots if shot.weapon not in CHECKED_WITH_COLDER_CHILL], "slowed")
         elif self._chilled:
             self._drop([shot for shot in self.shots if shot.weapon not in CHECKED_WITH_CHILL], "slowed")
         # With a full list more deaths may be waiting, and any shot could be one.
