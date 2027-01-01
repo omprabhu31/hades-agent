@@ -7,10 +7,11 @@ import time
 from .characters import picture_box
 
 from .driver import MacroError
+from .fishing import LOUNGE, lounge_way, lounge_way_out
 from .house import _GIFT_SETTLE, _MENU_TIMEOUT, _POLL, _PROMPT_TIMEOUT, _only_screen, _safety, _wait
 from .house_route import HALL, walk_hall
 
-COMPANY_SECONDS = 60.0
+COMPANY_SECONDS = 75.0
 NECTAR_RESERVE = 20
 # GiftData.lua. Hades gives his keepsake on the second Nectar; the others
 # listed here give one on the first. The drawn prompt decides what can be given.
@@ -26,18 +27,20 @@ _KEEPSAKES = {
     "NPC_Dusa_01": "LifeOnUrnTrait",
     "NPC_Cerberus_01": "MaxHealthKeepsakeTrait",
 }
-# Nobody has walked to where these two stand (review): not before that is tried.
-_UNPROVEN = {"NPC_Thanatos_01", "NPC_Dusa_01"}
+# Nobody has walked to where he stands (review): not before that is tried.
+_UNPROVEN = {"NPC_Thanatos_01"}
 # Open floor on the way to the bedroom, in the lounge, at the Pool side, at the
 # landing in the north-west (Achilles) and west of the desk, from where Hades and
 # Cerberus were in the picture (live141 to live143).
 # Walk these to see who is around, including when the camera centre is unknown.
 _NYX_SIDE, _LOUNGE, _WEST, _LANDING, _DESK = (5550, 4700), (4740, 5390), (3241, 4262), (2970, 3380), (3750, 3500)
-_LOOKOUTS = (_NYX_SIDE, _LOUNGE, _WEST, _LANDING, _DESK)
-# From where the two are seen whose talk opens something.
-_SEEN_FROM = {"NPC_Nyx_01": _NYX_SIDE, "NPC_Achilles_01": _LANDING}
+_TABLES = LOUNGE[1]  # Dusa, behind the lounge's tables (live158)
+_LOOKOUTS = (_NYX_SIDE, _LOUNGE, _TABLES, _WEST, _LANDING, _DESK)
+# From where those are seen whose talk opens something.
+_SEEN_FROM = {"NPC_Nyx_01": _NYX_SIDE, "NPC_Achilles_01": _LANDING, "NPC_Dusa_01": _TABLES}
 _MISSING_LINES = 3  # visits in a row without a gift line, then he is left alone
 _APPROACH_S = 9.0
+_LOUNGE_APPROACH_S = 14.0  # the lounge's own points come on top
 _GIFT_CONFIRM_S = 6.0
 _GIFT_SCENE_S = 25.0
 
@@ -148,10 +151,29 @@ class _Visit:
             self._rows(obs)
             return not _world(obs) or (abort is not None and abort(obs))
 
-        end = min(self.stop, time.monotonic() + _APPROACH_S)
+        out, into = lounge_way(self.bridge.policy_obs() or {}, place)
+        end = min(self.stop, time.monotonic() + (_LOUNGE_APPROACH_S if out or into else _APPROACH_S))
+
+        def legs(points):
+            """Tables and a door stand close by: each point exactly (handoff 417)."""
+            for point in points:
+                left = end - time.monotonic()
+                if (left <= 0 or not self.macro.walk_to(*point, radius=30, timeout=left, until=until, abort=away)
+                        or until(self.bridge.policy_obs() or {})):
+                    return False
+            return True
+
         try:
             with self.macro._input_stop(end):
-                if not walk_hall(self.macro, self.bridge, place, until=until, deadline=end, abort=away):
+                if not legs(out):
+                    return
+                if into and into[0] == LOUNGE[0]:
+                    if not walk_hall(self.macro, self.bridge, LOUNGE[0], until=until, deadline=end, abort=away):
+                        return
+                if not legs(into):
+                    return
+                inside = lounge_way_out(self.bridge.policy_obs() or {})
+                if not inside and not walk_hall(self.macro, self.bridge, place, until=until, deadline=end, abort=away):
                     return
                 obs = self.bridge.policy_obs() or {}
                 left = end - time.monotonic()

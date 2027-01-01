@@ -10,6 +10,7 @@ _COLLAR = "MaxHealthKeepsakeTrait"
 _BRACER = "DirectionalArmorTrait"
 _TOOTH = "ReincarnationTrait"
 SPEARPOINT = "ShieldAfterHitTrait"  # Patroclus, in Elysium
+DUSTER = "LifeOnUrnTrait"  # Dusa
 # GiftData.lua:326-338. Keep Cerberus available on a save without the Collar.
 _GIFT_PRIORITY = {
     "Achilles": ("NPC_Achilles_01", _BRACER),

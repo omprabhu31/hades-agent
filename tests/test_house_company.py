@@ -1,3 +1,4 @@
+import math
 import sys
 from contextlib import contextmanager
 from copy import deepcopy
@@ -6,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent.macro import house_company as company
+from agent.macro.fishing import LOUNGE, lounge_way
 from agent.macro.house_route import HouseVisits, hall_way
 
 
@@ -263,6 +265,54 @@ def test_achilles_is_looked_for_before_another_gets_the_talk(monkeypatch):
                        record=lambda **row: hall.records.append(row), deadline=60)
     assert hall.records[0]["gift"]["status"] == "ownership_unknown"
     assert hall.records[1]["talk"] == {"target": "NPC_Achilles_01", "status": "talked", "settled": True}
+
+
+DUSA = "NPC_Dusa_01"
+
+
+def dusa_hall(monkeypatch, *others, here=(5400, 4700)):
+    """Dusa behind the tables (live158): her prompt is drawn from 100 units on."""
+    hall = Hall(monkeypatch, [dict(npc(DUSA, id_=7, prompt=False), x=3714, y=5308), *others])
+    hall.x, hall.y = here
+
+    def walk(x, y, _):
+        hall.x, hall.y = x, y
+        for row in hall.rows:
+            near = math.dist((row["x"], row["y"]), (x, y)) < 100
+            row.update(usePrompt=near, promptTarget=near, talkPrompt=near, giftPrompt=None)
+    hall.walk_hook = walk
+    return hall
+
+
+def visit(hall, first):
+    hall.company.visit(hall, hall, hall.visits, known_keepsakes=None, talk_first=first,
+                       record=lambda **row: hall.records.append(row), deadline=75)
+    return hall.records[-1]["talk"], [point[1:] for point in hall.inputs if point[0] == "walk"]
+
+
+def test_dusa_is_talked_to_by_way_of_the_lounges_points(monkeypatch):
+    talk, walks = visit(dusa_hall(monkeypatch, npc(gift=None)), DUSA)
+    assert talk == {"target": DUSA, "status": "talked", "settled": True}
+    entrance, tables = LOUNGE[:2]
+    assert walks[-3:] == [tables, (3714, 5308)] or walks[-3:] == [entrance, tables, (3714, 5308)]
+    assert walks.index(entrance) < walks.index(tables)
+
+
+def test_from_dusa_he_goes_to_others_by_the_lounges_points(monkeypatch):
+    hall = dusa_hall(monkeypatch, npc(HYPNOS, id_=8, gift=None, prompt=False), here=(3781, 5289))
+    hall.rows[0]["name"] = "NPC_Thanatos_01"  # somebody he leaves alone
+    talk, walks = visit(hall, HYPNOS)
+    assert talk["target"] == HYPNOS and talk["status"] == "talked"
+    assert walks[:2] == [LOUNGE[1], LOUNGE[0]]
+
+
+def test_megaera_at_the_lounges_door_needs_no_way_through_it():
+    door = {"house": {"map": "DeathArea"}, "hero": {"x": 4830, "y": 5100}}
+    assert lounge_way(door, (4462, 5366)) == ([], [LOUNGE[0]])
+    assert lounge_way(door, (5440, 4700)) == ([], [])
+    at_dusa = {"house": {"map": "DeathArea"}, "hero": {"x": 3781, "y": 5289}}
+    assert lounge_way(at_dusa, (4462, 5366)) == ([LOUNGE[1]], [])
+    assert lounge_way(at_dusa, (3714, 5308)) == ([], [])
 
 
 def test_a_missing_gift_line_is_tried_again_on_the_next_visits(monkeypatch):
