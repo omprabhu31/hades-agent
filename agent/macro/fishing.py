@@ -30,10 +30,16 @@ _PLACES_APART = 100.0
 _PLACE_RADIUS = 30.0
 _SEARCH_APART = 60.0  # and as far from a place no way leads to
 _SEARCH_SECONDS = 1.0
-_CHEF_SECONDS = 25.0
+_CHEF_SECONDS = 40.0
 # Where the chef always stands, like the contractor's desk (DeathArea, id 423399). The
 # bridge shows him only while he is on the screen.
 CHEF = 3409.5, 5844.2
+# The way through the lounge, from the last point of the Great Hall's net to the chef's counter,
+# read from the game's map (handoff 417). Tables, seats and the lounge's door stand close by, so
+# each point is walked to exactly, and he comes back by the same points.
+LOUNGE = ((4740.0, 5390.0), (4120.0, 5120.0), (3720.0, 5320.0), (3460.0, 5680.0))
+_LOUNGE_RADIUS = 30.0
+_LOUNGE_BACK_SECONDS = 10.0
 
 
 def _unsafe(obs):
@@ -224,40 +230,66 @@ def fish(macro, spot, log):
 
 
 def turn_in_fish(macro, bridge, *, deadline=None):
-    """Use the chef's sole drawn prompt and let the visible tally finish."""
+    """Use the chef's sole drawn prompt, let the visible tally finish and leave the lounge again."""
     safe = _safety(macro)
     end = time.monotonic() + _CHEF_SECONDS
     if deadline is not None:
         end = min(end, deadline)
+    passed = []  # points of the lounge behind him
 
     def prompt(obs):
         chef = (obs.get("house") or {}).get("chef") or {}
         return in_world(obs, HALL) and chef.get("promptTarget")
 
+    def walk(point, until_time, **more):
+        left = until_time - time.monotonic()
+        return left > 0 and macro.walk_to(*point, timeout=min(6.0, left),
+                                          abort=lambda frame: not in_world(frame, HALL), **more)
+
+    def to_counter():
+        if not walk_hall(macro, bridge, LOUNGE[0], until=prompt, deadline=end):
+            return
+        for point in LOUNGE:
+            if prompt(bridge.policy_obs() or {}) or not walk(point, end, radius=_LOUNGE_RADIUS, until=prompt):
+                return
+            passed.append(point)
+        if not prompt(bridge.policy_obs() or {}):
+            walk(CHEF, end, radius=90, until=prompt)
+
+    def hand_over():
+        try:
+            with macro._input_stop(end):
+                if not prompt(bridge.policy_obs() or {}):
+                    to_counter()
+                safe()
+                if not prompt(bridge.policy_obs() or {}) or time.monotonic() >= end:
+                    return "chef_unreachable"
+                if not macro.interact():
+                    return "turn_in_refused"
+        except MacroError:
+            return "chef_unreachable"
+
+        def finished(frame):
+            return not in_world(frame, HALL) or (frame.get("house", {}).get("chef") or {}).get("turnedIn")
+
+        frame = _wait_for(bridge, finished, max(0.0, end - time.monotonic()), safe=safe) or {}
+        confirmed = in_world(frame, HALL) and (frame["house"].get("chef") or {}).get("turnedIn")
+        return "turned_in" if confirmed else "turn_in_unconfirmed"
+
+    def leave():
+        """Back to where the Hall's net begins: no other walk knows the way out from here."""
+        stop = time.monotonic() + _LOUNGE_BACK_SECONDS
+        try:
+            with macro._input_stop(stop):
+                for point in reversed(passed):
+                    if not walk(point, stop, radius=_LOUNGE_RADIUS):
+                        return
+        except MacroError:
+            pass
+
     safe()
-    obs = bridge.policy_obs() or {}
-    if not in_world(obs, HALL) or time.monotonic() >= end:
+    if not in_world(bridge.policy_obs() or {}, HALL) or time.monotonic() >= end:
         return {"status": "chef_unavailable"}
-    try:
-        with macro._input_stop(end):
-            if not prompt(obs):
-                if not walk_hall(macro, bridge, CHEF, until=prompt, deadline=end):
-                    return {"status": "chef_unreachable"}
-                left = end - time.monotonic()
-                if left > 0 and not prompt(bridge.policy_obs() or {}):
-                    macro.walk_to(*CHEF, radius=90, timeout=min(6.0, left),
-                                  until=prompt, abort=lambda frame: not in_world(frame, HALL))
-            safe()
-            if not prompt(bridge.policy_obs() or {}) or time.monotonic() >= end:
-                return {"status": "chef_unreachable"}
-            if not macro.interact():
-                return {"status": "turn_in_refused"}
-    except MacroError:
-        return {"status": "chef_unreachable"}
-
-    def finished(frame):
-        return not in_world(frame, HALL) or (frame.get("house", {}).get("chef") or {}).get("turnedIn")
-
-    frame = _wait_for(bridge, finished, max(0.0, end - time.monotonic()), safe=safe) or {}
-    confirmed = in_world(frame, HALL) and (frame["house"].get("chef") or {}).get("turnedIn")
-    return {"status": "turned_in" if confirmed else "turn_in_unconfirmed"}
+    status = hand_over()
+    leave()
+    return {"status": status}
