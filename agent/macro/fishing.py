@@ -38,8 +38,15 @@ CHEF = 3409.5, 5844.2
 # read from the game's map (handoff 417). Tables, seats and the lounge's door stand close by, so
 # each point is walked to exactly, and he comes back by the same points (`leave_lounge`).
 LOUNGE = ((4740.0, 5390.0), (4120.0, 5120.0), (3720.0, 5320.0), (3590.0, 5440.0), (3460.0, 5680.0))
+# Dusa mostly hovers on the third point (live155 to live158, nine visits of ten) and stops him
+# 106 units off, counted |dx| + 2|dy|. So that point is never walked to: he goes round it, by
+# the bar's side first and, if that is shut, past the stools. Both are as good without her.
+_BOOTH = LOUNGE[2]
+_BOOTH_SIDES = (((3690.0, 5235.0), (3640.0, 5265.0), (3585.0, 5310.0)),
+                ((3870.0, 5270.0), (3850.0, 5340.0), (3770.0, 5385.0), (3650.0, 5400.0)))
+_BOOTH_SECONDS = 3.0  # a leg
 _LOUNGE_RADIUS = 30.0
-_LOUNGE_BACK_SECONDS = 10.0
+_LOUNGE_BACK_SECONDS = 25.0
 _LOUNGE_WIDTH = 250.0  # no nearer than this to any other place he walks to in the Hall
 _LOUNGE_DOOR = 150.0  # as near as `walk_hall` comes to its points
 LOUNGE_TRIES = 3  # a visit
@@ -251,7 +258,7 @@ def turn_in_fish(macro, bridge, *, deadline=None):
             return
         for point in LOUNGE:
             if (prompt(bridge.policy_obs() or {})
-                    or not _walk_lounge(macro, point, end, radius=_LOUNGE_RADIUS, until=prompt)):
+                    or not _lounge_leg(macro, bridge, point, end, inward=True, until=prompt)):
                 return
         if not prompt(bridge.policy_obs() or {}):
             _walk_lounge(macro, CHEF, end, radius=90, until=prompt)
@@ -279,7 +286,38 @@ def turn_in_fish(macro, bridge, *, deadline=None):
     return {"status": "turned_in" if confirmed else "turn_in_unconfirmed"}
 
 
-def _walk_lounge(macro, point, end, *, radius, until=None):
+def _lounge_leg(macro, bridge, point, end, *, inward, until=None):
+    if point == _BOOTH:
+        return _pass_booth(macro, bridge, end, inward=inward, until=until)
+    return _walk_lounge(macro, point, end, radius=_LOUNGE_RADIUS, until=until)
+
+
+def _pass_booth(macro, bridge, end, *, inward, until=None):
+    """Round whoever hovers between the tables and the kitchen, by one side or the other."""
+    def walk(point):
+        return _walk_lounge(macro, point, end, radius=_LOUNGE_RADIUS, until=until, seconds=_BOOTH_SECONDS)
+
+    def over():
+        obs = bridge.policy_obs() or {}
+        return not in_world(obs, HALL) or (until is not None and until(obs))
+
+    for side in _BOOTH_SIDES:
+        points = side if inward else side[::-1]
+        for point in points:
+            passed = walk(point)
+            if over():
+                return passed
+            if not passed:
+                break
+        else:
+            return True
+        walk(points[0])  # back off her before the other side
+        if over():
+            return False
+    return False
+
+
+def _walk_lounge(macro, point, end, *, radius, until=None, seconds=6.0):
     left, broken = end - time.monotonic(), False
 
     def over(frame):
@@ -288,7 +326,7 @@ def _walk_lounge(macro, point, end, *, radius, until=None):
         broken = not in_world(frame, HALL)
         return broken or (until is not None and until(frame))
 
-    return (left > 0 and macro.walk_to(*point, radius=radius, timeout=min(6.0, left), until=over,
+    return (left > 0 and macro.walk_to(*point, radius=radius, timeout=min(seconds, left), until=over,
                                        abort=lambda frame: not in_world(frame, HALL)) and not broken)
 
 
@@ -308,7 +346,11 @@ def lounge_way_out(obs):
         return math.dist(here, (ax + along * dx, ay + along * dy))
 
     leg = min(range(len(way) - 1), key=off)
-    return list(way[leg::-1]) if off(leg) <= _LOUNGE_WIDTH else []
+    if off(leg) > _LOUNGE_WIDTH:
+        return []
+    back = list(way[leg::-1])
+    # On the tables' side of it already: nothing to go round.
+    return back[1:] if back[0] == _BOOTH and here[1] < _BOOTH[1] else back
 
 
 def leave_lounge(macro, bridge):
@@ -324,7 +366,7 @@ def leave_lounge(macro, bridge):
         with macro._input_stop(end):
             for point in lounge_way_out(bridge.policy_obs() or {}):
                 safe()
-                if not _walk_lounge(macro, point, end, radius=_LOUNGE_RADIUS):
+                if not _lounge_leg(macro, bridge, point, end, inward=False):
                     break
     except MacroError:
         pass
