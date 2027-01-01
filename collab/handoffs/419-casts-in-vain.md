@@ -1,5 +1,5 @@
 # 419: casts in vain
-Status: REVIEW
+Status: DONE (reviewed by a fresh Codex and a fresh Claude session; live check open)
 Owner: Claude (lead)
 
 ## Why
@@ -9,13 +9,21 @@ Runs of casts at one enemy without a hit, live154 to live157 (`runtime/analysis/
 
 ## What
 `agent/policy/heuristic.py`:
-- `_observe_casts`: a cast is counted when his stones go down by the HUD; the enemy is the one the policy aimed at. Any change of that enemy's bars ends the count.
-- After 8 casts in a row without a change, no cast at this enemy for 15 s (`_cast_wasted`, formerly `_crush_wasted`, which all cast choices ask already). The approach then goes on to sword range, with every dodge as before. After 15 s he may try again.
-- Not for bosses (rules of their own) and not in Asphodel (across lava there is no closing in).
+- `_observe_casts`: a cast is counted when it was sent and his stones go down by the HUD within a second; the enemy is the one it was sent at (opening casts included). Any change of that enemy's bars, or a stone sticking in it, ends the count. An enemy off screen, or a hidden HUD, counts for nothing.
+- After 8 casts in a row without a change, and a second for the last to land, no cast at this enemy for 15 s (`_cast_wasted`, formerly `_crush_wasted`, which the ordinary cast choices ask). The approach then goes on to sword range, with every dodge as before. After 15 s he may try again.
+- Only with the sword in hand, not for bosses (rules of their own) and not in Asphodel (across lava there is no closing in).
+- Not covered: `_far_work`, the casts at crystals beyond the sword's reach. He would only stand there; another throwing place would be the answer (open).
+
+## Reviews
+Codex and Claude (fresh sessions) on ab7f25ee: merge after fixes.
+- Both: the pause began before the eighth cast could land; a cast chosen but not sent, or an opening cast, could count against the wrong enemy. Fixed.
+- Codex: bars not seen counted as a miss; the Rail has no sword to close in with. Fixed.
+- Claude: `_far_work` does not ask the rule, unlike the first version of this text said. Text corrected.
+The fixes are tested, not reviewed again.
 
 ## Checks
-- Replay of the recorded looks (`runtime/analysis/419/replay.py`): the count reaches 8 after 10 s in the room; from then to the end of the pause he walks towards it between dodges. The recorded hero can't follow.
-- `tests/test_casts_in_vain.py`: 6 passed; pyflakes clean. Seven planted faults (`419/mutate.py`), all caught.
+- Replay of the recorded looks (`runtime/analysis/419/replay.py`): the count reaches 8 after 10 s in the room, the pause begins a second later; until its end he walks towards the enemy between dodges. The recorded hero can't follow.
+- `tests/test_casts_in_vain.py`: 10 passed; pyflakes clean. Eleven planted faults (`419/mutate.py`), ten caught; the one missed is the forgetting of a press that was not sent, which matters only if another stone is spent within a second of it.
 
 ## Live check
 Runs of more than 10 casts without a hit outside Asphodel and bosses (`418/streaks.py LOG`): base 4 in live154 to live157. Hits by the enemy he closes in on in the pause: look at each pause; revert if they cost more than 40 HP in more than one of four of at least eight.
