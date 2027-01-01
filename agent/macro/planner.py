@@ -946,7 +946,7 @@ class RoomGrid:
         return self._search_box(start_cell, target_cell, True) != self._search_box(start_cell, target_cell)
 
     def combat_search(self, start, target, radius, zones, expansion_budget, *, reverse=False, goal_ok=None,
-                      split_crossing=False, on_widen=None, widen=True):
+                      split_crossing=False, on_widen=None, widen=True, narrow=None):
         """Yield after each slice, or use math.inf to search to completion.
 
         A reverse search accepts the latest hero position via send().
@@ -954,7 +954,10 @@ class RoomGrid:
         expansion bound across both searches. With widen, a failed search
         moves on to the whole mapped room, calling on_widen() first: the dry
         search outside lava rooms, the certified dash search in them.
+        With narrow the dry search takes exact edges, by default whenever
+        there are zones.
         """
+        narrow = bool(zones) if narrow is None else narrow
         options = dict(allow_dash=False, approach=True, door=False, tight=True,
                        expansion_budget=expansion_budget, goal_ok=goal_ok)
         if widen and not self.lava_ids and self._room_box_wider(cell_at(*start), cell_at(*target)):
@@ -964,7 +967,7 @@ class RoomGrid:
             # wall below the spawners for two full step limits. Widen to the
             # mapped room as the macro planner does (handoff 073), but only
             # after the padded A* has run and exhausted its box.
-            dry = self._plan(start, target, radius, zones, narrow=bool(zones), reverse=reverse,
+            dry = self._plan(start, target, radius, zones, narrow=narrow, reverse=reverse,
                              report_exhausted=True, **options)
             # The room-wide phase keeps the padded search's direction. Rooting
             # it at the target to follow the walking hero gave poorer routes:
@@ -973,8 +976,8 @@ class RoomGrid:
             # walked behind a wall since the padded search started (review).
             return self._widen_on_failure(dry, lambda hero: self._plan(
                 hero if reverse and hero is not None else start, target, radius, zones,
-                narrow=bool(zones), reverse=reverse, room_box=True, **options), on_widen)
-        dry = self._plan(start, target, radius, zones, narrow=bool(zones), reverse=reverse, **options)
+                narrow=narrow, reverse=reverse, room_box=True, **options), on_widen)
+        dry = self._plan(start, target, radius, zones, narrow=narrow, reverse=reverse, **options)
         if not self.lava_ids or reverse:
             return dry
 

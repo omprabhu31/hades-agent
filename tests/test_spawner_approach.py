@@ -271,11 +271,19 @@ def _walk_to_swing(obs, view, seconds):
     pytest.fail("never reached the spawner")
 
 
-def test_open_ground_on_a_crossing_route_is_walked(bank):
+def test_open_ground_on_a_crossing_route_is_walked(bank, monkeypatch):
     obs, view = bank
+    monkeypatch.setattr(navigation.CombatApproach, "_shut_slot", lambda *args: False)  # else he goes round the edge
     seconds, pulses, steps = _walk_to_swing(obs, view, 120)
     assert steps > pulses  # every one of these was a pulse before
     assert pulses  # the edge itself still gets them
+
+
+def test_he_goes_round_the_slot_at_the_edge(bank):
+    """61 s of taps before handoff 422, with open ground beside it."""
+    obs, view = bank
+    seconds, pulses, _ = _walk_to_swing(obs, view, 120)
+    assert seconds < 10 and not pulses
 
 
 def test_open_walk_needs_the_whole_guard_segment_dry(bank):
