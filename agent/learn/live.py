@@ -50,14 +50,19 @@ def validate_live_arguments(args: argparse.Namespace) -> None:
         raise ValueError("Maximum minutes must be positive and finite")
 
 
-def run_live(args: argparse.Namespace, *, extra_meta: dict, **options) -> int:
+def backup_training_save(slot: int) -> Path:
     if len(running_game_pids()) != 1:
         raise RuntimeError("Attach to exactly one running Hades instance started by scripts.run_game")
-    require_training_slot(args.slot)
+    require_training_slot(slot)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     backup = ROOT / "backups" / f"learn-{stamp}"
     shutil.copytree(SAVE_DIR, backup)
-    require_training_slot(args.slot)
+    require_training_slot(slot)
+    return backup
+
+
+def run_live(args: argparse.Namespace, *, extra_meta: dict, **options) -> int:
+    backup = backup_training_save(args.slot)
     return run_agent.main(
         ["--max-episodes", str(args.episodes), "--rooms", str(sys.maxsize), "--runs", str(args.runs),
          "--save-slot", str(args.slot), "--speed", str(args.speed), "--max-minutes", str(args.max_minutes),

@@ -188,7 +188,7 @@ def overlay_response(screens) -> str:
 SWORD_ARMS = ("tap", "weave")  # handoff 218
 
 
-def policy_episode(policy, *, prepare_geometry=None, sword_trial=None):
+def policy_episode(policy, *, prepare_geometry=None, sword_trial=None, correction=None):
     """Default combat episode: step the env with a policy acting on raw_obs.
 
     An episode function receives (env, obs, info, after_step) right after
@@ -221,10 +221,12 @@ def policy_episode(policy, *, prepare_geometry=None, sword_trial=None):
             configure_bank_pulses(getattr(env, "bank_pulse_guard", None))
         if prepare_geometry is not None:
             prepare_geometry(info["raw_obs"])
+        if correction is not None:
+            correction.begin(env, info["raw_obs"], info["arm"])
         total, steps, reroutes, paused = 0.0, 0, 0, 0
         try:
             while True:
-                action = policy.act(info["raw_obs"])
+                proposed = action = policy.act(info["raw_obs"])
                 env.escape_reason = getattr(policy, "escape_reason", None)
                 if getattr(policy, "stuck_recovery", False):
                     # Same route reset a room retry gets from env.reset.
@@ -242,7 +244,15 @@ def policy_episode(policy, *, prepare_geometry=None, sword_trial=None):
                 env.guarded_spawn_wait = bool(getattr(policy, "guarded_spawn_wait", False))
                 env.wading = getattr(policy, "wading", 0)
                 env.spawn_wait_ranged_clear = getattr(policy, "spawn_wait_ranged_clear", None)
+                if correction is not None:
+                    action, direct_walk = correction.choose(info["raw_obs"], policy, proposed)
+                    if action[1] != proposed[1]:
+                        env.cast_aim = None
+                    if direct_walk:
+                        env.navigation_paused = True
                 obs, r, term, trunc, info = env.step(action)
+                if correction is not None:
+                    r = correction.observe(env, info)
                 reroutes += bool(info.get("rerouted"))
                 paused += env.navigation_paused
                 info["navigation"] = {"rerouted_steps": reroutes, "paused_steps": paused}
@@ -253,7 +263,7 @@ def policy_episode(policy, *, prepare_geometry=None, sword_trial=None):
                 if note is not None and applied is not None:
                     note(applied[0])
                 note = getattr(policy, "note_applied_button", None)
-                if note is not None and applied is not None and int(applied[1]) != int(action[1]):
+                if note is not None and applied is not None and int(applied[1]) != int(proposed[1]):
                     note(applied[1])
                 after_step(info)
                 total += r
@@ -293,7 +303,8 @@ def add_pause_arguments(parser):
 
 
 def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
-         extra_meta=None, extra_configs=None, on_episode_end=None, require_clips: bool = False) -> int:
+         extra_meta=None, extra_configs=None, on_episode_end=None, require_clips: bool = False,
+         correction=None, reward_config=None, prepare_run=None) -> int:
     """Macro loop. Callers (eval, PPO) may inject a policy or a whole
     episode function, extra run metadata/configs, and a per-episode callback
     on_episode_end(record, recorder). Defaults reproduce the heuristic run."""
@@ -329,12 +340,14 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
     p.add_argument("--weapon", choices=WEAPON_NAMES, default=SWORD,
                    help="weapon in hand for every escape; the sword if it cannot be had (default: SwordWeapon)")
     a = p.parse_args(argv)
+    if prepare_run is not None:
+        extra_meta = {**(extra_meta or {}), **prepare_run(a)}
 
     bridge = LogTailBridge()
     if bridge.policy_obs() is None:
         raise SystemExit("no observations: start scripts.run_game --obs-every 1 first")
     combat_cfg = CombatConfig(reset_timeout=5.0, game_speed=a.speed,
-                              reward=RewardConfig(whiff_penalty=a.whiff_penalty, neutral_hp_penalty=a.trap_penalty,
+                              reward=reward_config or RewardConfig(whiff_penalty=a.whiff_penalty, neutral_hp_penalty=a.trap_penalty,
                                                   revive_penalty=a.revive_penalty,
                                                   last_revive_penalty=a.last_revive_penalty,
                                                   dash_penalty=a.dash_penalty))
@@ -357,13 +370,17 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
         policy = UnstickPolicy(HeuristicPolicy(policy_cfg), UnstickConfig())
         policy_name = "heuristic+unstick"
         configs = {"policy": asdict(policy_cfg), "unstick": asdict(UnstickConfig())}
-        rescue_fn = None
+        rescue_fn = (policy_episode(UnstickPolicy(HeuristicPolicy(policy_cfg), UnstickConfig()))
+                     if correction is not None else None)
+        if correction is not None:
+            policy_name = "residual-ppo"
     else:
         rescue_fn = policy_episode(UnstickPolicy(HeuristicPolicy(policy_cfg), UnstickConfig()))
         configs = {"rescue": {"policy": asdict(policy_cfg), "unstick": asdict(UnstickConfig())}}
     if episode_fn is None:
         episode_fn = policy_episode(policy, prepare_geometry=prepare_geometry if freeze_geometry else None,
-                                    sword_trial=a.seed if a.sword_trial and policy_name == "heuristic+unstick" else None)
+                                    sword_trial=a.seed if a.sword_trial and policy_name == "heuristic+unstick" else None,
+                                    correction=correction)
     configs = {"combat": asdict(combat_cfg), **configs, **(extra_configs or {})}
     rec = RunRecorder(a.name, args={**vars(a), "policy": policy_name or "custom", **(extra_meta or {})},
                       configs=configs, seed=a.seed, bridge_log=str(bridge.path), clips=not a.no_clips)
@@ -372,7 +389,8 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
 
     walking: dict = {}
     try:
-        status = _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking, rescue_fn=rescue_fn)
+        options = {"arm_for_visit": correction.arm} if correction is not None else {}
+        status = _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking, rescue_fn=rescue_fn, **options)
     except ClipError as e:
         # A broken room clip in a run that requires clips: stop, clean up,
         # and report it as such (review: it escaped as an exception).
@@ -708,7 +726,7 @@ def _rescue_room(env, bridge, controller, recorder, rescue_fn, record, visit_roo
 
 
 def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict | None = None, *,
-          rescue_fn=None) -> int:
+          rescue_fn=None, arm_for_visit=None) -> int:
     # A macOS "Hades quit unexpectedly" report window sits above the game and
     # swallows mouse clicks aimed at it (seen in run clips 2026-11-26).
     subprocess.run(["pkill", "-x", "Problem Reporter"], capture_output=True)
@@ -1455,6 +1473,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                 if room.get("combat"):
                     episode += 1
                     rec.start_episode(episode)
+                    arm = arm_for_visit(visit_started) if arm_for_visit is not None else None
                     pause_start = pause.total_s
                     pause_count = pause.count
                     metrics = None
@@ -1475,6 +1494,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                   "max_hp": ((metrics.ledger.get("heroMaxHealth") if metrics is not None else None)
                                              or (raw.get("hero") or {}).get("maxHp")),
                                   "navigation": None if interrupted else info.get("navigation"),
+                                  **({"arm": arm} if arm is not None else {}),
                                   **({"sword_arm": initial["sword_arm"]} if "sword_arm" in initial else {}),
                                   **(metrics.as_dict() if metrics is not None else {}),
                                   "time": datetime.now(timezone.utc).isoformat()}
@@ -1497,6 +1517,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
 
                     def after_step(step):
                         metrics.update(env.metrics_message)
+                        if "decision" in step:
+                            _run_log(rec, "decisions", episode=episode, arm=arm, **step["decision"])
                         guard_step(step)
 
                     try:
@@ -1523,6 +1545,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                 if metrics is None:
                                     metrics = EpisodeMetrics(env.metrics_message, env.metrics_enemy_progress())
                                 initial["retry_room"] = bool(visit_truncations or pause.count != pause_count)
+                                if arm is not None:
+                                    initial["arm"] = arm
                                 info, total, steps = episode_fn(env, obs, initial, after_step)
                             except InputOverride as error:
                                 pause_for_override(error, episode=episode, room=room.get("name"))

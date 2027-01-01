@@ -1,5 +1,5 @@
 # 428: PPO that learns corrections to the hand-written policy
-Status: OPEN
+Status: DONE
 Owner: Codex (implementation), Claude (lead)
 ## Goal
 A reinforcement learning agent that plays through the hand-written policy (the teacher) and learns when to do something else, from live play. It starts as good as the teacher and has to end measurably better. This restarts training; the user's goal is a trained RL agent (user instruction, 2027-01-01).
@@ -24,4 +24,19 @@ May edit: `agent/learn/` (new `residual.py`; the old classes stay), new `scripts
 - Time of one decision (features, network, mask) over the teacher's own: measured, under 3 ms on CPU.
 - `tests/test_*learn*`, `test_ppo*`, `test_run_agent*` and the new file pass; pyflakes clean.
 ## Report
-(owner)
+
+Implemented on `fix/428-residual-ppo`. `agent/learn/residual.py` builds the visible-state history, teacher proposal, masked options and actor/critic. `residual_ppo.py` collects semi-Markov returns, updates across rooms and saves the pending rollout, optimiser, configuration and both generators. It also exports `fit_critic` and `load_critic` for 429. `residual_live.py` handles room arms, reward, held walks and the teacher fallback. `scripts/train_residual.py` accepts `--resume`, `--critic` and frozen `--evaluate`, and uses the regular macro runner for saves, pauses, clips, rescue and House visits. Step records go to `decisions.jsonl`. Training metrics and fallback errors go to `train.jsonl`.
+
+- The learner uses a second HistoryEncoder. The existing encoder strips off-screen attack cues but retains off-screen unit rows, including facing and position. The learner filters those rows before encoding and keeps map alignment separate from the teacher. Forcing option 0 preserves the teacher's actions and env flags in the regression test.
+- The ledger has current enemy HP but no enemy maximum. Reward therefore uses visible HP-bar fractions with ledger phase and death confirmation, ignoring armour. Units without a sampled HP bar receive no damage credit. Two 17,000 HP Hades bars pay 4 reward in the test. The 9.75 room cap also covers arbitrarily many summons.
+- GAE uses gamma and lambda per decision across a held walk. Forced decisions train the critic and carry rewards back to earlier choices. A step-limit boundary ends the trace because rescue takes control. Optimisation waits for a clear or death once the learner has collected 2,048 decisions. Watchdog-contaminated episodes are excluded from updates.
+- The arbitration can reduce coverage when geometry is unaligned, a dash-range boon is present, or a walk cannot be certified for three decisions. Walks are rechecked before continuation. Duplicate weapon options are masked when the teacher already selected the same button.
+
+Verification used the locked Python wrapper, stdin closed, with `OMP_NUM_THREADS=1` for pytest. All checks were offline.
+
+- `-m pytest -q -p no:cacheprovider tests/test_learn_bc.py tests/test_learn_cli.py tests/test_learn_network.py tests/test_learn_ppo.py tests/test_residual_ppo.py` passed all 48 tests. This includes the fake combat objective, exact next-update resume, frozen evaluation through the fake macro, and update failure recovery. Earlier runs found two fixture errors, both corrected before the final pass.
+- `-m pytest -q -p no:cacheprovider tests/test_boon_reroll.py tests/test_courtyard_loop.py tests/test_free_aim.py tests/test_interruption_pause.py tests/test_macro_stall_guards.py tests/test_stall_recovery.py tests/test_step_limit_rescue.py tests/test_styx_route.py tests/test_sword_combo.py` passed all 480 tests.
+- `-m pyflakes scripts agent` and `git diff --check` passed.
+- `runtime/analysis/428/decision_time.py` measured 332 recorded decisions from live149 and live152 on one CPU thread. It timed the visible features, masks, network and sampling after the teacher's decision, with four synthetic shot rows added to exercise that path. Wall time was 0.692 ms mean, 0.454 ms median, 1.865 ms p95 and 2.512 ms maximum. The maximum measured CPU time was 2.506 ms.
+
+The live training and held-out improvement over the teacher remain to be measured. No game, mod or save changes were made during implementation.

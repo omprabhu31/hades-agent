@@ -300,3 +300,27 @@ def test_refocus_retargets_the_backend_and_updates_aim_sizes(monkeypatch):
     assert calls == [("focus", True), ("retarget", 77)]
     assert env.window_size == (1280, 720) and macro.bounds == Bounds(10, 20, 1280, 720)
     assert target == {"window": 77, "bounds": [10, 20, 1280, 720]}
+
+
+def test_residual_cli_records_arm_and_resumes_frozen_evaluation(tmp_path, macro_fakes):
+    from agent.learn.residual_ppo import load_checkpoint as load_residual
+    from scripts import train_residual
+
+    _, events = macro_fakes
+    args = ["--max-episodes", "2", "--seed", "1", "--save-slot", "3"]
+    assert train_residual.main(args) == 0
+    run, = (tmp_path / "runs").iterdir()
+    records = read_rows(run / "episodes.jsonl")
+    assert [row["arm"] for row in records] == ["learner", "learner"]
+    assert [row["return"] for row in records] == [1.994, 1.994]
+    assert all((run / row["clip"]).is_file() for row in records)
+    decisions = read_rows(run / "decisions.jsonl")
+    assert len(decisions) == 6
+    assert all(row["arm"] == "learner" and row["mask_size"] > 1 for row in decisions)
+    checkpoint = run / "checkpoints" / "final.pt"
+    assert load_residual(checkpoint).updates == 0
+    assert events[:3:2] == [("slot", 3), ("slot", 3)]
+    assert train_residual.main(["--resume", str(checkpoint), "--evaluate", *args]) == 0
+    evaluation, = set((tmp_path / "runs").iterdir()) - {run}
+    assert all(row["arm"] == "learner" for row in read_rows(evaluation / "episodes.jsonl"))
+    assert not (evaluation / "checkpoints").exists()
