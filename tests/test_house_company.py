@@ -95,8 +95,15 @@ class Hall:
     def run(self, *, owned=(), stop=60):
         self.company.visit(self, self, self.visits, known_keepsakes=owned, talk_first=None,
                            record=lambda **row: self.records.append(row), deadline=self.clock + stop)
-        gift, talk = self.records[-2:]
+        self.also = [row["also"] for row in self.records if "also" in row]
+        gift, talk = [row for row in self.records if "also" not in row][-2:]
         return gift["gift"], talk["talk"]
+
+
+@pytest.fixture(autouse=True)
+def only_the_first_two(monkeypatch):
+    """Most of these look at the first gift and the first talk alone."""
+    monkeypatch.setattr(company, "MORE_COMPANY", 0)
 
 
 def test_gift_and_talk_are_each_logged_once(monkeypatch):
@@ -430,3 +437,184 @@ def test_nobody_at_his_place_is_not_sought_again_on_the_visit(monkeypatch):
     gift, talk = hall.run()
     assert gift["status"] == "prompt_unavailable" and talk["status"] == "nothing_to_say"
     assert hall.inputs.count(("walk", 5440, 4700)) == 1
+
+
+MEGAERA, CERBERUS, ORPHEUS = "NPC_FurySister_01", "NPC_Cerberus_01", "NPC_Orpheus_01"
+
+
+def round_of(hall, monkeypatch, *, most=4, stop=300, **options):
+    monkeypatch.setattr(company, "MORE_COMPANY", most)
+    first = hall.run(stop=stop, **options)
+    return first, hall.also
+
+
+def five(monkeypatch, **options):
+    names = (NYX, HYPNOS, MEGAERA, CERBERUS, ORPHEUS)
+    rows = [npc(name, id_=k + 1, x=5440 + 60 * k, prompt=False) for k, name in enumerate(names)]
+    hall = Hall(monkeypatch, rows, **{"nectar": 60, **options})
+
+    def walk(x, y, _timeout):
+        hall.x, hall.y = x, y
+        for row in rows:
+            at = (row["x"], row["y"]) == (x, y)
+            new = at and row["id"] not in met
+            row.update(usePrompt=at, promptTarget=at, giftPrompt=NECTAR if new else None, talkPrompt=new)
+            if at:
+                met.add(row["id"])
+
+    met = set()
+    hall.walk_hook = walk
+    return hall
+
+
+def pressed(hall, button):
+    return [press[1] for press in hall.inputs if press[0] == button]
+
+
+def test_after_the_first_gift_and_talk_he_goes_round_to_the_others(monkeypatch):
+    hall = five(monkeypatch)
+    (gift, talk), also = round_of(hall, monkeypatch)
+    assert gift["target"] == talk["target"] == NYX
+    assert [(row["target"], row["gift"], row["talk"]) for row in also[:4]] == [
+        (name, "gifted", "talked") for name in (HYPNOS, MEGAERA, CERBERUS, ORPHEUS)]
+    assert len(set(pressed(hall, "gift"))) == len(pressed(hall, "gift")) == 5
+    assert len(set(pressed(hall, "interact"))) == len(pressed(hall, "interact")) == 5
+
+
+def test_he_stops_after_the_set_number(monkeypatch):
+    hall = five(monkeypatch)
+    _, also = round_of(hall, monkeypatch, most=2)
+    assert len(also) == 2 and len(pressed(hall, "gift")) == 3
+
+
+def test_with_nobody_left_the_round_ends(monkeypatch):
+    hall = Hall(monkeypatch, [npc()])
+    _, also = round_of(hall, monkeypatch)
+    assert also == [{"status": "nobody_else"}]
+
+
+def test_the_round_keeps_the_nectar_reserve_but_talks_on(monkeypatch):
+    hall = five(monkeypatch, nectar=company.NECTAR_RESERVE + 2)
+    _, also = round_of(hall, monkeypatch)
+    assert len(pressed(hall, "gift")) == 2 and len(pressed(hall, "interact")) == 5
+    assert hall.nectar == company.NECTAR_RESERVE
+
+
+def test_no_round_without_time_or_after_a_scene_left_open(monkeypatch):
+    hall = five(monkeypatch)
+    _, also = round_of(hall, monkeypatch, stop=60)
+    assert also == [] and len(pressed(hall, "gift")) == 1
+    hall = Hall(monkeypatch, [npc()], stuck=True)
+    (_, talk), also = round_of(hall, monkeypatch)
+    assert talk["status"] == "dialogue_open" and also == []
+
+
+def test_the_round_has_a_time_limit_of_its_own(monkeypatch):
+    hall = five(monkeypatch)
+    walk = hall.walk_hook
+    hall.walk_hook = lambda x, y, timeout: (hall.sleep(min(timeout, 8)), walk(x, y, timeout))
+    monkeypatch.setattr(company, "MORE_SECONDS", 50.0)
+    _, also = round_of(hall, monkeypatch)
+    assert 1 <= len(also) < 4
+
+
+def test_a_scene_that_stays_open_ends_the_round(monkeypatch):
+    hall = five(monkeypatch)
+    interact = hall.interact
+
+    def second(*_):
+        interact()
+        hall.stuck = len(pressed(hall, "interact")) == 2
+
+    hall.interact = second
+    _, also = round_of(hall, monkeypatch)
+    assert [(row["talk"], row["settled"]) for row in also] == [("dialogue_open", False)]
+
+
+@pytest.mark.parametrize("known", ["missing", "refused"])
+def test_who_refused_or_never_shows_a_gift_line_is_only_talked_to(monkeypatch, known):
+    hall = five(monkeypatch)
+    getattr(hall.company, known)[MEGAERA] = 3 if known == "missing" else "refused"
+    walk = hall.walk_hook
+
+    def without(x, y, timeout):
+        walk(x, y, timeout)
+        next(row for row in hall.rows if row["name"] == MEGAERA)["giftPrompt"] = None
+
+    hall.walk_hook = without
+    _, also = round_of(hall, monkeypatch)
+    her = next(row for row in also if row["target"] == MEGAERA)
+    assert "gift" not in her and her["talk"] == "talked"
+
+
+def test_an_interruption_in_the_round_is_still_logged(monkeypatch):
+    hall = five(monkeypatch)
+    monkeypatch.setattr(company, "MORE_COMPANY", 4)
+    monkeypatch.setattr(company._Visit, "another", lambda self, **_: (_ for _ in ()).throw(KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        hall.run(stop=300)
+    assert hall.records[-1] == {"also": {"status": "interrupted"}}
+
+
+def test_the_round_has_time_of_its_own_after_a_long_first_stop(monkeypatch):
+    hall = five(monkeypatch)
+    walk = hall.walk_hook
+    hall.walk_hook = lambda x, y, timeout: (hall.sleep(min(timeout, 8)), walk(x, y, timeout))
+    monkeypatch.setattr(company, "COMPANY_SECONDS", 20.0)
+    (gift, talk), also = round_of(hall, monkeypatch)
+    assert gift["status"] == "gifted" and [row["status"] for row in also] == ["met"] * 3
+
+
+def test_no_round_after_a_scene_with_dusa_that_stays_open(monkeypatch):
+    hall = five(monkeypatch)
+    monkeypatch.setattr(company, "MORE_COMPANY", 4)
+    monkeypatch.setattr(company._Visit, "meet", lambda self, name: (None, {"status": "dialogue_open", "settled": False}))
+    monkeypatch.setattr(company._Visit, "another", lambda self, **_: pytest.fail("went on"))
+    visit(hall, DUSA)
+    assert "scene_open" in str(hall.records)
+
+
+def test_before_the_rack_is_read_the_round_gives_nothing(monkeypatch):
+    hall = five(monkeypatch)
+    (gift, _), also = round_of(hall, monkeypatch, owned=None)
+    assert gift["status"] == "ownership_unknown" and not pressed(hall, "gift")
+    assert [row.get("talk") for row in also[:4]] == ["talked"] * 4
+
+
+def test_who_has_nothing_counts_and_is_logged(monkeypatch):
+    hall = five(monkeypatch)
+    walk = hall.walk_hook
+
+    def nothing_from_hypnos(x, y, timeout):
+        walk(x, y, timeout)
+        next(row for row in hall.rows if row["name"] == HYPNOS).update(giftPrompt=None, talkPrompt=None)
+
+    hall.walk_hook = nothing_from_hypnos
+    _, also = round_of(hall, monkeypatch, most=2)
+    assert [(row["target"], row["status"]) for row in also] == [(HYPNOS, "nothing_new"), (MEGAERA, "met")]
+
+
+def test_a_gift_line_that_waited_for_the_talk_is_used(monkeypatch):
+    hall = five(monkeypatch)
+    walk, interact = hall.walk_hook, hall.interact
+    her = next(row for row in hall.rows if row["name"] == HYPNOS)
+
+    def without(x, y, timeout):
+        walk(x, y, timeout)
+        her["giftPrompt"] = None
+
+    def then(*_):
+        interact()
+        if her["promptTarget"]:
+            her["giftPrompt"] = NECTAR
+
+    hall.walk_hook, hall.interact = without, then
+    _, also = round_of(hall, monkeypatch, most=1)
+    assert [(row["target"], row["gift"], row["talk"]) for row in also] == [(HYPNOS, "gifted", "talked")]
+
+
+def test_the_round_looks_for_dusa_behind_the_tables_last(monkeypatch):
+    dusa = dict(npc(DUSA, id_=2, x=3714, prompt=False), y=5308, giftPrompt=NECTAR, talkPrompt=True)
+    hall = Hall(monkeypatch, [npc(), dusa])
+    _, also = round_of(hall, monkeypatch, most=1)
+    assert [(row["target"], row["gift"], row["talk"]) for row in also] == [(DUSA, "gifted", "talked")]

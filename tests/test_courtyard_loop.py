@@ -306,3 +306,36 @@ def test_a_choice_in_the_hall_without_reported_buttons_does_not_end_the_session(
     log, _ = play(game)
     assert log[-1] == ("press", SWORD) and clicks[-1] != (1150, 850)
     assert rig.clock.now < 60  # long before the watchdog
+
+
+def test_a_long_round_in_the_hall_is_no_stall(play, monkeypatch, rig, tmp_path):
+    """Its own limits come to 165 s, on top of the contractor and the chef (handoff 427)."""
+    game = Courtyard()
+    game.map = "DeathArea"
+    yard = game.policy_obs
+
+    def policy_obs():
+        obs = yard()
+        if not game.left and game.map == "DeathArea":
+            obs["house"] = {"map": "DeathArea", "exits": [
+                {"id": 70, "kind": "room", "to": "DeathAreaBedroom", "x": 0, "y": 0, "usePrompt": False}]}
+            obs["room"]["name"] = "DeathArea"
+        return obs
+
+    def visit(self, macro, bridge, visits, *, record, **_):
+        visits.record("company", True)
+        run_agent.time.sleep(run_agent.ROOM_STALL_S + 5)
+        record(gift={"status": "gifted"})
+
+    def out(macro, bridge, name):
+        run_agent.time.sleep(5)
+        game.map = "RoomPreRun"
+        return True
+
+    game.policy_obs = policy_obs
+    monkeypatch.setattr(run_agent.HallCompany, "visit", visit)
+    monkeypatch.setattr(run_agent, "wait_for_exit", out)
+    monkeypatch.setattr(run_agent, "buy_work_orders", lambda *a: {"status": "none"})
+    log, _ = play(game)
+    assert log[-1] == ("press", SWORD)
+    assert not (tmp_path / "stalls.jsonl").exists()
