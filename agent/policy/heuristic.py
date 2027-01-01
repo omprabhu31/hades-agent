@@ -172,6 +172,10 @@ _OPENING_CAST_THREATS = {"bomber", "brimstone"}
 _CAST_ROOT_SECONDS = 0.62  # 13 frames of charge and 24 of lock at 60 a second
 _CAST_ROOTS_LONGEST = 1.5  # one cast upon the other for longer than this may be casts at a wall: then Unstick decides again
 _CAST_LODGED_SECONDS = 16.0  # a stone falls out of a living enemy after this
+# So many casts at one enemy that left it as it was, and he closes in on it for a while
+# instead: something the map does not show stops them (D_Mini09, 249 in a row; handoff 419).
+_CASTS_IN_VAIN = 8
+_CASTS_OFF_SECONDS = 15.0
 _CAST_COAST = 30.0  # a walking frame before the root takes hold, 27 units at 540 a second
 _ADJACENT_FIRE_WINDOW = 0.6  # include the existing post-swing punish window
 _STALL_DISPLACEMENT = 5.0  # same world-unit tolerance as the combat strafe
@@ -3157,6 +3161,9 @@ class HeuristicPolicy:
         self._previous_position: tuple[float, float] | None = None
         self._on_lava = False
         self._lava_exit_heading = None
+        self._cast_visit = self._cast_ammo = self._cast_target = None
+        self._vain_casts: dict = {}  # enemy id -> casts in a row, its health at the last of them
+        self._casts_off: dict = {}  # enemy id -> no cast at it before this time
         self._unmapped_lava_heading = None
         self._lava_bank_exit = False
         self._recent_lava_contact = None
@@ -4295,6 +4302,7 @@ class HeuristicPolicy:
         self._watch_over_pits(raw_obs, position)
         self._stones.observe(self._frame_room, self._game_now, hud.get("castAmmo"),
                              raw_obs.get("pickups"), self._cue_view.drawn)
+        self._observe_casts(raw_obs, hud.get("castAmmo"))
         if self.config.use_call:
             self._observe_call(raw_obs, hud, bars)
         if room == "B_Boss01" and self._protective_dash_ready:
@@ -7952,10 +7960,37 @@ class HeuristicPolicy:
         bearing = math.atan2(place[1] - position[1], position[0] - place[0])
         return math.remainder(bearing - math.radians(enemy["angle"]), math.tau)
 
-    def _crush_wasted(self, position, row) -> bool:
-        """Whether Crush Shot would burst on Theseus' shield or short of him.
+    def _observe_casts(self, obs, ammo) -> None:
+        """Count the casts in a row that took nothing off the enemy they were meant for."""
+        rows = {enemy.get("id"): enemy for enemy in obs.get("enemies") or ()}
+        if self._cast_visit != _room_visit(obs):
+            self._cast_visit, self._cast_ammo, self._cast_target = _room_visit(obs), None, None
+            self._vain_casts.clear()
+            self._casts_off.clear()
+        self._vain_casts = {ident: run for ident, run in self._vain_casts.items()
+                            if ident not in rows or self._toughness(rows[ident]) == run[1]}
+        thrown = ammo is not None and self._cast_ammo is not None and ammo < self._cast_ammo
+        self._cast_ammo = ammo if ammo is not None else self._cast_ammo
+        if not thrown:
+            return
+        target, self._cast_target = self._cast_target, None
+        enemy = rows.get(target)
+        # Bosses have their own rules, and across lava there is no closing in.
+        if enemy is None or enemy.get("boss") or (_room_visit(obs)[0] or "").startswith("B_"):
+            return
+        count = self._vain_casts.pop(target, (0, None))[0] + 1
+        if count < _CASTS_IN_VAIN:
+            self._vain_casts[target] = count, self._toughness(enemy)
+        else:
+            self._casts_off[target] = self._game_now + _CASTS_OFF_SECONDS
+
+    def _cast_wasted(self, position, row) -> bool:
+        """Whether casts at this enemy have been in vain, or Crush Shot would burst on
+        Theseus' shield or short of him.
 
         The cast roots the hero and throws him back, so he closes in instead."""
+        if self._game_now < self._casts_off.get(row[3].get("id"), -math.inf):
+            return True
         if (not self._crush_shot or self._frame_room[0] != _STADIUM or position is None
                 or row[3].get("name") != "Theseus"):
             return False
@@ -14921,6 +14956,7 @@ class HeuristicPolicy:
 
     def _cast_action(self, obs, position, target, targets, fuses, movement, sector, *, reach=None):
         self.cast_aim = self._checked_cast_aim(obs, position, target, targets, fuses, sector, reach=reach)
+        self._cast_target = target[3].get("id")
         return movement, CAST, sector
 
     def _reset_alecto_saw(self):
@@ -15562,7 +15598,7 @@ class HeuristicPolicy:
         if loaded:
             return 0, ATTACK, aim
         if (hud.get("castAmmo") or 0) > 0 and self.config.cast_min < target[0] <= self._cast_reach and (
-                _safe_to_fire(fuses, targets, aim, line_range=self._cast_reach)) and self._previous_button != CAST and not self._crush_wasted(position, target):
+                _safe_to_fire(fuses, targets, aim, line_range=self._cast_reach)) and self._previous_button != CAST and not self._cast_wasted(position, target):
             return self._cast_action(obs, position, target, targets, fuses, 0, aim)
         if near[0] < rail.KEEP_OFF:
             away = _away(aim_sector(_bearing(near, facing)))
@@ -15747,7 +15783,7 @@ class HeuristicPolicy:
         can_cast = (threat not in _CLOSE_THREATS and cast_ammo and not target[3].get("lastSeen")
                     and config.cast_min < distance <= self._cast_reach
                     and _safe_to_fire(fuses, targets, aim, line_range=self._cast_reach))
-        can_cast = can_cast and not self._crush_wasted(position, target)
+        can_cast = can_cast and not self._cast_wasted(position, target)
         if mapped_lava:
             can_cast = can_cast and self._adjacent_attack_clear(obs, position, target)
             if adjacent is None and distance > config.attack_range and not can_cast:
@@ -15974,7 +16010,7 @@ class HeuristicPolicy:
             # a clear cast line. Melee still gets the first chance to fire.
             for row in (target, *(row for row in targets if row is not target)):
                 if (not config.cast_min < row[0] <= self._cast_reach or row[3].get("lastSeen")
-                        or self._crush_wasted(position, row)):
+                        or self._cast_wasted(position, row)):
                     continue
                 cast_aim = aim_sector(_bearing(row, facing))
                 if (self._adjacent_attack_clear(obs, position, row)
