@@ -18,7 +18,7 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Drive the game with synthetic keyboard and mouse | Done |
 | Play rooms, boons, doors, dialogue, the House, unattended | Done |
 | Permanent upgrades: Mirror of Night, Nectar gifts, keepsakes | Done |
-| Permanent upgrades: other weapons unlocked, first aspect of the sword | Done: all six weapons unlocked and the first rank of the sword's aspect bought by 26 December 2026; 4 ranks to go |
+| Permanent upgrades: other weapons unlocked, first aspect of the sword | Done: all six weapons unlocked by 26 December 2026, the sword's first aspect at its fifth and last rank since 31 December (live143) |
 | Buy from Charon's shop | Done (verified in the game) |
 | Record every run (parameters, metrics, clips) | Done |
 | Clear Tartarus, beat Megaera | Done (live116: 1 of 1; live118: 2 of 2; live120: 1 of 1) |
