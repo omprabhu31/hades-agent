@@ -1353,6 +1353,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
 
                             hall_company.visit(macro, bridge, visits, known_keepsakes=known_keepsakes,
                                                talk_first=talk_first, record=record_company, deadline=deadline)
+                            # Once a visit and with limits of its own: no part of a stall.
+                            stall_since = time.monotonic()
                             continue
                         # Route out of the House (DeathLoopData.lua): Great Hall ->
                         # Zagreus's bedroom -> courtyard (RoomPreRun) -> new-run door.

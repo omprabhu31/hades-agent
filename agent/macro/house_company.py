@@ -12,6 +12,10 @@ from .house import _GIFT_SETTLE, _MENU_TIMEOUT, _POLL, _PROMPT_TIMEOUT, _only_sc
 from .house_route import HALL, walk_hall
 
 COMPANY_SECONDS = 75.0
+# After the first gift and the first talk he goes round to the others (handoff 427).
+MORE_COMPANY = 4
+MORE_SECONDS = 90.0
+_MORE_LEAST_S = 20.0  # a walk, a gift and its lines fit in this
 NECTAR_RESERVE = 20
 # GiftData.lua. Hades gives his keepsake on the second Nectar; the others
 # listed here give one on the first. The drawn prompt decides what can be given.
@@ -125,6 +129,20 @@ class HallCompany:
         finally:
             record(gift=gift)
             record(talk=talk)
+        if not (gift.get("settled", True) and talk.get("settled", True)):
+            return
+        with macro._input_stop(min(deadline, time.monotonic() + MORE_SECONDS)) as stop:
+            company.stop = stop
+            for _ in range(MORE_COMPANY):
+                if stop - time.monotonic() < _MORE_LEAST_S:
+                    break
+                met = {"status": "interrupted"}
+                try:
+                    met = company.another()
+                finally:
+                    record(also=met)
+                if not met.get("target") or not met.get("settled", True):
+                    break
 
 
 class _Visit:
@@ -136,6 +154,7 @@ class _Visit:
         self.stop = stop
         self.safe = _safety(macro)
         self.places = {}
+        self.given, self.talked = set(), set()  # names this was tried with on this visit
         self.gone = set()  # no prompt at their place: they may have left without the row going
         self.lookouts = list(_LOOKOUTS)
 
@@ -283,6 +302,7 @@ class _Visit:
 
     def _give(self, obs, row):
         name = row["name"]
+        self.given.add(name)
         result = {"target": name}
         amount = _nectar_amount(row)
         before = obs["house"].get("nectar")
@@ -334,6 +354,7 @@ class _Visit:
 
     def _converse(self, obs, row):
         name = row["name"]
+        self.talked.add(name)
         result = {"target": name}
         if not row.get("talkPrompt"):
             return dict(result, status="nothing_to_say"), False
@@ -382,6 +403,35 @@ class _Visit:
         self.gone.add(npc["id"])  # enough of her for this visit
         self.places.pop(npc["id"], None)
         return gift, talk
+
+    def another(self):
+        """Somebody he has not been to with both, for a gift and a talk in one go."""
+        def rank(npc, drawn):
+            name = npc["name"]
+            if name not in _KEEPSAKES or name in _UNPROVEN or name in self.given and name in self.talked:
+                return None
+            return 0
+
+        def both(obs, row):
+            name, met = row["name"], {"target": row["name"]}
+            left_alone = name in self.refused or self.missing.get(name, 0) >= _MISSING_LINES
+            if name not in self.given and (_nectar_amount(row) or not left_alone):
+                given, pressed = self._give(obs, row)
+                met["gift"] = given["status"]
+                if pressed and not given.get("settled", True):
+                    return dict(met, status="gift_scene_open", settled=False), True
+            self.given.add(name)
+            obs = self.bridge.policy_obs() or {}
+            row = self._active(obs, row["id"])
+            if name not in self.talked and row:
+                talk, _ = self._converse(obs, row)
+                met.update(talk=talk["status"], settled=talk.get("settled", True))
+            self.talked.add(name)
+            # With nothing to give or to hear he goes on to the next.
+            done = met.get("gift") == "gifted" or met.get("talk") in ("talked", "dialogue_open", "no_dialogue")
+            return dict(met, status="met" if done else "nothing_new"), done
+
+        return self._try(rank, both, "nobody_else")
 
     def gift(self, owned):
         obs = self.bridge.policy_obs() or {}
