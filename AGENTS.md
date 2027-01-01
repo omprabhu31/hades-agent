@@ -48,6 +48,7 @@ The lead asks the user through the host's interactive question tool, not in plai
 ## User instructions
 
 - Target: beat Hades at Heat 0; God Mode only as an early milestone, not the goal (user instruction, 2026-11-26).
+- The overarching goal is to train a reinforcement learning agent, not to win with a hand-written policy. The hand-written policy is the teacher and the baseline; training has priority over polishing it, and a win by it is reported as such (user instruction, 2027-01-01).
 - Train in an empty save slot; the agent may earn every upgrade a normal player would and should be affected by everything a human player is (user instruction, 2026-11-26).
 - Hobby project; originally local only, then published as a public GitHub repo with a status README (user instruction, 2026-11-26).
 - Mod limited to on-screen information only, never hidden values (user instruction, 2026-11-26).
