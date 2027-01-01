@@ -205,12 +205,14 @@ MIN_PRESS_S = 1.5 / GAME_UPDATES
 # How much later than planned a key release can take effect: the release
 # call took at most 3.5 ms in 448 live pulses (live031), plus margin.
 KEY_RELEASE_ALLOWANCE = 0.005
-# Out of lava between fights. He walks it at 305 units a second (live153 to live159);
-# the key is held up to this long before the next look, for a little more than the
-# lava left, and the floor has to be clear for a good deal more than that.
-LAVA_WALK_SPEED = 300.0
-LAVA_HOLD_MAX_S = 0.5
-LAVA_HOLD_PAST = 20.0
+# Out of lava between fights, where he walks at about half his pace. The key is held
+# until a frame shows him far enough, and at most this long (game seconds).
+LAVA_HOLD_MAX_S = 1.0
+# From what a frame shows to the key-up that answers it: delivery (p99 under 70 ms),
+# one look and the release. So long he still walks on.
+LAVA_LOOK_LAG_S = 0.1
+LAVA_LANDING_LAG = 30.0  # before a landing: up to 45 units in lava in that time, less its radius of 15
+LAVA_HOLD_LEAST = 30.0  # units; for less a pulse does
 # With release allowance these can span at most two updates or one update.
 # A short recovery tap can miss an update, so observe before trying again.
 PICKUP_SHORT_HOLDS = (0.010, 0.003)
@@ -235,6 +237,13 @@ def timed_pulse_reach(seconds: float, speed: float, *, sampled: bool = False, ma
 def _walk_cap_seconds(distance: float, speed: float) -> float:
     return max(MIN_PRESS_S, max(HOLD_FLOOR, min(WALK_UNCHECKED, distance))
                * (1.0 / (WALK_FASTEST * max(1.0, speed))))
+
+
+def _along(start, movement):
+    """Gives how far a point lies from `start` in the direction of a movement."""
+    from agent.env.navigation import combat_direction
+    dx, dy = combat_direction(_SECTORS.index(movement))
+    return lambda point: (point[0] - start[0]) * dx + (point[1] - start[1]) * dy
 
 
 def _guarded_pulse_end(start, movement, cap_seconds, speed, *, margin=10.0):
@@ -604,23 +613,50 @@ class Macro:
             return bool(view and movement and view.intervals(
                 start, view.end(start, _SECTORS.index(movement) + 1, reach)))
 
-        def lava_hold(view, start, move, distance, zones):
-            """Seconds to hold the key through `distance` units of lava, or None for a pulse.
+        def lava_hold_clear(obs, view, here, move, left):
+            """Whether the map shows clear floor as far as he can get before the key
+            is up again, `left` units on at the latest, and dry after this lava."""
+            reach = max(0.0, left) + LAVA_LOOK_LAG_S * WALK_FASTEST * max(1.0, seen["speed"]) + 10
+            end = view.end(here, move, reach)
+            from agent.env.navigation import lava_escape_zones
+            return (all(entry * reach <= max(0.0, left) + 1 for entry, _ in view.intervals(here, end))
+                    and view.terrain_clear(here, end)
+                    and planner.RoomGrid.zones_clear(here, end, lava_escape_zones(obs), escape=True, tight=True))
 
-            Pulses with a settle after each took 4 s for 50 units (live159, 80 HP).
-            The floor must be clear, and dry after this lava, also if he is faster
-            than measured and leaves it early (handoff 424)."""
-            if step_ok is not None:
+        def lava_hold(obs, view, start, move, distance):
+            """Units through lava after which to let the key go, or None for a pulse.
+
+            Pulses with a settle after each took 4 s for some 70 units (live159,
+            80 HP; handoff 424). Visible tiles alone say nothing about walls."""
+            if step_ok is not None or not view.grid:
                 return None
-            pace = LAVA_WALK_SPEED * max(1.0, seen["speed"])
-            hold = min(LAVA_HOLD_MAX_S / max(1.0, seen["speed"]), (distance + LAVA_HOLD_PAST) / pace)
-            while hold > pulse_seconds(seen["speed"]):
-                end = view.end(start, move, 1.4 * hold * pace + 25)
-                if (len(view.intervals(start, end)) == 1 and view.terrain_clear(start, end)
-                        and planner.RoomGrid.zones_clear(start, end, zones, escape=True, tight=True)):
-                    return hold
-                hold /= 2
+            while distance >= LAVA_HOLD_LEAST:
+                if lava_hold_clear(obs, view, start, move, distance):
+                    return distance
+                distance /= 2
             return None
+
+        def hold_through_lava(obs, start, move, distance, hold_end):
+            """Keep the key down until a frame shows him `distance` on, or that the walk is over."""
+            along = _along(start, _SECTORS[move - 1])
+            room, last, looked = obs.get("room") or {}, seen["frame"], time.monotonic()
+            while (now := time.monotonic()) < hold_end and now - looked < LAVA_LOOK_LAG_S:
+                self._ensure_safe()
+                obs, frame, _, _ = self._snapshot()
+                if frame is None:
+                    return  # no frame numbers: nothing tells a new look from an old one
+                if frame != last:
+                    last, looked = frame, now
+                    hero, current = obs.get("hero") or {}, obs.get("room") or {}
+                    here = hero.get("x"), hero.get("y")
+                    if (None in here or obs.get("screens") or any(
+                            current.get(key) != room.get(key) for key in ("name", "depth", "combat"))
+                            or met(obs) or abort is not None and abort(obs)):
+                        return
+                    gone = along(here)
+                    if gone >= distance or not lava_hold_clear(obs, lava_view(obs), here, move, distance - gone):
+                        return
+                _wait(0.005)
 
         def must_settle(obs, start):
             return (lava_reach(lava_view(obs), start, seen["held"], walk_reach(seen["speed"]))
@@ -648,7 +684,7 @@ class Macro:
                 hold_until = min(hold_until, cap_until)
             held = seen["held"]
             here = px, py
-            wade = None  # seconds to hold the key on the way out of the lava he is in
+            wade = None  # units to hold the key for on the way out of the lava he is in
             view = lava_view(obs)
             lava_near = lava_reach(view, here, movement, walk_reach(seen["speed"]))
             if view:
@@ -681,13 +717,15 @@ class Macro:
                     elif move:
                         water = view.intervals(here, view.end(here, heading, ahead / reach))
                         if water and water[0][0] == 0:
-                            wade = lava_hold(view, here, heading, water[0][1] * ahead / reach, lava_escape_zones(obs))
+                            # He is to stop on the landing, not behind it.
+                            wade = lava_hold(obs, view, here, heading, min(water[0][1] * ahead / reach,
+                                                                           ahead / reach - LAVA_LANDING_LAG))
                     if not move and wet:
                         zones = lava_escape_zones(obs)
                         escape = view.escape(here, reach, zones=zones) or view.escape(here, reach)
                         move = escape[1] if escape else heading
                         if escape:
-                            wade = lava_hold(view, here, move, escape[0], zones)
+                            wade = lava_hold(obs, view, here, move, escape[0])
                     elif not move:
                         return "crossing_blocked"
                     lava_near = True
@@ -697,7 +735,7 @@ class Macro:
                     escape = view.escape(here, reach, zones=zones) if wet else None
                     move = escape[1] if escape else view.walk_move(here, move, reach, zones=zones)
                     if escape:
-                        wade = lava_hold(view, here, move, escape[0], zones)
+                        wade = lava_hold(obs, view, here, move, escape[0])
                     if not move and original and precise and cap is not None and cap <= 110:
                         short_reach = ((math.ceil((MIN_PRESS_S + KEY_RELEASE_ALLOWANCE) * GAME_UPDATES) + 1)
                                        * WALK_FASTEST * max(1.0, seen["speed"]) / GAME_UPDATES + 10)
@@ -783,7 +821,9 @@ class Macro:
                     left = min(end, short_end) - time.monotonic()
                 elif wade is not None:
                     # Out of the lava first; how near the target is matters after that.
-                    left = min(end, pressed_at + wade) - time.monotonic()
+                    left = 0
+                    hold_through_lava(obs, here, move, wade,
+                                      min(end, pressed_at + LAVA_HOLD_MAX_S / max(1.0, seen["speed"])))
                 if left > 0:
                     _wait(left)
                 self.c.apply(Action())

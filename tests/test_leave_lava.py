@@ -1,19 +1,21 @@
 """Out of the lava a walk ended in (handoff 300: live122, B_Combat06)."""
+import math
+
 import pytest
 
 from agent.macro import planner
 from test_macro_walk_detours import FAKE_WALL, _plate_world, _run_loop_on, _talk_fixture
 
 
-def _in_river(monkeypatch, polygon, *, wet, walls=()):
-    macro, state = _plate_world(monkeypatch, speed=1, rate=540, captures_every=1 / 60, transport=0.034,
+def _in_river(monkeypatch, polygon, *, wet, walls=(), speed=1, pace=(305.0, 540.0)):
+    macro, state = _plate_world(monkeypatch, speed=speed, rate=540, captures_every=1 / 60, transport=0.034,
                                 plate=(0, 0), traps=False)
     monkeypatch.setattr("agent.macro.driver.time.time", lambda: FAKE_WALL)
 
     class Pace:
         """Lava slows him, as measured live (handoff 424)."""
         def __rmul__(self, direction):
-            return direction * (305.0 if wet(*state["pos"]) else 540.0)
+            return direction * speed * pace[not wet(*state["pos"])]
 
     state["rate"] = Pace()
     grid = planner.RoomGrid({"room": "B_Test", "gap_polygons": [],
@@ -55,7 +57,7 @@ def test_he_holds_the_key_out_of_the_lava(monkeypatch):
     taken, state = _time_in_lava(monkeypatch)
     assert taken < 100 / 305 + 0.15  # one press, and the look before it
     assert state["pos"][0] < 200
-    monkeypatch.setattr("agent.macro.driver.LAVA_HOLD_MAX_S", 0.0)
+    monkeypatch.setattr("agent.macro.driver.LAVA_HOLD_LEAST", math.inf)
     pulsed, _ = _time_in_lava(monkeypatch)
     assert pulsed > 2 * taken
 
@@ -67,38 +69,108 @@ def test_any_walk_that_finds_him_in_lava_holds_the_key_out_of_it(monkeypatch, wa
     assert next(t for t, x, _ in state["trail"] if x >= 100) < 100 / 305 + 0.15
 
 
-def test_near_a_second_pool_a_plate_or_a_wall_he_holds_it_for_less(monkeypatch):
-    def reached(plate=False, **options):
-        pools = options.pop("pools", [])
-        macro, state = _in_river(monkeypatch, RIVER, wet=lambda x, y: -400 < x < 100, **options)
-        grid = planner.RoomGrid({"room": "B_Test", "gap_polygons": [], "blocking_polygons": [
-            {"id": 9, "vertices": wall} for wall in options.get("walls", ())], "lava_polygons": [
-            {"id": k, "vertices": area} for k, area in enumerate([RIVER, *pools])]})
+def _presses(macro, state):
+    """[from, to, where the key went up] of every press."""
+    presses, apply = [], macro.c.apply
+
+    def logged(action):
+        if action.movement is not None and (not presses or presses[-1][1] is not None):
+            presses.append([state["clock"], None, None])
+        elif action.movement is None and presses and presses[-1][1] is None:
+            presses[-1][1:] = state["clock"], state["pos"][0]
+        apply(action)
+
+    macro.c.apply = logged
+    return presses
+
+
+def _dressed(macro, change):
+    shown = macro._snapshot
+    macro._snapshot = lambda: (lambda obs, *rest: ({**obs, **change(obs)}, *rest))(*shown())
+    macro.obs = lambda: macro._snapshot()[0]
+
+
+@pytest.mark.parametrize("speed, pace", [(1, (305.0, 540.0)), (1, (430.0, 756.0)), (3, (305.0, 540.0))])
+@pytest.mark.parametrize("danger", ["pool", "plate", "wall"])
+def test_before_a_second_pool_a_plate_or_a_wall_he_stops_in_time(monkeypatch, danger, speed, pace):
+    """Also with the fastest boons, and at the speed of training."""
+    at = 170 if speed == 1 else 320
+
+    def wet(x, y):
+        return -400 < x < 100 or danger == "pool" and at < x < 900
+
+    wall = [(at, -700), (at + 30, -700), (at + 30, 700), (at, 700)]
+    macro, state = _in_river(monkeypatch, RIVER, wet=wet, pace=pace, speed=speed, walls=[wall] if danger == "wall" else [])
+    if danger == "pool":
+        grid = planner.RoomGrid({"room": "B_Test", "gap_polygons": [], "blocking_polygons": [], "lava_polygons": [
+            {"id": 1, "vertices": RIVER}, {"id": 2, "vertices": [(at, -900), (900, -900), (900, 900), (at, 900)]}]})
         macro._geometry_view = lambda obs: (grid, None)
-        if plate:
-            dressed = macro._snapshot
-            macro._snapshot = lambda: (lambda obs, *rest: ({**obs, "traps": [
-                {"id": 1, "name": "SpikeTrap", "x": 250.0, "y": 0.0, "disabled": False}]}, *rest))(*dressed())
-            macro.obs = lambda: macro._snapshot()[0]
-        presses, apply = [], macro.c.apply
+    if danger == "plate":
+        _dressed(macro, lambda obs: {"traps": [{"id": 1, "name": "SpikeTrap", "x": at + 110.0, "y": 0.0, "disabled": False}]})
+    presses = _presses(macro, state)
+    macro.leave_lava(timeout=6)
+    assert 100 < state["pos"][0] and max(x for _, x, _ in state["trail"]) < at
+    assert presses[0][2] < 100  # he lets go in the lava, and comes out in shorter steps
 
-        def logged(action):
-            if action.movement is not None:
-                presses.append([state["clock"], None])
-            elif presses and presses[-1][1] is None:
-                presses[-1][1] = state["clock"]
-            apply(action)
 
-        macro.c.apply = logged
-        macro.leave_lava(timeout=6)
-        assert state["pos"][0] > 100
-        return max(b - a for a, b in presses if b)
+def test_a_plate_that_shows_up_on_the_way_ends_the_hold(monkeypatch):
+    macro, state = _in_river(monkeypatch, [(-900, -900), (400, -900), (400, 900), (-900, 900)],
+                             wet=lambda x, y: -900 < x < 400)
+    presses = _presses(macro, state)
+    _dressed(macro, lambda obs: {"traps": [{"id": k, "name": "SpikeTrap", "x": 330.0, "y": 100.0 * k, "disabled": False}
+                                           for k in range(-9, 10)] if obs["hero"]["x"] > 30 else []})
+    macro.leave_lava(timeout=2)
+    assert presses[0][2] < 30 + 305 * 0.1
 
-    far = [(190, -900), (900, -900), (900, 900), (190, 900)]
-    assert reached() > 0.35
-    assert reached(pools=[far]) < 0.25
-    assert reached(plate=True) < 0.25
-    assert reached(walls=[[(185, -700), (215, -700), (215, 700), (185, 700)]]) < 0.25
+
+@pytest.mark.parametrize("change", [{"screens": ["Dialog"]}, {"room": {"name": "B_Test", "combat": True}}])
+def test_a_screen_or_a_fight_ends_the_hold_of_any_walk(monkeypatch, change):
+    macro, state = _in_river(monkeypatch, [(-900, -900), (400, -900), (400, 900), (-900, 900)],
+                             wet=lambda x, y: -900 < x < 400)
+    presses = _presses(macro, state)
+    _dressed(macro, lambda obs: change if obs["hero"]["x"] > 40 else {})
+    macro.walk_to(600.0, 0.0, timeout=1)
+    assert presses[0][2] < 40 + 305 * 0.1
+
+
+def test_a_crossing_ends_on_its_landing_not_behind_it(monkeypatch):
+    macro, state = _in_river(monkeypatch, [(-400, -900), (100, -900), (100, 900), (-400, 900)],
+                             wet=lambda x, y: -400 < x < 100, pace=(430.0, 430.0))  # the slow lasts a little longer
+    assert macro.walk_to(103.0, 0.0, radius=15, timeout=3, lava_walk=((0.0, 0.0), 1))
+    assert abs(state["pos"][0] - 103) <= 16
+
+
+def test_the_hold_ends_when_no_new_frame_comes(monkeypatch):
+    macro, state = _in_river(monkeypatch, RIVER, wet=lambda x, y: -400 < x < 100)
+    shown, kept = macro._snapshot, []
+
+    def stuck():
+        if state["clock"] < 0.25 or not kept:
+            kept[:] = [shown()]
+        return kept[0] if state["clock"] < 1.0 else shown()
+
+    macro._snapshot = stuck
+    macro.obs = lambda: stuck()[0]
+    presses = _presses(macro, state)
+    macro.leave_lava(timeout=2)
+    assert presses[0][1] < 0.25 + 0.12
+
+
+@pytest.mark.parametrize("speed", [1, 3])
+def test_at_any_game_speed_he_lets_go_just_after_the_edge(monkeypatch, speed):
+    macro, state = _in_river(monkeypatch, RIVER, wet=lambda x, y: -400 < x < 100, speed=speed)
+    presses = _presses(macro, state)
+    assert macro.leave_lava()
+    assert 100 < presses[0][2] < 100 + 540 * speed * 0.1 and len(presses) <= 2  # a pulse for the last bit
+
+
+def test_tiles_without_a_map_say_nothing_about_walls(monkeypatch):
+    macro, state = _in_river(monkeypatch, RIVER, wet=lambda x, y: x < 140)
+    macro._geometry_view = lambda obs: (None, None)
+    _dressed(macro, lambda obs: {"traps": [{"id": 1, "name": "LavaTile", "x": 0.0, "y": 0.0}]})
+    presses = _presses(macro, state)
+    macro.leave_lava(timeout=2)
+    assert presses and max(b - a for a, b, _ in presses if b) < 0.06
 
 
 def test_a_wall_on_the_nearer_bank_sends_him_elsewhere(monkeypatch):
@@ -183,7 +255,7 @@ def test_he_stops_when_a_screen_opens_on_the_way(monkeypatch):
     macro._snapshot = with_screen
     macro.obs = lambda: with_screen()[0]
     assert not macro.leave_lava()
-    assert state["pos"][0] < 200  # no second press
+    assert state["pos"][0] < 40 + 305 * 0.1
 
 
 def test_without_a_map_or_a_visible_tile_he_does_not_guess(monkeypatch):

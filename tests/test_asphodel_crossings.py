@@ -343,7 +343,7 @@ def test_he_holds_the_key_through_a_walking_crossing(monkeypatch):
         macro._snapshot = in_room
         macro.obs = lambda: in_room()[0]
         assert macro.walk_to(325, 12.5, radius=15, timeout=6, lava_walk=((12.5, 12.5), 1), **options)
-        assert all(abs(y - 12.5) < 1 and x < 360 for _, x, y in state["trail"])
+        assert all(abs(y - 12.5) < 1 and x < 340 for _, x, y in state["trail"])
         wet = [t for t, x, _ in state["trail"] if grid.lava_clearance((x, 12.5), (x, 12.5), 1) <= 0]
         return wet[-1] - wet[0]
 
