@@ -36,7 +36,7 @@ One batch with the sword (normal speed, Heat 0, no God Mode), on the same code a
 |---:|---:|---:|---|---|---|---|
 | 81 | 80 | 1 | 2 of 2 | 2 of 2 | 2 of 2 | 1 of 2 |
 
-The first attempt beat Hades with 66 of 275 HP left; the fight cost 209. The second came to him with full health, 250, and lost it all, a good part of it to the sword Shades he calls. It was the first death in three sessions. Theseus and Asterius had cost that attempt 375 HP. The third was in Tartarus when time was up. 2,250 HP were lost in all.
+The first attempt beat Hades with 66 of 275 HP left; the fight cost 209. The second came to him with full health, 250, and lost it all, a good part of it to the sword Shades he calls. It was the first death since live152. Theseus and Asterius had cost that attempt 375 HP. The third was in Tartarus when time was up. 2,250 HP were lost in all.
 
 New for the next session: between attempts the agent opens the Fated List and collects the prophecies that are fulfilled (415).
 
