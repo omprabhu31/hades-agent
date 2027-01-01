@@ -1,5 +1,5 @@
 # 422: a slot he cannot walk through
-Status: REVIEWED, fixes applied
+Status: DONE (merged 2027-01-01)
 Owner: Claude (lead)
 ## Goal
 He does not stand in front of a slot his own step checks refuse while there is an open way round it.

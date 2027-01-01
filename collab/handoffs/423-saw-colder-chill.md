@@ -1,5 +1,5 @@
 # 423: the saw blades' rows with her colder Chill
-Status: REVIEWED, fixes applied
+Status: DONE (merged 2027-01-01)
 Owner: Claude (lead)
 ## Goal
 The policy gets the estimated places of the Temple's saw blades (290, 403) also with `MaximumChillBonusSlow` on the tray. In live153 he lost 160 HP to blades in a visit without these places; how much of it they would have saved is not known.
