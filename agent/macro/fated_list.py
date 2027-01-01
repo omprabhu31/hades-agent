@@ -32,13 +32,17 @@ def _page(menu):
     return tuple(row["id"] for row in menu.get("rows") or ())
 
 
-def collect_prophecies(macro, bridge) -> dict:
-    """Use the scroll once and report only rewards confirmed by its redrawn titles."""
+def collect_prophecies(macro, bridge, collected=None) -> dict:
+    """Use the scroll once and report only rewards confirmed by its redrawn titles.
+
+    `collected` is filled as they are confirmed, so that the caller still has
+    the names when an interruption ends the visit.
+    """
+    collected = [] if collected is None else collected
     safe = _safety(macro)
     started = time.monotonic()
     # Reserve time for a close click and, if needed, the menu's Cancel binding.
     deadline = started + _VISIT_SECONDS - 2 * (_CLOSE_SECONDS + 1)
-    collected = []
     clicked = set()
 
     def current():

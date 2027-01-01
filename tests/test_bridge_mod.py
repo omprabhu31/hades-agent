@@ -3507,6 +3507,9 @@ def test_fated_list_exports_the_drawn_notice_and_only_the_visible_page(lua):
         ScreenAnchors.UsePrompts[id] = nil
         locs[id].X = 1800
         assert(world() == nil)
+        ScreenAnchors.UsePrompts[id] = 70
+        local away = world()
+        assert(away.promptTarget and away.x == nil and away.y == nil and not away.notice)
         locs[id].X = 80
         ScreenAnchors.UsePrompts[id] = 70
         ScreenAnchors.UsePrompts[1] = 71
@@ -3529,11 +3532,14 @@ def test_fated_list_exports_the_drawn_notice_and_only_the_visible_page(lua):
         ScreenAnchors.QuestLogScreen = screen
         ActiveScreens.QuestLog = true
         assert(snapshot().fatedList == nil)
-        screen.KeepOpen = true
         CreateTextBox({ Id = 75, Text = "First", Color = {245, 200, 47, 255} })
+        screen.KeepOpen = true
         assert(snapshot().fatedList.rows == nil)
+        screen.KeepOpen = false
         CreateTextBox({ Id = 76, Text = "Second", Color = {215, 215, 215, 255} })
         CreateTextBox({ Id = 77, Text = "Third", Color = Color.Black })
+        assert(snapshot().fatedList == nil)
+        screen.KeepOpen = true
         local menu = snapshot().fatedList
         assert(menu.close.id == 72 and menu.up == nil and menu.down.id == 74)
         assert(#menu.rows == 2 and menu.rows[1].name == "First" and menu.rows[1].state == "ready")

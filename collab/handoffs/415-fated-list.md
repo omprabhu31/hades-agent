@@ -1,5 +1,5 @@
 # 415: collect finished prophecies from the Fated List
-Status: IN PROGRESS
+Status: DONE, reviewed by a fresh Codex and a fresh Claude session (both: merge after fixes); live check open
 Owner: Codex
 ## Goal
 Between attempts the agent opens the Fated List of Minor Prophecies in his bedroom and collects the reward of every prophecy that is shown as fulfilled, as a player would (Stage B of `docs/plan.md`).
@@ -41,3 +41,15 @@ passed
 The first two focused Lua runs exposed missing or misordered camera setup in the new fixture. The corrected fixture passed. An expanded pyflakes run including all of `tests/test_bridge_mod.py` flagged a pre-existing f-string without placeholders at line 1596, also present in the branch baseline. The full suite is for the lead.
 
 The live check still needs to establish whether the notice is in view after the Mirror, how close the hero can get to the scroll, when the prompt is drawn and whether native click positions and redraw timings work through collection, closing and leaving the bedroom. If the native close controls both remain ineffective, the game still holds the hero in the menu and the runner's watchdog applies. No disagreement with the brief.
+
+### The two reviews and the lead's fixes (tested, not re-reviewed)
+- Runner untested (Claude): a test of the order (Mirror, one try, exit), of closing a list left open and of the log row of an interrupted visit. Four planted faults (no close, no record of the try, no call, before the Mirror) each fail it.
+- A list open without a recorded try was pressed "use" at instead of closed (both): any lone list is now closed. Not taken: alternating the close button and Cancel in the runner as well, since the visit already tries both and the Mirror's menu is treated the same way.
+- With its prompt drawn but the scroll outside the picture, its place was in `obs` (Codex): now only the prompt is.
+- An interrupted visit left no row (Codex): it is logged as `interrupted` with the names confirmed until then.
+- The Lua fixture set `KeepOpen` before the titles were drawn (Codex): the order is now the game's.
+- Left as they are: one unconfirmed click ends the visit, the rest waits for the next one; no count of ready rows left.
+
+By the reviewers' reckoning from old logs the scroll and its notice are in the picture after the Mirror, and a row takes 0.35 to 0.45 s.
+## Live check
+`fated_list` rows of `house.jsonl` in the first session: the visit starts, the prompt comes, names are collected, the menu closes; the clip of the first visit. The resources in the HUD must go up by what the game says. Look at `scroll_unreachable`, `prompt_unavailable`, `collection_unconfirmed` and any visit over 35 s; switch the call off if it holds up or ends a run.

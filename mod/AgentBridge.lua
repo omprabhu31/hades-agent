@@ -1536,12 +1536,15 @@ function Sections.fatedList(obs, _, run)
     local prompts = anchors.UsePrompts or {}
     local hasPrompt = liveId(prompts[fatedListId])
     local view = cameraView(run)
-    if not hasPrompt and not (view and inPicture(scroll.x, scroll.y, view)) then return end
+    local drawn = view ~= nil and inPicture(scroll.x, scroll.y, view)
+    if not hasPrompt and not drawn then return end
+    -- The prompt has a place of its own on the screen: it does not show where the scroll is.
+    if not drawn then scroll.x, scroll.y = nil, nil end
     scroll.promptTarget = hasPrompt
     for target, prompt in pairs(prompts) do
       if target ~= fatedListId and liveId(prompt) then scroll.promptTarget = false end
     end
-    scroll.notice = fatedList.notice == obstacle and view ~= nil
+    scroll.notice = fatedList.notice == obstacle and drawn
       and inPicture(scroll.x, scroll.y - (obstacle.AnimOffsetZ or 0), view)
     house.fatedList = scroll
     return

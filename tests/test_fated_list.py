@@ -111,6 +111,21 @@ def test_click_without_a_redraw_is_not_repeated_or_counted():
     assert visit.clicks == [1, 90] and visit.obs["screens"] == []
 
 
+def test_an_interruption_leaves_the_confirmed_names_with_the_caller(monkeypatch):
+    visit = Visit([[row(1), row(2)]])
+    click, names = visit.click_ui, []
+
+    def interrupted(x, y, *, ready):
+        if x == 20:
+            raise KeyboardInterrupt
+        return click(x, y, ready=ready)
+
+    monkeypatch.setattr(visit, "click_ui", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        fated_list.collect_prophecies(visit, visit, names)
+    assert names == ["Prophecy1"]
+
+
 def test_unexpected_screen_is_left_to_its_own_handler():
     visit = Visit([[row(1)]])
     visit.unexpected = True

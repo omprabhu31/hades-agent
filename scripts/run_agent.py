@@ -1167,9 +1167,8 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             c.tap("escape")  # both menus bind Cancel to close
                             time.sleep(0.8)
                         continue
-                    if (screens == [fated_list.SCREEN] and visits.used("fated_list")
-                            and o.get("screen") in (None, "InGameUI")):
-                        # An interruption or a missed close can leave Cancel available.
+                    if screens == [fated_list.SCREEN] and o.get("screen") in (None, "InGameUI"):
+                        # Left open by an interruption, a missed close or a stray press.
                         macro.close_screen()
                         time.sleep(0.8)
                         continue
@@ -1255,7 +1254,14 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             continue
                         if (house.get("fatedList") or {}).get("notice") and visits.pending("fated_list"):
                             visits.record("fated_list", True)
-                            result = fated_list.collect_prophecies(macro, bridge)
+                            collected, started = [], time.monotonic()
+                            try:
+                                result = fated_list.collect_prophecies(macro, bridge, collected)
+                            except BaseException:
+                                _house_log(rec, runs_started, visit=visits.visit, fated_list={
+                                    "status": "interrupted", "collected": collected,
+                                    "seconds": round(time.monotonic() - started, 3)})
+                                raise
                             _house_log(rec, runs_started, visit=visits.visit, fated_list=result)
                             continue
                         if house.get("map") == COURTYARD:
