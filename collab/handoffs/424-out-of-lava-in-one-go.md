@@ -1,5 +1,5 @@
 # 424: out of the lava in one go between fights
-Status: REVIEWED, reworked
+Status: DONE (merged 2027-01-01)
 Owner: Claude (lead)
 ## Goal
 Between fights he walks out of lava with a held key, not a tap and a wait at a time.
