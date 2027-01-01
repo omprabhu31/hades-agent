@@ -7,7 +7,7 @@ import time
 from .characters import picture_box
 
 from .driver import MacroError
-from .fishing import LOUNGE, lounge_way
+from .fishing import LOUNGE, lounge_leg, lounge_way
 from .house import _GIFT_SETTLE, _MENU_TIMEOUT, _POLL, _PROMPT_TIMEOUT, _only_screen, _safety, _wait
 from .house_route import HALL, walk_hall
 
@@ -38,6 +38,7 @@ _TABLES = LOUNGE[1]  # Dusa, behind the lounge's tables (live158)
 _LOOKOUTS = (_NYX_SIDE, _LOUNGE, _TABLES, _WEST, _LANDING, _DESK)
 # From where those are seen whose talk opens something.
 _SEEN_FROM = {"NPC_Nyx_01": _NYX_SIDE, "NPC_Achilles_01": _LANDING, "NPC_Dusa_01": _TABLES}
+_DUSA_FIRST = 2  # visits of a session on which the talk goes to her first
 _MISSING_LINES = 3  # visits in a row without a gift line, then he is left alone
 _APPROACH_S = 9.0
 _LOUNGE_APPROACH_S = 14.0  # the lounge's own points come on top
@@ -93,10 +94,16 @@ class HallCompany:
     def __init__(self):
         self.refused = {}
         self.missing = {}  # visits in a row on which the gift line was not drawn
+        self.dusa_first = 0
 
     def visit(self, macro, bridge, visits, *, known_keepsakes, talk_first, record, deadline):
         """Reserve the visit before input, and report both outcomes even on interruption."""
         visits.record("company", True)
+        if talk_first == "NPC_Dusa_01":
+            # Not every talk with her leads to a gift line: others get theirs too.
+            self.dusa_first += 1
+            if self.dusa_first > _DUSA_FIRST:
+                talk_first = None
         gift = {"status": "interrupted"}
         talk = {"status": "interrupted"}
         stop_at = min(deadline, time.monotonic() + COMPANY_SECONDS)
@@ -154,23 +161,21 @@ class _Visit:
         out, into, lounge = lounge_way(self.bridge.policy_obs() or {}, place)
         end = min(self.stop, time.monotonic() + (_LOUNGE_APPROACH_S if out or lounge else _APPROACH_S))
 
-        def legs(points):
-            """Tables and a door stand close by: each point exactly (handoff 417)."""
-            for point in points:
-                left = end - time.monotonic()
-                if (left <= 0 or not self.macro.walk_to(*point, radius=30, timeout=left, until=until, abort=away)
-                        or until(self.bridge.policy_obs() or {})):
-                    return False
-            return True
+        def over(obs):
+            return away(obs) or until(obs)
+
+        def legs(points, *, inward):
+            return all(lounge_leg(self.macro, self.bridge, point, end, inward=inward, until=over)
+                       and not over(self.bridge.policy_obs() or {}) for point in points)
 
         try:
             with self.macro._input_stop(end):
-                if not legs(out):
+                if not legs(out, inward=False):
                     return
                 if into and into[0] == LOUNGE[0]:
                     if not walk_hall(self.macro, self.bridge, LOUNGE[0], until=until, deadline=end, abort=away):
                         return
-                if not legs(into):
+                if not legs(into, inward=True):
                     return
                 # The Hall's net ends at the lounge's door.
                 if not lounge and not walk_hall(self.macro, self.bridge, place, until=until, deadline=end, abort=away):
@@ -178,7 +183,7 @@ class _Visit:
                 obs = self.bridge.policy_obs() or {}
                 left = end - time.monotonic()
                 if left > 0 and not away(obs) and not until(obs):
-                    self.macro.walk_to(*place, radius=90, timeout=left, until=until, abort=away)
+                    self.macro.walk_to(*place, radius=90, timeout=left, until=over, abort=away)
         except MacroError:
             return
 

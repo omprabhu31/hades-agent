@@ -259,7 +259,7 @@ def turn_in_fish(macro, bridge, *, deadline=None):
             return
         for point in LOUNGE:
             if (prompt(bridge.policy_obs() or {})
-                    or not _lounge_leg(macro, bridge, point, end, inward=True, until=prompt)):
+                    or not lounge_leg(macro, bridge, point, end, inward=True, until=prompt)):
                 return
         if not prompt(bridge.policy_obs() or {}):
             _walk_lounge(macro, CHEF, end, radius=90, until=prompt)
@@ -287,7 +287,8 @@ def turn_in_fish(macro, bridge, *, deadline=None):
     return {"status": "turned_in" if confirmed else "turn_in_unconfirmed"}
 
 
-def _lounge_leg(macro, bridge, point, end, *, inward, until=None):
+def lounge_leg(macro, bridge, point, end, *, inward, until=None):
+    """One of the lounge's points, exactly; ends at once where `until` holds or the Hall is not playable."""
     if point == _BOOTH:
         return _pass_booth(macro, bridge, end, inward=inward, until=until)
     return _walk_lounge(macro, point, end, radius=_LOUNGE_RADIUS, until=until)
@@ -385,7 +386,7 @@ def leave_lounge(macro, bridge):
         with macro._input_stop(end):
             for point in lounge_way_out(bridge.policy_obs() or {}):
                 safe()
-                if not _lounge_leg(macro, bridge, point, end, inward=False):
+                if not lounge_leg(macro, bridge, point, end, inward=False):
                     break
     except MacroError:
         pass

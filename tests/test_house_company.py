@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent.macro import house_company as company
-from agent.macro.fishing import LOUNGE, lounge_way
+from agent.macro.fishing import _BOOTH_SIDES, LOUNGE, lounge_way
 from agent.macro.house_route import HouseVisits, hall_way
 
 
@@ -306,6 +306,51 @@ def test_from_dusa_he_goes_to_others_by_the_lounges_points(monkeypatch):
     talk, walks = visit(hall, HYPNOS)
     assert talk["target"] == HYPNOS and talk["status"] == "talked"
     assert walks[:2] == [LOUNGE[1], LOUNGE[0]]
+
+
+def test_a_dialogue_on_the_way_through_the_lounge_ends_the_walk(monkeypatch):
+    hall = dusa_hall(monkeypatch, here=LOUNGE[0])
+    walk = hall.walk_hook
+
+    def opens(x, y, timeout):
+        walk(x, y, timeout)
+        if (x, y) == LOUNGE[1]:
+            hall.dialogue = "talk"
+    hall.walk_hook = opens
+    _, walks = visit(hall, DUSA)
+    assert walks[-1] == LOUNGE[1]
+
+
+def test_a_walk_in_the_lounge_is_told_of_a_dialogue_with_every_frame(monkeypatch):
+    hall = dusa_hall(monkeypatch, here=LOUNGE[0])
+    asked = []
+    plain = hall.walk_to
+
+    def walk_to(x, y, *, radius, timeout, until, abort):
+        if radius <= 90:  # with a key held, only `until` is asked
+            asked.append(until(hall.policy_obs() | {"screens": ["Dialog"]}))
+        return plain(x, y, radius=radius, timeout=timeout, until=until, abort=abort)
+    monkeypatch.setattr(hall, "walk_to", walk_to)
+    visit(hall, DUSA)
+    assert asked and all(asked)
+
+
+def test_from_the_kitchen_he_goes_round_dusa_to_the_others(monkeypatch):
+    hall = dusa_hall(monkeypatch, npc(HYPNOS, id_=8, gift=None, prompt=False), here=LOUNGE[3])
+    hall.rows[0]["name"] = "NPC_Thanatos_01"  # somebody he leaves alone
+    talk, walks = visit(hall, HYPNOS)
+    assert talk["status"] == "talked" and LOUNGE[2] not in walks
+    assert walks[1:4] == [*_BOOTH_SIDES[0][::-1]]
+
+
+def test_dusa_comes_first_only_twice_a_session(monkeypatch):
+    firsts = []
+    monkeypatch.setattr(company._Visit, "gift", lambda self, owned: {"status": "x"})
+    monkeypatch.setattr(company._Visit, "talk", lambda self, first: firsts.append(first) or {"status": "x"})
+    hall = Hall(monkeypatch, [npc()])
+    for first in (DUSA, DUSA, "NPC_Achilles_01", DUSA):
+        visit(hall, first)
+    assert firsts == [DUSA, DUSA, "NPC_Achilles_01", None]
 
 
 def test_megaera_at_the_lounges_door_needs_no_way_through_it():
