@@ -7,7 +7,7 @@ import time
 from .characters import picture_box
 
 from .driver import MacroError
-from .fishing import LOUNGE, lounge_way, lounge_way_out
+from .fishing import LOUNGE, lounge_way
 from .house import _GIFT_SETTLE, _MENU_TIMEOUT, _POLL, _PROMPT_TIMEOUT, _only_screen, _safety, _wait
 from .house_route import HALL, walk_hall
 
@@ -151,8 +151,8 @@ class _Visit:
             self._rows(obs)
             return not _world(obs) or (abort is not None and abort(obs))
 
-        out, into = lounge_way(self.bridge.policy_obs() or {}, place)
-        end = min(self.stop, time.monotonic() + (_LOUNGE_APPROACH_S if out or into else _APPROACH_S))
+        out, into, lounge = lounge_way(self.bridge.policy_obs() or {}, place)
+        end = min(self.stop, time.monotonic() + (_LOUNGE_APPROACH_S if out or lounge else _APPROACH_S))
 
         def legs(points):
             """Tables and a door stand close by: each point exactly (handoff 417)."""
@@ -172,8 +172,8 @@ class _Visit:
                         return
                 if not legs(into):
                     return
-                inside = lounge_way_out(self.bridge.policy_obs() or {})
-                if not inside and not walk_hall(self.macro, self.bridge, place, until=until, deadline=end, abort=away):
+                # The Hall's net ends at the lounge's door.
+                if not lounge and not walk_hall(self.macro, self.bridge, place, until=until, deadline=end, abort=away):
                     return
                 obs = self.bridge.policy_obs() or {}
                 left = end - time.monotonic()

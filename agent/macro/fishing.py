@@ -363,13 +363,13 @@ def lounge_way_out(obs):
 
 
 def lounge_way(obs, goal):
-    """The lounge's points between his place and `goal`: (out of it, into it), each maybe empty.
+    """The lounge's points between his place and `goal`, out of it and into it, and whether `goal` lies in it.
 
     Into it no farther than the tables: nobody he visits stands beyond them."""
     out = lounge_way_out(obs)
     inside = lounge_way_out({"house": {"map": HALL}, "hero": {"x": goal[0], "y": goal[1]}})
     into = [] if not inside else LOUNGE[:1] if inside == [LOUNGE[0]] else LOUNGE[:2]
-    return [p for p in out if p not in into], [p for p in into if p not in out]
+    return [p for p in out if p not in into], [p for p in into if p not in out], bool(inside)
 
 
 def leave_lounge(macro, bridge):

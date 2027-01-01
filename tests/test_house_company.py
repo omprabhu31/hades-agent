@@ -35,6 +35,7 @@ class Hall:
         self.dialogue = None
         self.c = SimpleNamespace(tap=self.gift)
         self.inputs = []
+        self.radii = []
         self.records = []
         self.visits = HouseVisits()
         self.visits.observe("DeathArea")
@@ -60,6 +61,7 @@ class Hall:
 
     def walk_to(self, x, y, *, radius, timeout, until, abort):
         self.inputs.append(("walk", x, y))
+        self.radii.append((x, y, radius))
         if self.walk_hook:
             self.walk_hook(x, y, timeout)
         else:
@@ -291,11 +293,11 @@ def visit(hall, first):
 
 
 def test_dusa_is_talked_to_by_way_of_the_lounges_points(monkeypatch):
-    talk, walks = visit(dusa_hall(monkeypatch, npc(gift=None)), DUSA)
+    hall = dusa_hall(monkeypatch, npc(gift=None))
+    talk, walks = visit(hall, DUSA)
     assert talk == {"target": DUSA, "status": "talked", "settled": True}
-    entrance, tables = LOUNGE[:2]
-    assert walks[-3:] == [tables, (3714, 5308)] or walks[-3:] == [entrance, tables, (3714, 5308)]
-    assert walks.index(entrance) < walks.index(tables)
+    assert walks == [(4830, 5100), *LOUNGE[:2], LOUNGE[1], (3714, 5308)]  # the lookout is the last point
+    assert {(*point, 30) for point in LOUNGE[:2]} <= set(hall.radii)  # the door and a table stand close by
 
 
 def test_from_dusa_he_goes_to_others_by_the_lounges_points(monkeypatch):
@@ -308,11 +310,11 @@ def test_from_dusa_he_goes_to_others_by_the_lounges_points(monkeypatch):
 
 def test_megaera_at_the_lounges_door_needs_no_way_through_it():
     door = {"house": {"map": "DeathArea"}, "hero": {"x": 4830, "y": 5100}}
-    assert lounge_way(door, (4462, 5366)) == ([], [LOUNGE[0]])
-    assert lounge_way(door, (5440, 4700)) == ([], [])
+    assert lounge_way(door, (4462, 5366)) == ([], [LOUNGE[0]], True)
+    assert lounge_way(door, (5440, 4700)) == ([], [], False)
     at_dusa = {"house": {"map": "DeathArea"}, "hero": {"x": 3781, "y": 5289}}
-    assert lounge_way(at_dusa, (4462, 5366)) == ([LOUNGE[1]], [])
-    assert lounge_way(at_dusa, (3714, 5308)) == ([], [])
+    assert lounge_way(at_dusa, (4462, 5366)) == ([LOUNGE[1]], [], True)
+    assert lounge_way(at_dusa, (3714, 5308)) == ([], [], True)
 
 
 def test_a_missing_gift_line_is_tried_again_on_the_next_visits(monkeypatch):
