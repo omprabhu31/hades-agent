@@ -13,6 +13,9 @@ _OPEN_SECONDS = 5.0
 _UPDATE_SECONDS = 3.0
 _CLOSE_SECONDS = 2.0
 _VISIT_SECONDS = 35.0
+# Only the drawn title takes a click: the button has no picture of its own, and its text ends 10
+# units left of the row's place. The game puts its own cursor here (QuestLogScreen.lua, TeleportCursor).
+_TITLE_X = -30
 
 
 def _house(obs):
@@ -146,13 +149,19 @@ def collect_prophecies(macro, bridge, collected=None) -> dict:
                 return same_menu(shown) and any(
                     item["id"] == row["id"] and item["state"] == "collected" for item in shown["rows"])
 
-            safe()
-            if not macro.click_ui(row["x"], row["y"], ready=ready):
-                return finish("collection_unconfirmed" if _on_screen(current(), SCREEN) else "unexpected_screen")
-            clicked.add(row["id"])
-            menu, error = wait_menu(confirmed, _UPDATE_SECONDS)
-            if error or not menu:
-                return finish(error or "collection_unconfirmed")
+            # Once more if nothing came of it and the title is still gold: the first may have come too early.
+            for _ in range(2):
+                safe()
+                if not macro.click_ui(row["x"] + _TITLE_X, row["y"], ready=ready):
+                    return finish("collection_unconfirmed" if _on_screen(current(), SCREEN) else "unexpected_screen")
+                clicked.add(row["id"])
+                menu, error = wait_menu(confirmed, _UPDATE_SECONDS)
+                if error:
+                    return finish(error)
+                if menu:
+                    break
+            else:
+                return finish("collection_unconfirmed")
             collected.append(row["name"])
         if not down:
             return finish("collected" if collected else "nothing_ready")

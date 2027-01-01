@@ -267,7 +267,11 @@ class LavaView:
             return None
         near, far = self.landing_span(start, move, distance)
         a, b, c = (planner.transform(point, self.mirror) for point in (start, near, far))
-        if (self._walk_clearance(start, far) < LAVA_WALK_CLEARANCE or not self.landing_clear(near, far)
+        # Where he stands may itself be a little under the full margin, and with no step to take he
+        # cannot win it back. So the path may come no nearer to the lava than that (live156: 9.6
+        # units, three minutes under the Hydra's darts, dead).
+        margin, along = min(LAVA_WALK_CLEARANCE, self._walk_clearance(start, start)), self._walk_clearance(start, far)
+        if (along <= 0 or along < margin - 1e-6 or not self.landing_clear(near, far)
                 or not self.grid.terrain_step_clear(b, c, include_lava=False)
                 or any(self.grid._intersecting_polygons(a, c, kind="gap"))
                 or not planner.RoomGrid.zones_clear(start, far, zones, escape=True, tight=True)):

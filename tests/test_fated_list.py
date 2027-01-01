@@ -6,7 +6,7 @@ from agent.macro import fated_list, mirror
 
 
 def button(id):
-    return {"id": id, "x": id * 10, "y": 100}
+    return {"id": id, "x": id * 100, "y": 100}
 
 
 def row(id, state="ready"):
@@ -35,7 +35,7 @@ class Visit:
 
     def walk_to(self, x, y, *, radius, timeout, until, abort):
         self.walks += 1
-        assert (x, y) == (100, 100) and radius < 200 and timeout < 20
+        assert (x, y) == (1000, 100) and radius < 200 and timeout < 20
         if self.prompt_appears:
             self.obs["house"]["fatedList"]["promptTarget"] = True
             assert until(self.obs) and not abort(self.obs)
@@ -57,7 +57,10 @@ class Visit:
 
     def click_ui(self, x, y, *, ready):
         assert ready(self.obs)
-        id = x // 10
+        # A row takes a click on its title only, which ends left of its place (live156).
+        id = next((row["id"] for row in self.pages[self.page] if row["x"] - 70 <= x <= row["x"] - 10), None)
+        if id is None and x in (9000, 9100):  # the close button and the arrow, each with a picture
+            id = x // 100
         self.clicks.append(id)
         if id == 90:
             if self.close_click_works:
@@ -65,7 +68,7 @@ class Visit:
         elif id == 91:
             self.page += 1
             self.show_page()
-        elif self.redraw:
+        elif id and self.redraw:
             for row in self.pages[self.page]:
                 if row["id"] == id:
                     row["state"] = "collected"
@@ -102,13 +105,28 @@ def test_collects_multiple_rows_across_pages_and_stops_at_non_ready_rows():
     assert visit.obs["screens"] == []
 
 
-def test_click_without_a_redraw_is_not_repeated_or_counted():
+def test_click_without_a_redraw_is_repeated_once_and_not_counted():
     visit = Visit([[row(1), row(2)]])
     visit.redraw = False
     result = fated_list.collect_prophecies(visit, visit)
     assert result["status"] == "collection_unconfirmed"
-    assert result["collected"] == [] and 3 <= result["seconds"] < 4
-    assert visit.clicks == [1, 90] and visit.obs["screens"] == []
+    assert result["collected"] == [] and 6 <= result["seconds"] < 7
+    assert visit.clicks == [1, 1, 90] and visit.obs["screens"] == []
+
+
+def test_a_first_click_that_came_too_early_is_made_up_for(monkeypatch):
+    visit = Visit([[row(1), row(2)]])
+    click, sent = visit.click_ui, []
+
+    def early(x, y, *, ready):
+        sent.append(x)
+        visit.redraw = len(sent) > 1
+        return click(x, y, ready=ready)
+
+    monkeypatch.setattr(visit, "click_ui", early)
+    result = fated_list.collect_prophecies(visit, visit)
+    assert result["status"] == "collected" and result["collected"] == ["Prophecy1", "Prophecy2"]
+    assert visit.clicks == [1, 1, 2, 90]
 
 
 def test_an_interruption_leaves_the_confirmed_names_with_the_caller(monkeypatch):
@@ -116,7 +134,7 @@ def test_an_interruption_leaves_the_confirmed_names_with_the_caller(monkeypatch)
     click, names = visit.click_ui, []
 
     def interrupted(x, y, *, ready):
-        if x == 20:
+        if x == 200 + fated_list._TITLE_X:
             raise KeyboardInterrupt
         return click(x, y, ready=ready)
 
