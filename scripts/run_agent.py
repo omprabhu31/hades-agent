@@ -394,7 +394,7 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
 
     walking: dict = {}
     try:
-        options = {"arm_for_visit": correction.arm} if correction is not None else {}
+        options = {"arm_for_visit": correction.arm, "on_rescue_end": correction.rescue_end} if correction is not None else {}
         status = _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking, rescue_fn=rescue_fn, **options)
     except ClipError as e:
         # A broken room clip in a run that requires clips: stop, clean up,
@@ -733,7 +733,7 @@ def _rescue_room(env, bridge, controller, recorder, rescue_fn, record, visit_roo
 
 
 def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict | None = None, *,
-          rescue_fn=None, arm_for_visit=None) -> int:
+          rescue_fn=None, arm_for_visit=None, on_rescue_end=None) -> int:
     # A macOS "Hades quit unexpectedly" report window sits above the game and
     # swallows mouse clicks aimed at it (seen in run clips 2026-11-26).
     subprocess.run(["pkill", "-x", "Problem Reporter"], capture_output=True)
@@ -1608,8 +1608,11 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     if budget_room is not None and visit_room == budget_room:
                         budget_fought = True  # this room has had its fight: a further one stops the run
                     outcome = record["outcome"]
+                    if arm is not None and on_episode_end is not None:
+                        on_episode_end(record, rec)  # before a rescue: it may die, or never return
+                    limited = rescue_fn is not None and outcome == "step_limit"
                     try:
-                        if rescue_fn is not None and outcome == "step_limit":
+                        if limited:
                             outcome = _rescue_room_state(bridge.policy_obs() or {}, visit_room)
                             if outcome is None:
                                 outcome = _rescue_room(env, bridge, c, rec, rescue_fn, record, visit_room,
@@ -1618,11 +1621,14 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                             if outcome == "input_lost":
                                 return INPUT_LOST
                     finally:
-                        if arm is not None and on_episode_end is not None:
-                            if record.get("rescued") and metrics is not None:
-                                record["room_hp_end"] = metrics.ledger.get("heroHealth")
-                                record["room_max_hp_end"] = metrics.ledger.get("heroMaxHealth")
-                            on_episode_end(record, rec)
+                        if limited and arm is not None and on_rescue_end is not None:
+                            # `metrics` stops with the scored fight.
+                            ledger = (env.metrics_message.data.get("info") or {}) if env.metrics_message else {}
+                            # A copy: `record` is a row of episodes.jsonl. Without a
+                            # rescue the room was over at the limit, or a stop came.
+                            on_rescue_end({"rescue_outcome": outcome, **record,
+                                           "room_hp_end": ledger.get("heroHealth"),
+                                           "room_max_hp_end": ledger.get("heroMaxHealth")}, rec)
                     if outcome in ("step_limit", "timeout"):
                         if not retry_truncated_visit():
                             break

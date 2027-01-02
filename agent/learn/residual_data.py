@@ -7,11 +7,10 @@ from tempfile import NamedTemporaryFile
 
 import numpy as np
 
-from .residual import FEATURE_SIZE, OPTIONS, State
+from .residual import FEATURE_SIZE, FEATURE_VERSION, OPTIONS, State
 from .residual_ppo import Transition
 
-SCHEMA_VERSION = 1
-FEATURE_VERSION = 3
+SCHEMA_VERSION = 2
 UNSENT_ACTION = (-1, -1, -1)
 
 
@@ -65,11 +64,21 @@ def save_rollout(path, decisions, metadata, final_features):
         )
 
 
-def load_rollouts(paths, *, usable_only=False):
+class Sequence(list):
+    """Transitions of one uninterrupted stretch, with who played it and how."""
+
+    def __init__(self, arm, mode):
+        super().__init__()
+        self.arm = arm
+        self.mode = mode
+
+
+def load_rollouts(paths, *, usable_only=True):
     """Return a list of transition sequences, split at each retry or pause.
 
     These are behaviour-policy records. The returned probabilities belong to
-    the archived policy, including the pure prior in collection mode.
+    the archived policy, including the pure prior in collection mode. Rooms
+    marked unusable (a pause, a stop, a fault) break off without a bootstrap.
     """
     rooms = []
     for path in paths:
@@ -86,7 +95,7 @@ def load_rollouts(paths, *, usable_only=False):
             for (segment, features, mask, threat, headings, option, continued,
                  log_prob, value, reward, sent, bootstrap) in zip(*columns, strict=True):
                 if segment != previous_segment:
-                    rooms.append([])
+                    rooms.append(Sequence(data["arm"].item(), data["mode"].item()))
                     previous_segment = segment
                 room = rooms[-1]
                 if continued:

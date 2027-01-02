@@ -27,6 +27,8 @@ SHOT_KINDS = tuple(sorted({weapon.kind for weapon in WEAPONS.values()}))
 SHOT_FIELDS = 6 + len(SHOT_KINDS)
 SHOT_COUNT = 4
 FEATURE_SIZE = OBSERVATION_SIZE + len(MOVEMENTS) + CALL + 1 + AIM_SECTORS + len(FLAGS) + SHOT_FIELDS * SHOT_COUNT + 8 + 3
+# Raise this whenever a feature means something else, also at the same width.
+FEATURE_VERSION = 4
 WALK_LENGTH = 3
 _THREAT_DISTANCE = 700
 _CLEARANCE_LIMIT = 400.0
@@ -118,8 +120,12 @@ class Features:
         position = unit_position(hero)
         current_view = raw.get("view")
         elapsed = max(0, raw.get("elapsed_frames", DEFAULT_FRAME_STEP))
-        raw = self.cues.apply(raw, elapsed * FRAME_SECONDS)
-        box = self.cues.box
+        # Before the first picture nobody can tell what is drawn. The cue view is
+        # then told that nothing is, so a pose already running starts at age 0
+        # when it first shows.
+        blind = picture(current_view) is None and not self.cues.pictured
+        raw = {**self.cues.apply({**raw, "hero": {}} if blind else raw, elapsed * FRAME_SECONDS), "hero": hero}
+        box = self.cues.box if self.cues.pictured else None
         screen = box
         shown = picture(current_view)
         if shown is not None:
@@ -137,7 +143,10 @@ class Features:
         for row in raw.get("magmaLandings") or ():
             point, age = unit_position(row), row.get("age", 0)
             if shown is not None and cue_in_view(screen, point) and 0 <= age < 8:
-                self.magma[point] = now + 8 - age
+                # The age of a landing he did not see is not his to know: such
+                # a pool may last its full time from now.
+                fresh = age <= elapsed * FRAME_SECONDS + 0.02
+                self.magma[point] = now + 8 - age if fresh else self.magma.get(point, now + 8)
         hud = visible_hud(raw)
         hp = hud.get("hp")
         if hp is not None:
@@ -152,7 +161,7 @@ class Features:
         for key in ("enemies", "traps", "breakables", "interactables", "beams"):
             visible[key] = [row for row in raw.get(key) or ()
                             if not row.get("lastSeen") and cue_in_view(box, unit_position(row))]
-        shots = nearest_units(hero, raw.get("shots") or ())
+        shots = nearest_units(hero, raw.get("shots") or ()) if self.cues.pictured else []
         candidates = [unit_position(row) for key in ("enemies", "traps")
                       for row in visible[key] if row.get("windup")]
         if shots:
@@ -273,10 +282,11 @@ class ResidualPolicy(nn.Module):
             log_probs, value = prior.log_softmax(dim=-1), self.critic(features).squeeze(-1)
         else:
             log_probs, value = self(features, prior)
+        if greedy:  # the behaviour policy takes its best option for certain
+            return int(log_probs.argmax()), 0.0, float(value)
         option = 0
         if state.mask.sum() > 1:
-            option = int(log_probs.argmax()) if greedy else int(
-                torch.multinomial(log_probs.exp().cpu(), 1, generator=generator))
+            option = int(torch.multinomial(log_probs.exp().cpu(), 1, generator=generator))
         return option, float(log_probs[option]), float(value)
 
 

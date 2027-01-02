@@ -10,6 +10,7 @@ from scripts import compare_cycles, run_agent
 from test_interruption_pause import SpeedBridge, rig  # noqa: F401
 
 
+@pytest.mark.parametrize("arm", [None, "teacher", "learner"])
 @pytest.mark.parametrize(
     "case, expected_outcome, expected_steps",
     [
@@ -26,7 +27,7 @@ from test_interruption_pause import SpeedBridge, rig  # noqa: F401
         ("heuristic_two_rooms", None, 0),
     ],
 )
-def test_step_limit_rescue(rig, monkeypatch, tmp_path, case, expected_outcome, expected_steps):
+def test_step_limit_rescue(rig, monkeypatch, tmp_path, case, expected_outcome, expected_steps, arm):
     class Bridge(SpeedBridge):
         latest_obs = SimpleNamespace(frame=1, data={}, t=0.0)
         depth = 1
@@ -100,11 +101,17 @@ def test_step_limit_rescue(rig, monkeypatch, tmp_path, case, expected_outcome, e
         # The callback can read the scored row before any rescue input.
         saved = json.loads((recorder.dir / "episodes.jsonl").read_text().splitlines()[-1])
         assert saved == record
+        assert "rescue_outcome" not in record
         callbacks.append((record["episode"], record["outcome"], record["return"]))
         if case == "heuristic_retry_stop":
             rig.stop.touch()
 
-    seeds, callbacks, rescue_steps = [], [], []
+    def on_rescue(record, _):
+        assert callbacks[-1][0] == record["episode"]  # its scored part is in the archive already
+        after_rescue.append((record["rescued"], record["rescue_outcome"]))
+
+    seeds, callbacks, rescue_steps, after_rescue = [], [], [], []
+    arms = {"arm_for_visit": lambda *_: arm, "on_rescue_end": on_rescue} if arm else {}
     bridge = Bridge()
     backend = rig.backend
     backend.retarget = lambda wid: None
@@ -132,11 +139,13 @@ def test_step_limit_rescue(rig, monkeypatch, tmp_path, case, expected_outcome, e
     rescue_fn = run_agent.policy_episode(policy) if rescued else None
     if case == "heuristic_retry_stop":
         with pytest.raises(InputStopped, match="Stop file"):
-            run_agent._loop(rig.args, bridge, recorder, CombatConfig(max_steps=2), learned_episode, on_end)
+            run_agent._loop(rig.args, bridge, recorder, CombatConfig(max_steps=2), learned_episode, on_end, **arms)
         assert seeds == [1] and len(callbacks) == 1
         return
     status = run_agent._loop(rig.args, bridge, recorder, CombatConfig(max_steps=2),
-                              learned_episode, on_end, rescue_fn=rescue_fn)
+                              learned_episode, on_end, rescue_fn=rescue_fn, **arms)
+    rescues = (2 if retries else 1) if rescued else 0
+    assert after_rescue == ([(True, expected_outcome)] * rescues if arm else [])
     assert status == (run_agent.INPUT_LOST if case == "input_lost" else 0)
     assert macros[-1].use_special is True  # boons are ranked for the run's own setting
     if case == "heuristic_retry_timeout":

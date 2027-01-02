@@ -118,7 +118,9 @@ class ResidualRun:
             self.visit_data = []
             self.retry_count = 0
             self.segment = 0
-            self.rescued = False
+            self.rescued = self.rescue_finished = False
+            self.rescue_outcome = ""
+            self.rescue_hp = (np.nan, np.nan)
             self.hp_start = self.hp_end = (np.nan, np.nan)
             self.final_features = np.full(FEATURE_SIZE, np.nan, dtype=np.float32)
             self.visit_usable = True
@@ -263,20 +265,21 @@ class ResidualRun:
         usable = self.valid and not self.failed and not record.get("interrupted") and outcome in (
             "cleared", "dead", "step_limit")
         self.visit_usable &= usable
-        self.rescued |= bool(record.get("rescued"))
-        if record.get("room_hp_end") is not None:
-            self.hp_end = record["room_hp_end"], record.get("room_max_hp_end") or self.hp_end[1]
         if record.get("clip"):
             self.clips.add(record["clip"])
         if self.visit_data and self.last_raw is not None and not self.failed:
             try:
                 final = self.features.encode(self.last_raw, self.teacher, self.proposal)
                 self.final_features = final.features
-                if self.current is not None and outcome == "step_limit":
+                if outcome == "step_limit":
+                    # The teacher's rooms are cut at the limit too, and the
+                    # archive is read by fits that use both arms.
                     bootstrap = self.trainer.policy.value(final.features) - 3
                     if not math.isfinite(bootstrap):
                         raise FloatingPointError("Non-finite step-limit value")
-                    self.current.bootstrap = self.visit_data[-1].bootstrap = bootstrap
+                    self.visit_data[-1].bootstrap = bootstrap
+                    if self.current is not None:
+                        self.current.bootstrap = bootstrap
             except Exception as error:
                 self._fallback(error)
         if self.visit_data:
@@ -294,21 +297,50 @@ class ResidualRun:
             try:
                 if self.arm_name == "learner" and usable:
                     self.trainer.add_room([row for row in self.rows if row.steps])
-                if outcome in ("cleared", "dead") or record.get("rescue_finished"):
-                    metrics = self.trainer.update_ready()
-                    if metrics:
-                        path = recorder.dir / "checkpoints" / f"update_{metrics['update']:06d}.pt"
-                        save_checkpoint(path, self.trainer)
-                        self._log({"kind": "update", "episode": record["episode"], **metrics})
+                if outcome in ("cleared", "dead"):
+                    self._update(record)
+            except Exception as error:
+                self._drop_training(error, record)
+
+    def _update(self, record):
+        metrics = self.trainer.update_ready()
+        if metrics:
+            path = self.recorder.dir / "checkpoints" / f"update_{metrics['update']:06d}.pt"
+            save_checkpoint(path, self.trainer)
+            self._log({"kind": "update", "episode": record["episode"], **metrics})
+
+    def _drop_training(self, error, record):
+        self._fallback(error)
+        self.trainer.rooms.clear()
+        self.trainer.choices = self.trainer.steps = 0
+        if self.visit_data:
+            try:
+                self._save_rollout(record)
+            except Exception:
+                pass
+
+    def rescue_end(self, record, recorder):
+        """Add how the room went on after a step limit. `episode_end` has
+        scored and archived the learner's part before this; the rescue's own
+        gains and losses stay out of it."""
+        self.recorder = recorder
+        self.rescued |= bool(record.get("rescued"))
+        self.rescue_finished = bool(record.get("rescue_finished"))
+        outcome = record.get("rescue_outcome")
+        self.rescue_outcome = "stopped" if outcome in (None, "step_limit") and not self.rescued else outcome
+        hp, maximum = record.get("room_hp_end"), record.get("room_max_hp_end")
+        self.rescue_hp = np.nan if hp is None else hp, np.nan if maximum is None else maximum
+        if self.visit_data:
+            try:
+                self._save_rollout(record)
             except Exception as error:
                 self._fallback(error)
-                self.trainer.rooms.clear()
-                self.trainer.choices = self.trainer.steps = 0
-                if self.visit_data:
-                    try:
-                        self._save_rollout(record)
-                    except Exception:
-                        pass
+        if (not self.evaluate and not self.collect and not self.failed
+                and self.rescue_outcome in ("cleared", "dead")):
+            try:
+                self._update(record)
+            except Exception as error:
+                self._drop_training(error, record)
 
     def finish(self):
         if self.recorder is None:
@@ -333,7 +365,9 @@ class ResidualRun:
             "usable": self.visit_usable and not self.failed, "arm": "fallback" if self.failed else self.arm_name,
             "room": room, "depth": -1 if depth is None else depth, "region": room.partition("_")[0],
             "visit": self.visit_index, "retry": self.retry_count, "outcome": record["outcome"],
-            "rescued": self.rescued, "rescue_finished": bool(record.get("rescue_finished")),
+            "rescued": self.rescued, "rescue_finished": self.rescue_finished,
+            "rescue_outcome": self.rescue_outcome,
+            "rescue_hp_end": self.rescue_hp[0], "rescue_max_hp_end": self.rescue_hp[1],
             "hp_start": self.hp_start[0], "max_hp_start": self.hp_start[1],
             "hp_end": self.hp_end[0], "max_hp_end": self.hp_end[1],
             "gamma": self.trainer.config.gamma, "keep": self.keep, "checkpoint": self.checkpoint,
