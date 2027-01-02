@@ -188,7 +188,7 @@ def overlay_response(screens) -> str:
 SWORD_ARMS = ("tap", "weave")  # handoff 218
 
 
-def policy_episode(policy, *, prepare_geometry=None, sword_trial=None):
+def policy_episode(policy, *, prepare_geometry=None, sword_trial=None, correction=None):
     """Default combat episode: step the env with a policy acting on raw_obs.
 
     An episode function receives (env, obs, info, after_step) right after
@@ -221,10 +221,12 @@ def policy_episode(policy, *, prepare_geometry=None, sword_trial=None):
             configure_bank_pulses(getattr(env, "bank_pulse_guard", None))
         if prepare_geometry is not None:
             prepare_geometry(info["raw_obs"])
+        if correction is not None:
+            correction.begin(env, info["raw_obs"], info["arm"], info.get("episode"))
         total, steps, reroutes, paused = 0.0, 0, 0, 0
         try:
             while True:
-                action = policy.act(info["raw_obs"])
+                proposed = action = policy.act(info["raw_obs"])
                 env.escape_reason = getattr(policy, "escape_reason", None)
                 if getattr(policy, "stuck_recovery", False):
                     # Same route reset a room retry gets from env.reset.
@@ -242,7 +244,15 @@ def policy_episode(policy, *, prepare_geometry=None, sword_trial=None):
                 env.guarded_spawn_wait = bool(getattr(policy, "guarded_spawn_wait", False))
                 env.wading = getattr(policy, "wading", 0)
                 env.spawn_wait_ranged_clear = getattr(policy, "spawn_wait_ranged_clear", None)
+                if correction is not None:
+                    action, direct_walk = correction.choose(info["raw_obs"], policy, proposed)
+                    if action[1] != proposed[1]:
+                        env.cast_aim = None
+                    if direct_walk:
+                        env.navigation_paused = True
                 obs, r, term, trunc, info = env.step(action)
+                if correction is not None:
+                    r = correction.observe(env, info, r)
                 reroutes += bool(info.get("rerouted"))
                 paused += env.navigation_paused
                 info["navigation"] = {"rerouted_steps": reroutes, "paused_steps": paused}
@@ -253,8 +263,11 @@ def policy_episode(policy, *, prepare_geometry=None, sword_trial=None):
                 if note is not None and applied is not None:
                     note(applied[0])
                 note = getattr(policy, "note_applied_button", None)
-                if note is not None and applied is not None and int(applied[1]) != int(action[1]):
-                    note(applied[1])
+                if note is not None and applied is not None and int(applied[1]) != int(proposed[1]):
+                    if correction is not None and int(action[1]) != int(proposed[1]):
+                        note(applied[1], learner_override=True)
+                    else:
+                        note(applied[1])
                 after_step(info)
                 total += r
                 steps += 1
@@ -293,7 +306,8 @@ def add_pause_arguments(parser):
 
 
 def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
-         extra_meta=None, extra_configs=None, on_episode_end=None, require_clips: bool = False) -> int:
+         extra_meta=None, extra_configs=None, on_episode_end=None, require_clips: bool = False,
+         correction=None, reward_config=None, prepare_run=None) -> int:
     """Macro loop. Callers (eval, PPO) may inject a policy or a whole
     episode function, extra run metadata/configs, and a per-episode callback
     on_episode_end(record, recorder). Defaults reproduce the heuristic run."""
@@ -329,12 +343,14 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
     p.add_argument("--weapon", choices=WEAPON_NAMES, default=SWORD,
                    help="weapon in hand for every escape; the sword if it cannot be had (default: SwordWeapon)")
     a = p.parse_args(argv)
+    if prepare_run is not None:
+        extra_meta = {**(extra_meta or {}), **prepare_run(a)}
 
     bridge = LogTailBridge()
     if bridge.policy_obs() is None:
         raise SystemExit("no observations: start scripts.run_game --obs-every 1 first")
     combat_cfg = CombatConfig(reset_timeout=5.0, game_speed=a.speed,
-                              reward=RewardConfig(whiff_penalty=a.whiff_penalty, neutral_hp_penalty=a.trap_penalty,
+                              reward=reward_config or RewardConfig(whiff_penalty=a.whiff_penalty, neutral_hp_penalty=a.trap_penalty,
                                                   revive_penalty=a.revive_penalty,
                                                   last_revive_penalty=a.last_revive_penalty,
                                                   dash_penalty=a.dash_penalty))
@@ -357,22 +373,29 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
         policy = UnstickPolicy(HeuristicPolicy(policy_cfg), UnstickConfig())
         policy_name = "heuristic+unstick"
         configs = {"policy": asdict(policy_cfg), "unstick": asdict(UnstickConfig())}
-        rescue_fn = None
+        rescue_fn = (policy_episode(UnstickPolicy(HeuristicPolicy(policy_cfg), UnstickConfig()))
+                     if correction is not None else None)
+        if correction is not None:
+            policy_name = "residual-ppo"
     else:
         rescue_fn = policy_episode(UnstickPolicy(HeuristicPolicy(policy_cfg), UnstickConfig()))
         configs = {"rescue": {"policy": asdict(policy_cfg), "unstick": asdict(UnstickConfig())}}
     if episode_fn is None:
         episode_fn = policy_episode(policy, prepare_geometry=prepare_geometry if freeze_geometry else None,
-                                    sword_trial=a.seed if a.sword_trial and policy_name == "heuristic+unstick" else None)
+                                    sword_trial=a.seed if a.sword_trial and policy_name == "heuristic+unstick" else None,
+                                    correction=correction)
     configs = {"combat": asdict(combat_cfg), **configs, **(extra_configs or {})}
     rec = RunRecorder(a.name, args={**vars(a), "policy": policy_name or "custom", **(extra_meta or {})},
                       configs=configs, seed=a.seed, bridge_log=str(bridge.path), clips=not a.no_clips)
+    if correction is not None:
+        correction.recorder = rec
     rec.require_clips = require_clips and not a.no_clips  # evaluation and PPO, from the start (review)
     print("run dir", rec.dir, flush=True)
 
     walking: dict = {}
     try:
-        status = _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking, rescue_fn=rescue_fn)
+        options = {"arm_for_visit": correction.arm, "on_rescue_end": correction.rescue_end} if correction is not None else {}
+        status = _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking, rescue_fn=rescue_fn, **options)
     except ClipError as e:
         # A broken room clip in a run that requires clips: stop, clean up,
         # and report it as such (review: it escaped as an exception).
@@ -699,6 +722,8 @@ def _rescue_room(env, bridge, controller, recorder, rescue_fn, record, visit_roo
                 pause_for_override(error, episode=record["episode"], room=visit_room[0], phase="rescue")
     finally:
         controller.release_all()
+        if "rescue_finished" in record:
+            record["rescue_finished"] = outcome == "cleared"
         recorder.record_rescue(record, outcome)
         _run_log(recorder, "rescues", event="rescue", episode=record["episode"], room=visit_room[0],
                  depth=visit_room[1], outcome=outcome, steps=steps, input_error=input_error)
@@ -708,7 +733,7 @@ def _rescue_room(env, bridge, controller, recorder, rescue_fn, record, visit_roo
 
 
 def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict | None = None, *,
-          rescue_fn=None) -> int:
+          rescue_fn=None, arm_for_visit=None, on_rescue_end=None) -> int:
     # A macOS "Hades quit unexpectedly" report window sits above the game and
     # swallows mouse clicks aimed at it (seen in run clips 2026-11-26).
     subprocess.run(["pkill", "-x", "Problem Reporter"], capture_output=True)
@@ -1455,6 +1480,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                 if room.get("combat"):
                     episode += 1
                     rec.start_episode(episode)
+                    arm = arm_for_visit(visit_started, room.get("name")) if arm_for_visit is not None else None
                     pause_start = pause.total_s
                     pause_count = pause.count
                     metrics = None
@@ -1463,18 +1489,21 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     initial = {}
                     active_reset_timeout = False
 
-                    def record_episode():
+                    def record_episode(aborted=None):
                         interrupted = pause.count != pause_count
-                        return_value = None if interrupted else round(total, 3)
+                        return_value = None if interrupted or total is None else round(total, 3)
                         raw = info["raw_obs"] if info is not None else bridge.policy_obs() or {}
                         record = {"episode": episode, "room": room.get("name"), "depth": room.get("depth"),
-                                  "outcome": "interrupted" if info is None else info["outcome"],
+                                  "outcome": aborted or ("interrupted" if info is None else info["outcome"]),
                                   "return": return_value, "steps": None if interrupted else steps,
                                   # Measurement only: the HUD hides when combat ends.
                                   "hp_end": metrics.ledger.get("heroHealth") if metrics is not None else None,
                                   "max_hp": ((metrics.ledger.get("heroMaxHealth") if metrics is not None else None)
                                              or (raw.get("hero") or {}).get("maxHp")),
-                                  "navigation": None if interrupted else info.get("navigation"),
+                                  "navigation": None if interrupted or info is None else info.get("navigation"),
+                                  **({"arm": arm_for_visit(visit_started, room.get("name")),
+                                      "rescued": False, "rescue_finished": False}
+                                     if arm is not None else {}),
                                   **({"sword_arm": initial["sword_arm"]} if "sword_arm" in initial else {}),
                                   **(metrics.as_dict() if metrics is not None else {}),
                                   "time": datetime.now(timezone.utc).isoformat()}
@@ -1523,6 +1552,9 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                 if metrics is None:
                                     metrics = EpisodeMetrics(env.metrics_message, env.metrics_enemy_progress())
                                 initial["retry_room"] = bool(visit_truncations or pause.count != pause_count)
+                                if arm is not None:
+                                    initial["arm"] = arm
+                                    initial["episode"] = episode
                                 info, total, steps = episode_fn(env, obs, initial, after_step)
                             except InputOverride as error:
                                 pause_for_override(error, episode=episode, room=room.get("name"))
@@ -1535,8 +1567,14 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                 # fresh observation. The old rollout crossed a gap.
                                 continue
                             break
-                    except (KeyboardInterrupt, OSError, RuntimeError):
-                        if pause.count != pause_count:
+                    except (KeyboardInterrupt, OSError, RuntimeError) as error:
+                        if arm is not None and metrics is not None:
+                            c.release_all()
+                            stopped = isinstance(error, (InputStopped, KeyboardInterrupt))
+                            record = record_episode("stopped" if stopped else "interrupted")
+                            if on_episode_end is not None:
+                                on_episode_end(record, rec)
+                        elif pause.count != pause_count:
                             record_episode()
                         raise
                     finally:
@@ -1553,11 +1591,13 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     record = record_episode()
                     print("episode", record, flush=True)
                     if record["outcome"] == "input_lost":
+                        if arm is not None and on_episode_end is not None:
+                            on_episode_end(record, rec)  # archive the failed input segment without training
                         print(info["input_error"] + "; stopping the agent run", flush=True)
                         return INPUT_LOST
                     # A pause invalidates the whole PPO episode, including any
                     # fresh segment collected after resuming.
-                    if on_episode_end is not None and not record.get("interrupted"):
+                    if on_episode_end is not None and arm is None and not record.get("interrupted"):
                         on_episode_end(record, rec)
                     if a.max_episodes and episode >= a.max_episodes:
                         # Finish this room (reward, door) so its clip is whole,
@@ -1568,14 +1608,27 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     if budget_room is not None and visit_room == budget_room:
                         budget_fought = True  # this room has had its fight: a further one stops the run
                     outcome = record["outcome"]
-                    if rescue_fn is not None and outcome == "step_limit":
-                        outcome = _rescue_room_state(bridge.policy_obs() or {}, visit_room)
-                        if outcome is None:
-                            outcome = _rescue_room(env, bridge, c, rec, rescue_fn, record, visit_room,
-                                                   a.seed + episode, step_limit(combat_cfg, room),
-                                                   guard_step, pause_for_override, retry_room=bool(visit_truncations))
-                        if outcome == "input_lost":
-                            return INPUT_LOST
+                    if arm is not None and on_episode_end is not None:
+                        on_episode_end(record, rec)  # before a rescue: it may die, or never return
+                    limited = rescue_fn is not None and outcome == "step_limit"
+                    try:
+                        if limited:
+                            outcome = _rescue_room_state(bridge.policy_obs() or {}, visit_room)
+                            if outcome is None:
+                                outcome = _rescue_room(env, bridge, c, rec, rescue_fn, record, visit_room,
+                                                       a.seed + episode, step_limit(combat_cfg, room),
+                                                       guard_step, pause_for_override, retry_room=bool(visit_truncations))
+                            if outcome == "input_lost":
+                                return INPUT_LOST
+                    finally:
+                        if limited and arm is not None and on_rescue_end is not None:
+                            # `metrics` stops with the scored fight.
+                            ledger = (env.metrics_message.data.get("info") or {}) if env.metrics_message else {}
+                            # A copy: `record` is a row of episodes.jsonl. Without a
+                            # rescue the room was over at the limit, or a stop came.
+                            on_rescue_end({"rescue_outcome": outcome, **record,
+                                           "room_hp_end": ledger.get("heroHealth"),
+                                           "room_max_hp_end": ledger.get("heroMaxHealth")}, rec)
                     if outcome in ("step_limit", "timeout"):
                         if not retry_truncated_visit():
                             break
