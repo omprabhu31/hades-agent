@@ -9,7 +9,7 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
-from .residual import FEATURE_SIZE, OPTIONS, ResidualPolicy, State, prior_logits
+from .residual import FEATURE_SIZE, FEATURE_VERSION, OPTIONS, ResidualPolicy, State, prior_logits
 
 _VERSION = 2
 
@@ -223,7 +223,8 @@ def _unpack(row):
 
 def save_checkpoint(path: Path, trainer: ResidualTrainer):
     """A full checkpoint also exposes the critic weights to the offline trainer."""
-    payload = {"version": _VERSION, "feature_size": FEATURE_SIZE, "config": asdict(trainer.config),
+    payload = {"version": _VERSION, "feature_size": FEATURE_SIZE,
+               "feature_version": FEATURE_VERSION, "config": asdict(trainer.config),
                "policy": trainer.policy.state_dict(), "critic": trainer.policy.critic.state_dict(),
                "optimizer": trainer.optimizer.state_dict(), "updates": trainer.updates,
                "sampling": trainer.sampling.get_state(), "shuffle": trainer.shuffle.get_state(),
@@ -241,7 +242,8 @@ def save_checkpoint(path: Path, trainer: ResidualTrainer):
 
 def _load(path):
     payload = torch.load(path, map_location="cpu", weights_only=True)
-    if payload.get("version") != _VERSION or payload.get("feature_size") != FEATURE_SIZE:
+    if (payload.get("version") != _VERSION or payload.get("feature_size") != FEATURE_SIZE
+            or payload.get("feature_version") != FEATURE_VERSION):
         raise ValueError(f"Incompatible residual checkpoint {path}")
     return payload
 

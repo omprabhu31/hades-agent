@@ -16,8 +16,11 @@ from agent.learn.residual_ppo import (
 from agent.macro.planner import RoomGrid
 
 
+CAMERA = {"x": 0, "y": 0, "halfWidth": 960, "halfHeight": 540}
+
+
 def raw(**kwargs):
-    return {"hero": {"x": 0, "y": 0, "hp": 100, "maxHp": 100},
+    return {"hero": {"x": 0, "y": 0, "hp": 100, "maxHp": 100}, "view": CAMERA,
             "room": {"name": "A_Test", "combat": True}, **kwargs}
 
 
@@ -277,6 +280,15 @@ def test_offline_critic_checkpoint_leaves_actor_initialised(tmp_path):
     load_critic(checkpoint, new)
     assert new.critic(torch.zeros(FEATURE_SIZE)).item() > before
     assert all(torch.equal(a, b) for a, b in zip(actor, trainer.policy.actor.parameters(), strict=True))
+
+
+def test_critic_of_other_features_is_refused(tmp_path):
+    path = tmp_path / "critic.pt"
+    save_checkpoint(path, ResidualTrainer(ResidualPolicy()))
+    payload = torch.load(path, weights_only=True)
+    torch.save({**payload, "feature_version": payload["feature_version"] - 1}, path)
+    with pytest.raises(ValueError, match="Incompatible"):
+        load_critic(path, ResidualPolicy())
 
 
 def test_ppo_learns_a_better_option_in_fake_combat():
@@ -620,8 +632,8 @@ def test_fallback_archives_prior_decisions(monkeypatch, tmp_path):
     with np.load(path) as data:
         assert data["arm"].item() == "fallback" and not data["usable"].item()
         assert data["outcome"].item() == "stopped"
-    assert len(load_rollouts([path])) == 1
-    assert load_rollouts([path], usable_only=True) == []
+    assert len(load_rollouts([path], usable_only=False)) == 1
+    assert load_rollouts([path]) == []
 
 
 def test_cue_view_tracks_unseen_pose_before_filtering_rows():
@@ -637,3 +649,94 @@ def test_cue_view_tracks_unseen_pose_before_filtering_rows():
         expected = plain.encode(obs, index * 2)
     assert masked.threat
     assert masked.features[CUE_START:len(expected)] == pytest.approx(expected[CUE_START:])
+
+
+def test_nothing_counts_as_a_threat_before_the_first_picture():
+    from agent.env.observations import CUE_START
+
+    shot = {"kind": "dart", "x": 40, "y": 0, "direction": 90, "age": .2}
+    row = {"id": 7, "x": 300, "y": 0, "windup": {"name": "attack", "ago": .5}}
+    feature = Features()
+    blind = feature.encode(raw(view=None, enemies=[row], shots=[shot]), SimpleNamespace(), [0, ATTACK, 0])
+    empty = Features().encode(raw(view=None), SimpleNamespace(), [0, ATTACK, 0])
+    assert not blind.threat and blind.mask.sum() == 1
+    assert np.array_equal(blind.features, empty.features)
+    # The pose is first seen now, so its age is counted from here.
+    row = {**row, "windup": {"name": "attack", "ago": .6}}
+    first = feature.encode(raw(enemies=[row], elapsed_frames=6), SimpleNamespace(), [0, ATTACK, 0])
+    assert first.threat and first.mask[5]
+    history = Features()
+    history.encode(raw(view=None), SimpleNamespace(), [0, ATTACK, 0])
+    fresh = {**row, "windup": {"name": "attack", "ago": 0}}
+    seen = history.encode(raw(enemies=[fresh], elapsed_frames=6), SimpleNamespace(), [0, ATTACK, 0])
+    assert first.features[CUE_START:] == pytest.approx(seen.features[CUE_START:])
+    # A later camera move keeps the stricter box round the last picture.
+    moving = feature.encode(raw(view=None, enemies=[row], elapsed_frames=6), SimpleNamespace(), [0, ATTACK, 0])
+    assert moving.threat
+
+
+def test_unseen_landing_does_not_give_away_when_its_pool_ends():
+    from agent.env.observations import FRAME_SECONDS
+
+    feature = Features()
+    feature.encode(raw(view={**CAMERA, "x": 3000}), SimpleNamespace(), [0, IDLE, 0])
+    pool = {"x": 100, "y": 0, "age": 3}
+    feature.encode(raw(elapsed_frames=6, magmaLandings=[pool]), SimpleNamespace(), [0, IDLE, 0])
+    expires = feature.magma[100, 0]
+    assert expires == pytest.approx(feature.frame * FRAME_SECONDS + 8)
+    feature.encode(raw(elapsed_frames=6, magmaLandings=[{**pool, "age": 3.1}]), SimpleNamespace(), [0, IDLE, 0])
+    assert feature.magma[100, 0] == expires
+    feature.encode(raw(elapsed_frames=6, magmaLandings=[{"x": 50, "y": 0, "age": .05}]),
+                   SimpleNamespace(), [0, IDLE, 0])
+    assert feature.magma[50, 0] == pytest.approx(feature.frame * FRAME_SECONDS + 7.95)
+
+
+@pytest.mark.parametrize("arm", ["teacher", "learner"])
+def test_step_limit_is_archived_before_and_after_the_rescue(monkeypatch, tmp_path, arm):
+    from agent.learn.residual_data import load_rollouts
+
+    session = ResidualRun(ResidualTrainer(ResidualPolicy()), collect=True)
+    monkeypatch.setattr(session.trainer.policy, "value", lambda _: 7.0)
+    session.arm(1)
+    env, recorder = FakeEnv([]), SimpleNamespace(dir=tmp_path)
+    session.begin(env, raw(), arm, 1)
+    session.choose(raw(), FakeTeacher(), np.array([0, IDLE, 0]))
+    session.observe(env, {"raw_obs": raw(), "outcome": "step_limit", "applied_action": [0, IDLE, 0]}, 0)
+    record = {"outcome": "step_limit", "episode": 1, "rescued": False, "rescue_finished": False}
+    session.episode_end(record, recorder)
+    path = tmp_path / "rollouts" / "room_0001.npz"
+    with np.load(path) as data:
+        before = {key: data[key] for key in data.files}
+    assert before["rescue_outcome"] == "" and not before["rescued"] and np.isnan(before["rescue_hp_end"])
+    session.rescue_end({**record, "rescued": True, "rescue_outcome": "dead", "room_hp_end": 0,
+                        "room_max_hp_end": 100}, recorder)
+    with np.load(path) as data:
+        assert data["outcome"] == "step_limit" and data["rescue_outcome"] == "dead"
+        assert data["rescued"] and not data["rescue_finished"] and data["rescue_hp_end"] == 0
+        assert data["hp_end"] == before["hp_end"] == 100
+        assert np.array_equal(data["reward"], before["reward"])
+    room, = load_rollouts([path], usable_only=True)
+    assert room[-1].bootstrap == 4 and room.arm == arm and room.mode == "collect"
+    journal = (tmp_path / "decisions.jsonl").read_text().splitlines()
+    assert len(journal) == 1
+
+
+def test_online_update_waits_for_the_rescue(monkeypatch, tmp_path):
+    session = ResidualRun(ResidualTrainer(ResidualPolicy()))
+    calls = []
+    monkeypatch.setattr(session.trainer, "update_ready", lambda: calls.append(1))
+    session.arm(1)
+    env, recorder = FakeEnv([]), SimpleNamespace(dir=tmp_path)
+    session.begin(env, raw(), "learner", 1)
+    session.choose(raw(), FakeTeacher(), np.array([0, IDLE, 0]))
+    session.observe(env, {"raw_obs": raw(), "outcome": "step_limit", "applied_action": [0, IDLE, 0]}, 0)
+    record = {"outcome": "step_limit", "episode": 1}
+    session.episode_end(record, recorder)
+    assert not calls and len(session.trainer.rooms) == 1
+    session.rescue_end({**record, "rescued": True, "rescue_outcome": "cleared", "rescue_finished": True}, recorder)
+    assert len(calls) == 1 and len(session.trainer.rooms) == 1
+
+
+def test_greedy_choice_is_logged_as_certain():
+    option, log_prob, _ = ResidualPolicy().decide(sample_state(5), torch.Generator(), greedy=True)
+    assert option == 0 and log_prob == 0

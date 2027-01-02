@@ -124,3 +124,13 @@ All Python commands used the shared lock wrapper with closed stdin. Pytest ran w
 - `runtime/analysis/428/decision_time.py` measured 332 archived decisions. The additional wall time was 0.535 ms mean, 1.731 ms p95 and 2.480 ms maximum. `-m pyflakes scripts agent` and `git diff --check` passed.
 
 Live collection, pooling across sessions and a subsequent off-policy fit remain unverified.
+
+## Third reviews of 9259cd69 and the lead's fixes (2 January 2027)
+Claude: "merge". Codex: "merge after fixes". Scripts: `runtime/analysis/428/review3-codex/`, `review3-claude/`. All taken by the lead, with tests, not reviewed again:
+
+1. **Before the first picture of a visit nothing counts as seen** (Codex 1). The learner's features, threat and mask use no world row until the bridge has sent a picture; a pose already running then starts at age 0 when it first shows. The teacher's path is unchanged.
+2. **The archive is written before a rescue and completed after it** (Codex 2, Claude 2): `episode_end` scores and saves the learner's part, `rescue_end` adds `rescue_outcome`, `rescue_hp_end` and `rescue_max_hp_end`. The HP is read from the live message; the earlier code read the HP of before the rescue. An online update waits until the rescue is over.
+3. **The step limit's bootstrap is stored for the teacher's rooms too** (Codex 3, Claude 1).
+4. **The best option under `--evaluate` is logged with probability 1**, and the loader's sequences carry `arm` and `mode` (Codex 4).
+5. **Checkpoints hold the feature version**, so a critic fitted on other features is refused (Claude 3). Feature version 4, archive schema 2. `load_rollouts` leaves out unusable rooms unless asked.
+6. The age of a magma pool whose landing was not seen is no longer used (Codex's probe): it may last its full time from first sight.
