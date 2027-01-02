@@ -264,7 +264,10 @@ def policy_episode(policy, *, prepare_geometry=None, sword_trial=None, correctio
                     note(applied[0])
                 note = getattr(policy, "note_applied_button", None)
                 if note is not None and applied is not None and int(applied[1]) != int(proposed[1]):
-                    note(applied[1])
+                    if correction is not None and int(action[1]) != int(proposed[1]):
+                        note(applied[1], learner_override=True)
+                    else:
+                        note(applied[1])
                 after_step(info)
                 total += r
                 steps += 1
@@ -1486,18 +1489,18 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     initial = {}
                     active_reset_timeout = False
 
-                    def record_episode():
+                    def record_episode(aborted=None):
                         interrupted = pause.count != pause_count
-                        return_value = None if interrupted else round(total, 3)
+                        return_value = None if interrupted or total is None else round(total, 3)
                         raw = info["raw_obs"] if info is not None else bridge.policy_obs() or {}
                         record = {"episode": episode, "room": room.get("name"), "depth": room.get("depth"),
-                                  "outcome": "interrupted" if info is None else info["outcome"],
+                                  "outcome": aborted or ("interrupted" if info is None else info["outcome"]),
                                   "return": return_value, "steps": None if interrupted else steps,
                                   # Measurement only: the HUD hides when combat ends.
                                   "hp_end": metrics.ledger.get("heroHealth") if metrics is not None else None,
                                   "max_hp": ((metrics.ledger.get("heroMaxHealth") if metrics is not None else None)
                                              or (raw.get("hero") or {}).get("maxHp")),
-                                  "navigation": None if interrupted else info.get("navigation"),
+                                  "navigation": None if interrupted or info is None else info.get("navigation"),
                                   **({"arm": arm_for_visit(visit_started, room.get("name")),
                                       "rescued": False, "rescue_finished": False}
                                      if arm is not None else {}),
@@ -1523,9 +1526,6 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
 
                     def after_step(step):
                         metrics.update(env.metrics_message)
-                        if "decision" in step:
-                            _run_log(rec, "decisions", episode=episode,
-                                     arm=arm_for_visit(visit_started, room.get("name")), **step["decision"])
                         guard_step(step)
 
                     try:
@@ -1567,8 +1567,14 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                                 # fresh observation. The old rollout crossed a gap.
                                 continue
                             break
-                    except (KeyboardInterrupt, OSError, RuntimeError):
-                        if pause.count != pause_count:
+                    except (KeyboardInterrupt, OSError, RuntimeError) as error:
+                        if arm is not None and metrics is not None:
+                            c.release_all()
+                            stopped = isinstance(error, (InputStopped, KeyboardInterrupt))
+                            record = record_episode("stopped" if stopped else "interrupted")
+                            if on_episode_end is not None:
+                                on_episode_end(record, rec)
+                        elif pause.count != pause_count:
                             record_episode()
                         raise
                     finally:
@@ -1591,7 +1597,7 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                         return INPUT_LOST
                     # A pause invalidates the whole PPO episode, including any
                     # fresh segment collected after resuming.
-                    if on_episode_end is not None and (arm is not None or not record.get("interrupted")):
+                    if on_episode_end is not None and arm is None and not record.get("interrupted"):
                         on_episode_end(record, rec)
                     if a.max_episodes and episode >= a.max_episodes:
                         # Finish this room (reward, door) so its clip is whole,
@@ -1602,14 +1608,21 @@ def _loop(a, bridge, rec, combat_cfg, episode_fn, on_episode_end, walking: dict 
                     if budget_room is not None and visit_room == budget_room:
                         budget_fought = True  # this room has had its fight: a further one stops the run
                     outcome = record["outcome"]
-                    if rescue_fn is not None and outcome == "step_limit":
-                        outcome = _rescue_room_state(bridge.policy_obs() or {}, visit_room)
-                        if outcome is None:
-                            outcome = _rescue_room(env, bridge, c, rec, rescue_fn, record, visit_room,
-                                                   a.seed + episode, step_limit(combat_cfg, room),
-                                                   guard_step, pause_for_override, retry_room=bool(visit_truncations))
-                        if outcome == "input_lost":
-                            return INPUT_LOST
+                    try:
+                        if rescue_fn is not None and outcome == "step_limit":
+                            outcome = _rescue_room_state(bridge.policy_obs() or {}, visit_room)
+                            if outcome is None:
+                                outcome = _rescue_room(env, bridge, c, rec, rescue_fn, record, visit_room,
+                                                       a.seed + episode, step_limit(combat_cfg, room),
+                                                       guard_step, pause_for_override, retry_room=bool(visit_truncations))
+                            if outcome == "input_lost":
+                                return INPUT_LOST
+                    finally:
+                        if arm is not None and on_episode_end is not None:
+                            if record.get("rescued") and metrics is not None:
+                                record["room_hp_end"] = metrics.ledger.get("heroHealth")
+                                record["room_max_hp_end"] = metrics.ledger.get("heroMaxHealth")
+                            on_episode_end(record, rec)
                     if outcome in ("step_limit", "timeout"):
                         if not retry_truncated_visit():
                             break

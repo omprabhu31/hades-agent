@@ -325,3 +325,81 @@ def test_residual_cli_records_arm_and_resumes_frozen_evaluation(tmp_path, macro_
     evaluation, = set((tmp_path / "runs").iterdir()) - {run}
     assert all(row["arm"] == "teacher" for row in read_rows(evaluation / "episodes.jsonl"))
     assert not (evaluation / "checkpoints").exists()
+
+
+def test_collect_writes_one_room_for_retries_and_loads_its_decisions(tmp_path, macro_fakes):
+    from agent.learn.residual_data import load_rollouts
+    from scripts import train_residual
+
+    with pytest.raises(SystemExit):
+        train_residual.main(["--collect"])
+    assert train_residual.main(["--collect", "--max-episodes", "2", "--seed", "1"]) == 0
+    run, = (tmp_path / "runs").iterdir()
+    meta = json.loads((run / "meta.json").read_text())
+    assert meta["configs"]["residual_collection"]["mode"] == "collect"
+    archive, = (run / "rollouts").glob("*.npz")
+    with np.load(archive) as data:
+        assert data["features"].dtype == np.float16 and len(data["features"]) == 6
+        assert data["proposed"].shape == data["applied"].shape == (6, 3)
+        assert data["headings"].shape == (6, 6)
+        assert data["keep"].item() == .6
+        assert data["retry"].item() == 1
+    rooms = load_rollouts([archive])
+    assert [len(room) for room in rooms] == [3, 3]
+    assert not (run / "checkpoints").exists()
+
+
+def test_collection_journal_failure_keeps_archive_and_uses_teacher(tmp_path, macro_fakes, monkeypatch):
+    from agent.learn.residual_live import ResidualRun
+    from scripts import train_residual
+
+    def broken(*_):
+        raise OSError("test journal failure")
+
+    monkeypatch.setattr(ResidualRun, "_write_decisions", broken)
+    assert train_residual.main(["--collect", "--max-episodes", "2", "--seed", "1"]) == 0
+    run, = (tmp_path / "runs").iterdir()
+    records = read_rows(run / "episodes.jsonl")
+    assert [row["arm"] for row in records] == ["learner", "fallback"]
+    archive, = (run / "rollouts").glob("*.npz")
+    with np.load(archive) as data:
+        assert len(data["features"]) == 3 and not data["usable"].item()
+        assert data["arm"].item() == "fallback"
+    assert [row["kind"] for row in read_rows(run / "train.jsonl")] == ["residual_failed"]
+
+
+def test_collection_stop_mid_room_saves_sent_decision(tmp_path, macro_fakes, monkeypatch):
+    from agent.input.controller import InputStopped
+    from scripts import train_residual
+
+    original = train_residual.runner.HadesCombatEnv.step
+
+    def step(env, action):
+        result = original(env, action)
+
+        def stop(*_):
+            raise InputStopped("test STOP")
+
+        monkeypatch.setattr(train_residual.runner.Controller, "ensure_safe", stop)
+        return result
+
+    monkeypatch.setattr(train_residual.runner.HadesCombatEnv, "step", step)
+    train_residual.main(["--collect", "--max-episodes", "2", "--seed", "1"])
+    run, = (tmp_path / "runs").iterdir()
+    archive, = (run / "rollouts").glob("*.npz")
+    with np.load(archive) as data:
+        assert len(data["features"]) == 1 and not data["usable"].item()
+        assert data["outcome"].item() == "stopped"
+
+
+def test_collection_retains_data_when_clip_join_fails(tmp_path, macro_fakes, monkeypatch):
+    from scripts import train_residual
+
+    monkeypatch.setattr(FakeClip, "joins", False)
+    assert train_residual.main(["--collect", "--max-episodes", "2", "--seed", "1"]) == 0
+    run, = (tmp_path / "runs").iterdir()
+    assert len(read_rows(run / "episodes.jsonl")) == 2
+    archive, = (run / "rollouts").glob("*.npz")
+    with np.load(archive) as data:
+        assert len(data["features"]) == 6 and data["usable"].item()
+    assert "clip_unavailable" in (run / "train.jsonl").read_text()

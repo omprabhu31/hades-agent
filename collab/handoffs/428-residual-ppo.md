@@ -103,3 +103,24 @@ Scripts: `runtime/analysis/428/review2-codex/`, `review2-claude/`. Measured sinc
 **S. Small things.** `B_Wrapping01` counts as a mini-boss room. `--seed` is required for collecting and training.
 
 Acceptance: a test for each point; the earlier tests adapted where a default changed; `--collect` through the fake macro end to end, then the loader on its files; the two reviewers' probes no longer fail. The share of choice states on a stretch of live158 reported again.
+
+## Revision 3 report
+
+- M. `--collect` samples only the frozen prior and logs critic values. The default collection keep is 0.6. `--evaluate` uses argmax. Online PPO uses 1,500 delivered choice transitions, with a held walk counting once. The prior is part of the checkpoint configuration. Existing format 2 checkpoints still load, with the old step threshold replaced by the new default.
+- N. The learner runs CueView over the full observation before filtering off-screen rows and extracting threats. Geometry uses remembered drawn doors, traps, breakables and lava tiles. Magma footprints enter the learner's memory only when their landing is drawn. The input-time guard still uses the existing runner path.
+- O and P. The learner override flag is explicit. Navigator-only button substitutions use the pre-428 feedback, and Unstick escape pulses, including the last pulse, forbid learner corrections. A cast root masks all four movement options.
+- Q. Decision journals and room archives are written atomically between combat episodes. The archive precedes clip diagnostics. A broken clip is logged and does not withdraw data or weights. STOP and interruptions preserve completed decisions. A learner error preserves the preceding decisions, marks the room unusable for PPO and falls back to the teacher.
+- R. Each visit has a compressed NPZ, including teacher visits and multiple retry segments. The archive contains float16 features, masks, option headings, proposed, selected and applied actions, probabilities, values, per-decision rewards and the room outcome and provenance. A held walk's continuation records reference its original sampled probability. The loader in `agent.learn.residual_data` reconstructs discounted transitions and can restrict loading to usable rooms. Archive schema 1 records feature version 3. The input width is still 585.
+- S. `B_Wrapping01` uses the Asphodel boss block. Collection and training require an explicit seed.
+
+### Verification
+
+All Python commands used the shared lock wrapper with closed stdin. Pytest ran with `OMP_NUM_THREADS=1`, `-m pytest -q -p no:cacheprovider --tb=short`, and named files.
+
+- `tests/test_learn_bc.py tests/test_learn_cli.py tests/test_learn_network.py tests/test_learn_ppo.py tests/test_residual_ppo.py tests/test_unstick.py` passed all 74 tests, including the fake collection session and archive loader, journal failure, broken clips and mid-room STOP. Earlier targeted runs exposed test assumptions about the old step threshold, trace format, STOP propagation and off-screen velocity. The final batch passed after updating those expectations and handling STOP in the residual CLI.
+- The named runner batch covering boon rerolls, courtyard, free aim, interruption, stall guards and recovery, step-limit rescue, Styx routing and sword combos passed all 480 tests. The five previously failing puddle and Asphodel tests passed on the integrated branch.
+- `runtime/analysis/428/revision3_probes.py` reproduced the Codex probe inputs with the new assertions. `runtime/analysis/428/revision3_teacher.py` compared the actual pre-428 teacher against this branch and matched 24 decisions, flags and timers over 13 navigator substitutions. The Claude `leak.py` probe showed the wind-up starting at age 0 on first sight and the off-screen launch remaining absent.
+- `runtime/analysis/428/review2-claude/shares2.py runtime/logs/live158.jsonl` found 351 choice states in 7,979 sampled decisions (4.40%). Two choice states occurred during a cast root, where only withholding an attack was available. This sample used the reviewer’s bounded windows rather than a complete session.
+- `runtime/analysis/428/decision_time.py` measured 332 archived decisions. The additional wall time was 0.535 ms mean, 1.731 ms p95 and 2.480 ms maximum. `-m pyflakes scripts agent` and `git diff --check` passed.
+
+Live collection, pooling across sessions and a subsequent off-policy fit remain unverified.

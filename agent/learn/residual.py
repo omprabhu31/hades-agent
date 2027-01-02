@@ -10,7 +10,7 @@ from torch import nn
 from agent.policy.heuristic import _DASH_RANGE_TRAITS, _HERO_SPEED, gap_step_clear
 
 from agent.env.actions import AIM_SECTORS, ATTACK, CALL, DASH, IDLE, MOVEMENTS, aim_sector
-from agent.env.camera_view import cue_box, cue_in_view
+from agent.env.camera_view import CueView, cue_in_view
 from agent.env.lightning import picture
 from agent.env.observations import (
     DEFAULT_FRAME_STEP, FRAME_SECONDS, HistoryEncoder, OBSERVATION_SIZE, beam_hazards, nearest_units,
@@ -68,7 +68,7 @@ def _terrain(raw, anchors, approach, base, position, dash_ready):
     _, grid, (aligned, mirror) = approach.terrain_view({**raw, **anchors})
     if not aligned:
         return distances, walk, dash
-    lava = LavaView(raw, grid, mirror, magma=getattr(base, "_magma_pools", ()))
+    lava = LavaView(raw, grid, mirror, magma=raw["seen_magma"])
     start = planner.transform(position, mirror)
     dash_distance = base.config.dash_distance
     has_lava = bool(lava.centres or lava.magma or grid.geometry.get("lava_polygons"))
@@ -106,17 +106,20 @@ class Features:
         # Terrain alignment can update route state. Keep the teacher out of it.
         self.approach = CombatApproach() if approach is None else approach
         self.frame = 0
-        self.last_view = None
+        self.cues = CueView()
+        self.magma = {}
         self.last_hp = None
         self.hit_frame = None
         self.last_button = IDLE
-        self.anchors = {"doors": {}, "breakables": {}}
+        self.anchors = {key: {} for key in ("doors", "breakables", "traps", "enemies")}
 
     def encode(self, raw: dict, teacher, proposed: np.ndarray) -> State:
         hero = raw.get("hero") or {}
         position = unit_position(hero)
         current_view = raw.get("view")
-        box = cue_box(hero, current_view, self.last_view)
+        elapsed = max(0, raw.get("elapsed_frames", DEFAULT_FRAME_STEP))
+        raw = self.cues.apply(raw, elapsed * FRAME_SECONDS)
+        box = self.cues.box
         screen = box
         shown = picture(current_view)
         if shown is not None:
@@ -124,10 +127,17 @@ class Features:
             screen = x - wide, x + wide, y - high, y + high
             for key, remembered in self.anchors.items():
                 for row in raw.get(key) or ():
-                    if row.get("id") is not None and cue_in_view(screen, unit_position(row)):
-                        remembered[row["id"]] = row.copy()
-        self.last_view = current_view or self.last_view
-        self.frame += max(1, raw.get("elapsed_frames", DEFAULT_FRAME_STEP))
+                    point = unit_position(row)
+                    if (not row.get("lastSeen") and cue_in_view(screen, point)
+                            and (key != "enemies" or planner.is_lava_tile(row))):
+                        remembered[row.get("id", point)] = row.copy()
+        self.frame += max(1, elapsed)
+        now = self.frame * FRAME_SECONDS
+        self.magma = {point: expires for point, expires in self.magma.items() if expires > now}
+        for row in raw.get("magmaLandings") or ():
+            point, age = unit_position(row), row.get("age", 0)
+            if shown is not None and cue_in_view(screen, point) and 0 <= age < 8:
+                self.magma[point] = now + 8 - age
         hud = visible_hud(raw)
         hp = hud.get("hp")
         if hp is not None:
@@ -166,6 +176,8 @@ class Features:
         extra[len(MOVEMENTS) + CALL + 1 + aim] = 1
         start = len(MOVEMENTS) + CALL + 1 + AIM_SECTORS
         flags = tuple(bool(getattr(teacher, flag, False)) for flag in FLAGS)
+        if getattr(teacher, "escape_applied", False):
+            flags = flags[0], True, *flags[2:]
         extra[start:start + len(FLAGS)] = flags
         start += len(FLAGS)
         for index, (_, dx, dy, row) in enumerate(shots[:SHOT_COUNT]):
@@ -185,7 +197,9 @@ class Features:
         dash_ready = (not any(row.get("name") in _DASH_RANGE_TRAITS for row in hero.get("traits") or ())
                       and bool(getattr(base, "_protective_dash_ready", False)))
         anchors = {key: list(rows.values()) for key, rows in self.anchors.items()}
-        distances, walk, dash = _terrain(raw, anchors, self.approach, base, position, dash_ready and can_choose)
+        movement_open = can_choose and not getattr(base, "rooted_by_cast", False)
+        terrain = {**raw, **anchors, "seen_magma": self.magma}
+        distances, walk, dash = _terrain(terrain, anchors, self.approach, base, position, dash_ready and movement_open)
         extra[-11:-3] = distances
         headings = (0, 0, 0, 0)
         walk_headings = ()
@@ -194,7 +208,7 @@ class Features:
             away = math.atan2(dy, dx) if dx or dy else beam_away or 0.0
             extra[-3:] = math.cos(away), math.sin(away), math.hypot(dx, dy) / _THREAT_DISTANCE
             if can_choose:
-                if dx or dy or beam_away is not None:
+                if movement_open and (dx or dy or beam_away is not None):
                     left, right = away + math.pi / 2, away - math.pi / 2
                     walk_headings = _headings(away, walk, distances)
                     headings = tuple(next(iter(_headings(angle, dash, distances)), 0)
@@ -208,8 +222,8 @@ class Features:
         self.last_button = int(action[1])
 
 
-def prior_logits(mask: torch.Tensor, threat: torch.Tensor) -> torch.Tensor:
-    keep = torch.full_like(threat, 0.95, dtype=torch.float32)
+def prior_logits(mask: torch.Tensor, threat: torch.Tensor, keep: float = 0.95) -> torch.Tensor:
+    keep = torch.full_like(threat, keep, dtype=torch.float32)
     alternatives = mask.sum(dim=-1) - 1
     other = ((1 - keep) / alternatives.clamp_min(1)).log()
     follow = torch.where(alternatives > 0, keep.log(), 0.0)
@@ -245,14 +259,18 @@ class ResidualPolicy(nn.Module):
         return float(self.critic(inputs).squeeze(-1))
 
     @torch.no_grad()
-    def decide(self, state, generator):
+    def decide(self, state, generator, *, keep=0.95, collect=False, greedy=False):
         features = torch.as_tensor(state.features, device=self.device)
         prior = prior_logits(torch.as_tensor(state.mask, device=self.device),
-                             torch.as_tensor(state.threat, device=self.device))
-        log_probs, value = self(features, prior)
+                             torch.as_tensor(state.threat, device=self.device), keep)
+        if collect:
+            log_probs, value = prior.log_softmax(dim=-1), self.critic(features).squeeze(-1)
+        else:
+            log_probs, value = self(features, prior)
         option = 0
         if state.mask.sum() > 1:
-            option = int(torch.multinomial(log_probs.exp().cpu(), 1, generator=generator))
+            option = int(log_probs.argmax()) if greedy else int(
+                torch.multinomial(log_probs.exp().cpu(), 1, generator=generator))
         return option, float(log_probs[option]), float(value)
 
 

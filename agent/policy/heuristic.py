@@ -4851,6 +4851,7 @@ class HeuristicPolicy:
             self._dash_at, self._dash_from = self._game_now, self._game_place
             if self._vermin_dash is not None:
                 self._vermin.note_dash(wave=self._vermin_dash == "wave")
+                self._vermin_before = self._dash_before[:2]
             self._dash_through = (self._vermin_dash is not None or self._rush_due or self._styx_due or self._spin_due or self._bull_due
                                   or self._mark_due or movement and movement == self._launch_dash or movement and self._dash_meets_bomb(raw_obs, position, movement))
             if self._throw_due and self._throw is not None:
@@ -5375,23 +5376,28 @@ class HeuristicPolicy:
         if self._orbited:
             self._orbit_move = int(movement)
 
-    def note_applied_button(self, button: int) -> None:
+    def note_applied_button(self, button: int, *, learner_override: bool = False) -> None:
         """Correct provisional button state after navigation or a residual override."""
-        if button == self._previous_button:
+        if learner_override and button == self._previous_button:
             return
         if button == DASH:
             self._lava_bank_plan.stop_taps()
         if button != IDLE:
             self._lava_bank_tap = 0
             self._lava_bank_taps.clear()
-        if self._following_approach and self.approach_pulse:
+        if self._following_approach and self.approach_pulse and self._previous_button != button:
             self._combat_approach.note_applied_movement(0)
         if self._previous_button == ATTACK and button != ATTACK:
-            cooldown, self._swing_at = self._swing_before
-            self._attack_cooldown = max(0, cooldown - 1)
-            self._sword_chain = None  # the cancelled press cannot continue a chain
-            if self._rail_proposed_attack:
-                self._rail.note(self._game_now, False)
+            if learner_override:
+                cooldown, self._swing_at = self._swing_before
+                self._attack_cooldown = max(0, cooldown - 1)
+                if self._rail_proposed_attack:
+                    self._rail.note(self._game_now, False)
+            else:
+                if self._sword_chain is None:
+                    self._attack_cooldown = 0
+                self._swing_at = -math.inf
+            self._sword_chain = None
         if self._previous_button == SPECIAL and button != SPECIAL:
             self._special_hold = 0
             if self._weaving and self._game_now - self._weave_at + 1e-9 < _WEAVE_FIRED:
@@ -5400,10 +5406,15 @@ class HeuristicPolicy:
         if self._previous_button == CALL and button != CALL and self._call is not None and self._call.low == math.inf:
             self._call = None  # it was never sent
         if self._previous_button == DASH and button != DASH:
-            before, self._dash_at, self._dash_from, self._dash_through = self._dash_before
-            self._dash_wait = max(0, before - 1)
-            if self._vermin_dash is not None:  # nor is it spent, and the ram or the wave still comes
+            if learner_override:
+                before, self._dash_at, self._dash_from, self._dash_through = self._dash_before
+                self._dash_wait = max(0, before - 1)
+            else:
+                self._dash_from, self._dash_through = None, False
+            if self._vermin_dash is not None:
                 self._vermin.note_dash(wave=self._vermin_dash == "wave", sent=False)
+                if not learner_override:
+                    self._dash_wait, self._dash_at = self._vermin_before
         if self._previous_button == CAST and button != CAST:
             self._cast_at, self._root_since, self._was_rooted = self._root_before  # it was never sent
             self._cast_for = None

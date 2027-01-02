@@ -39,11 +39,13 @@ class UnstickPolicy:
         reset_base()
         self._trail: deque = deque(maxlen=self.config.window)
         self._escape = 0
+        self.escape_applied = False
         self._escape_move = 0
         self._side = 1
         self._rooted = False  # by a cast, when he last chose
 
     def act(self, raw_obs: dict) -> np.ndarray:
+        self.escape_applied = False
         action = self.base.act(raw_obs)
         if getattr(self.base, "stuck_recovery", False):
             # The base just forgot a failed route. A sidestep armed from that
@@ -68,6 +70,7 @@ class UnstickPolicy:
             action = action.copy()
             action[0] = self._escape_move
             self._trail.clear()
+            self.escape_applied = True
             self._note_applied(action)
             return action
         # Standing still in a cast tells nothing about the way ahead: two or three
@@ -112,6 +115,7 @@ class UnstickPolicy:
                 self._trail.clear()
                 action = action.copy()
                 action[0] = self._escape_move
+                self.escape_applied = True
                 self._note_applied(action)
         return action
 
@@ -171,10 +175,13 @@ class UnstickPolicy:
         if note is not None:
             note(int(movement))
 
-    def note_applied_button(self, button: int) -> None:
+    def note_applied_button(self, button: int, *, learner_override: bool = False) -> None:
         note = getattr(self.base, "note_applied_button", None)
         if note is not None:
-            note(int(button))
+            if learner_override:
+                note(int(button), learner_override=True)
+            else:
+                note(int(button))
 
     def _note_applied(self, action: np.ndarray) -> None:
         # Tell the base policy which movement was actually sent, so its wall

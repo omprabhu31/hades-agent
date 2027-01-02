@@ -22,11 +22,16 @@ class ResidualConfig:
     prior_coefficient: float = 0.01
     uncertainty_coefficient: float = 1.28
     target_kl: float = 0.01
-    rollout_steps: int = 2048
+    rollout_choices: int = 1500
+    keep: float = .95
     batch_size: int = 256
     epochs: int = 4
     clip_ratio: float = 0.2
     value_coefficient: float = 0.5
+
+    def __post_init__(self):
+        if not 0 < self.keep < 1 or self.rollout_choices < 1:
+            raise ValueError("Expected a prior strictly between zero and one and a positive choice threshold")
 
 
 @dataclass
@@ -80,14 +85,16 @@ class ResidualTrainer:
         self.updates = 0
         self.rooms = []
         self.steps = 0
+        self.choices = 0
 
     def add_room(self, room):
         if room:
             self.rooms.append(room)
             self.steps += sum(row.steps for row in room)
+            self.choices += sum(row.delivered and int(row.state.mask.sum()) > 1 for row in room)
 
     def update_ready(self):
-        if self.steps < self.config.rollout_steps:
+        if self.choices < self.config.rollout_choices:
             return None
         # Optimisation can fail after some minibatches have already stepped.
         # Restore both model and optimiser so the last good checkpoint remains usable.
@@ -109,6 +116,7 @@ class ResidualTrainer:
         self.updates += 1
         self.rooms.clear()
         self.steps = 0
+        self.choices = 0
         return {"update": self.updates, **metrics}
 
     def _update(self):
@@ -136,7 +144,7 @@ class ResidualTrainer:
             by_option = action[eligible]
             uncertainty = (counts[0].reciprocal() + counts[by_option].reciprocal()).sqrt()
             estimated[eligible] -= cfg.uncertainty_coefficient * uncertainty * (by_option != 0)
-        prior = prior_logits(mask, threat)
+        prior = prior_logits(mask, threat, cfg.keep)
         choice_features, choice_prior, choice_mask = features[choice_states], prior[choice_states], mask[choice_states]
         with torch.no_grad():
             old_dist = self.policy(choice_features, choice_prior)[0]
@@ -198,7 +206,7 @@ class ResidualTrainer:
 
         overrides = np.bincount([row.option for row in rows], minlength=len(OPTIONS)) / len(rows)
         return {**{key: value / max(1, count) for key, value in totals.items()},
-                "steps": self.steps, "transitions": len(rows), "rooms": len(self.rooms), "batches": batches,
+                "steps": self.steps, "choices": self.choices, "transitions": len(rows), "rooms": len(self.rooms), "batches": batches,
                 "kl": kl, "early_stop": early_stop,
                 "option_shares": dict(zip(OPTIONS, overrides.tolist(), strict=True))}
 
@@ -240,7 +248,9 @@ def _load(path):
 
 def load_checkpoint(path: Path, device="cpu"):
     payload = _load(path)
-    trainer = ResidualTrainer(ResidualPolicy().to(device), ResidualConfig(**payload["config"]))
+    config = payload["config"].copy()
+    config.pop("rollout_steps", None)  # format 2 checkpoints from the earlier step threshold
+    trainer = ResidualTrainer(ResidualPolicy().to(device), ResidualConfig(**config))
     trainer.policy.load_state_dict(payload["policy"])
     trainer.optimizer.load_state_dict(payload["optimizer"])
     trainer.updates = payload["updates"]

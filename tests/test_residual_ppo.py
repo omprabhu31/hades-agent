@@ -157,7 +157,7 @@ class FakeTeacher:
         self.base.cast_aim = frame.get("cast_aim")
         return np.array([0, frame.get("button", IDLE), 1])
 
-    def note_applied_button(self, button):
+    def note_applied_button(self, button, *, learner_override=False):
         self.applied.append(int(button))
 
 
@@ -171,7 +171,7 @@ def play(teacher, game, correction=None, arm="learner"):
 def test_forced_teacher_path_preserves_actions_interface_and_flags(monkeypatch):
     session = ResidualRun(ResidualTrainer(ResidualPolicy()))
     session.arm(1)
-    monkeypatch.setattr(session.trainer.policy, "decide", lambda *_: (0, 0.0, 0.0))
+    monkeypatch.setattr(session.trainer.policy, "decide", lambda *_, **_kw: (0, 0.0, 0.0))
     inputs = [raw(button=ATTACK, cast_aim=(1, 1.0), known=[1]), raw(approach=True, bank=True),
               raw(button=CALL, reflex=True, spawn=True, wading=2, escape="wet")]
     expected, actual = FakeEnv(inputs), FakeEnv(inputs)
@@ -197,7 +197,7 @@ def test_walk_hold_ends_on_reflex_and_delivers_teacher_feedback(monkeypatch, ref
     session = ResidualRun(ResidualTrainer(ResidualPolicy()))
     session.arm(1)
     choices = iter((4, 0, 0, 0))
-    monkeypatch.setattr(session.trainer.policy, "decide", lambda *_: (next(choices), 0.0, 0.0))
+    monkeypatch.setattr(session.trainer.policy, "decide", lambda *_, **_kw: (next(choices), 0.0, 0.0))
     teacher = FakeTeacher(flat_grid())
     monkeypatch.setattr("agent.learn.residual_live.Features", lambda: Features(teacher.base._combat_approach))
     game = FakeEnv([danger(-100, reflex=i == reflex_at, button=ATTACK) for i in range(4)])
@@ -244,7 +244,7 @@ def test_hades_two_17000_hp_bars_pay_four_and_room_damage_has_a_cap():
 
 
 def test_resume_reproduces_sampling_and_next_update(tmp_path):
-    config = ResidualConfig(rollout_steps=3, batch_size=2, epochs=2)
+    config = ResidualConfig(rollout_choices=3, batch_size=2, epochs=2)
     original = ResidualTrainer(ResidualPolicy(), config, seed=12)
     state = sample_state(5)
 
@@ -280,7 +280,7 @@ def test_offline_critic_checkpoint_leaves_actor_initialised(tmp_path):
 
 
 def test_ppo_learns_a_better_option_in_fake_combat():
-    config = ResidualConfig(rollout_steps=96, batch_size=48, epochs=4)
+    config = ResidualConfig(rollout_choices=96, batch_size=48, epochs=4)
     torch.manual_seed(120)
     trainer = ResidualTrainer(ResidualPolicy(), config, seed=19)
     session = ResidualRun(trainer)
@@ -292,7 +292,7 @@ def test_ppo_learns_a_better_option_in_fake_combat():
     prior = prior_logits(torch.as_tensor(state.mask), torch.tensor(state.threat))
     initial = trainer.policy(features, prior)[0].exp()[5].item()
     for _ in range(12):
-        for _ in range(config.rollout_steps):
+        for _ in range(config.rollout_choices):
             play(teacher, FakeEnv([threatened], better_button=IDLE), session)
             trainer.add_room(session.rows)
         trainer.update_ready()
@@ -300,11 +300,11 @@ def test_ppo_learns_a_better_option_in_fake_combat():
 
 
 def test_update_failure_rolls_back_and_leaves_teacher_playing(monkeypatch, tmp_path):
-    trainer = ResidualTrainer(ResidualPolicy(), ResidualConfig(rollout_steps=1))
+    trainer = ResidualTrainer(ResidualPolicy(), ResidualConfig(rollout_choices=1))
     session = ResidualRun(trainer)
     session.arm(1)
     teacher = FakeTeacher()
-    game = FakeEnv([raw()])
+    game = FakeEnv([danger(button=ATTACK)])
     play(teacher, game, session)
     weights = [p.detach().clone() for p in trainer.policy.parameters()]
 
@@ -317,17 +317,18 @@ def test_update_failure_rolls_back_and_leaves_teacher_playing(monkeypatch, tmp_p
     session.episode_end({"outcome": "cleared", "episode": 1}, SimpleNamespace(dir=tmp_path))
     assert session.failed and "invalid loss" in (tmp_path / "train.jsonl").read_text()
     assert all(torch.equal(a, b) for a, b in zip(weights, trainer.policy.parameters(), strict=True))
-    result, _, _ = play(teacher, FakeEnv([raw()]), session)
-    assert result["decision"]["option"] == 0
+    fallback = FakeEnv([raw()])
+    play(teacher, fallback, session)
+    assert fallback.sent[0][0] == (0, IDLE, 1)
 
 
 def test_active_fight_defers_an_update_until_combat_ends(tmp_path):
-    trainer = ResidualTrainer(ResidualPolicy(), ResidualConfig(rollout_steps=1))
+    trainer = ResidualTrainer(ResidualPolicy(), ResidualConfig(rollout_choices=1))
     session = ResidualRun(trainer, evaluate=True, seed=1)
     recorder = SimpleNamespace(dir=tmp_path)
     teacher = FakeTeacher()
     session.arm(1)
-    play(teacher, FakeEnv([raw()]), session)
+    play(teacher, FakeEnv([danger(button=ATTACK)]), session)
     session.evaluate = False
     session.episode_end({"outcome": "step_limit", "episode": 1}, recorder)
     session.evaluate = True
@@ -335,8 +336,8 @@ def test_active_fight_defers_an_update_until_combat_ends(tmp_path):
 
     arm = session.arm(2)
     generator_state = trainer.sampling.get_state()
-    result, _, _ = play(teacher, FakeEnv([raw()]), session, arm=arm)
-    assert result["decision"]["option"] == 0 and result["decision"]["value"] is not None
+    play(teacher, FakeEnv([raw()]), session, arm=arm)
+    assert session.visit_data[-1].option == 0 and np.isfinite(session.visit_data[-1].value)
     assert torch.equal(generator_state, trainer.sampling.get_state())
     session.evaluate = False
     session.episode_end({"outcome": "cleared", "episode": 2}, recorder)
@@ -381,7 +382,7 @@ def test_cancelled_dash_keeps_its_charge_and_injected_dash_spends_it_on_the_next
     obs = whirl()
     teacher = HeuristicPolicy()
     assert teacher.act(obs)[1] == DASH
-    teacher.note_applied_button(IDLE)
+    teacher.note_applied_button(IDLE, learner_override=True)
     assert teacher._dash_wait == 0 and teacher._dash_at is None
     next_obs = {**obs, "elapsed_frames": 2}
     teacher.act(next_obs)
@@ -399,23 +400,24 @@ def test_cancelled_real_swing_is_available_next_decision():
     teacher = HeuristicPolicy(HeuristicConfig(sword_combo=True))
     obs = scene((200, 0))
     assert teacher.act(obs)[1] == ATTACK
-    teacher.note_applied_button(IDLE)
+    teacher.note_applied_button(IDLE, learner_override=True)
     assert teacher._sword_chain is None
     assert teacher.act({**obs, "elapsed_frames": 2})[1] == ATTACK
 
 
-def test_sent_history_and_step_limit_bootstrap(monkeypatch):
+def test_sent_history_and_step_limit_bootstrap(monkeypatch, tmp_path):
     session = ResidualRun(ResidualTrainer(ResidualPolicy()))
     session.arm(1)
     session.begin(FakeEnv([]), danger(), "learner")
     teacher = FakeTeacher()
-    monkeypatch.setattr(session.trainer.policy, "decide", lambda *_: (5, 0.0, 0.0))
+    monkeypatch.setattr(session.trainer.policy, "decide", lambda *_, **_kw: (5, 0.0, 0.0))
     monkeypatch.setattr(session.trainer.policy, "value", lambda _: 7.0)
     session.choose(danger(), teacher, np.array([1, ATTACK, 0]))
     session.observe(FakeEnv([]), {"raw_obs": danger(), "outcome": "step_limit",
                                   "applied_action": [1, DASH, 0]}, 0)
     row, = session.rows
     assert not row.delivered and session.features.last_button == DASH
+    session.episode_end({"outcome": "step_limit", "episode": 1}, SimpleNamespace(dir=tmp_path))
     assert row.bootstrap == 4
     estimated, _ = advantages([session.rows], session.trainer.config)
     assert estimated[0] == pytest.approx(row.reward + .995 * 4)
@@ -436,8 +438,8 @@ def test_feature_error_falls_back_for_this_and_later_visits(monkeypatch):
     assert session.arm(1) == session.arm(2) == "fallback"
 
 
-def test_broken_clip_preserves_previous_checkpoint_and_stores_rows(tmp_path):
-    trainer = ResidualTrainer(ResidualPolicy(), ResidualConfig(rollout_steps=1))
+def test_broken_clip_is_reported_without_losing_data_or_checkpoint(tmp_path):
+    trainer = ResidualTrainer(ResidualPolicy(), ResidualConfig(rollout_choices=1))
     session = ResidualRun(trainer)
     recorder = SimpleNamespace(dir=tmp_path, broken_episode_clips=lambda: ["bad"])
     for number, clip in enumerate(("good", "bad"), 1):
@@ -445,7 +447,8 @@ def test_broken_clip_preserves_previous_checkpoint_and_stores_rows(tmp_path):
         play(FakeTeacher(), FakeEnv([raw()]), session)
         session.episode_end({"outcome": "cleared", "episode": number, "clip": clip}, recorder)
     session.finish()
-    assert sorted(p.name for p in (tmp_path / "checkpoints").iterdir()) == ["update_000001.pt"]
+    assert sorted(p.name for p in (tmp_path / "checkpoints").iterdir()) == ["final.pt"]
+    assert "clip_unavailable" in (tmp_path / "train.jsonl").read_text()
     with np.load(tmp_path / "rollouts" / "room_0002.npz") as data:
         assert data["features"].shape == (1, FEATURE_SIZE)
         assert data["mask"][0].sum() == 1
@@ -453,7 +456,7 @@ def test_broken_clip_preserves_previous_checkpoint_and_stores_rows(tmp_path):
 
 
 def test_excess_kl_undoes_adam_step():
-    config = ResidualConfig(rollout_steps=4, batch_size=4, learning_rate=.1, target_kl=1e-8)
+    config = ResidualConfig(rollout_choices=4, batch_size=4, learning_rate=.1, target_kl=1e-8)
     trainer = ResidualTrainer(ResidualPolicy(), config)
     weights = [p.detach().clone() for p in trainer.policy.parameters()]
     state = sample_state(5)
@@ -484,7 +487,7 @@ def test_reward_exception_uses_fallback_and_is_logged_once(monkeypatch, tmp_path
 
 
 def test_archives_interrupted_segments_without_training_on_them(tmp_path):
-    trainer = ResidualTrainer(ResidualPolicy(), ResidualConfig(rollout_steps=1))
+    trainer = ResidualTrainer(ResidualPolicy(), ResidualConfig(rollout_choices=1))
     session = ResidualRun(trainer)
     session.arm(1)
     env = FakeEnv([])
@@ -495,7 +498,7 @@ def test_archives_interrupted_segments_without_training_on_them(tmp_path):
     session.episode_end({"outcome": "cleared", "episode": 1, "interrupted": True}, SimpleNamespace(dir=tmp_path))
     assert trainer.steps == trainer.updates == 0
     with np.load(tmp_path / "rollouts" / "room_0001.npz") as data:
-        assert data["segment"].tolist() == [0, 1]
+        assert data["segment"].tolist() == [1, 2]
         assert not data["usable"]
 
 
@@ -505,13 +508,13 @@ def test_cancelled_rail_press_releases_its_reload_clock():
     policy = settled(target)
     assert policy.act(obs(target))[1] == ATTACK
     assert policy._rail._firing_from is not None
-    policy.note_applied_button(IDLE)
+    policy.note_applied_button(IDLE, learner_override=True)
     assert policy._rail._firing_from is None
     assert policy.act(obs(target))[1] == ATTACK
 
 
 def test_equal_reward_samples_do_not_increase_overrides():
-    config = ResidualConfig(rollout_steps=16, batch_size=16)
+    config = ResidualConfig(rollout_choices=16, batch_size=16)
     trainer = ResidualTrainer(ResidualPolicy(), config)
     state = sample_state(5)
     for option in [0] * 14 + [5] * 2:
@@ -526,7 +529,7 @@ def test_rerouted_residual_walk_retains_reward_without_policy_credit(monkeypatch
     session = ResidualRun(ResidualTrainer(ResidualPolicy()))
     teacher = FakeTeacher(flat_grid())
     monkeypatch.setattr("agent.learn.residual_live.Features", lambda: Features(teacher.base._combat_approach))
-    monkeypatch.setattr(session.trainer.policy, "decide", lambda *_: (4, 0.0, 0.0))
+    monkeypatch.setattr(session.trainer.policy, "decide", lambda *_, **_kw: (4, 0.0, 0.0))
     session.arm(1)
     env = FakeEnv([])
     session.begin(env, danger(), "learner")
@@ -536,3 +539,101 @@ def test_rerouted_residual_walk_retains_reward_without_policy_credit(monkeypatch
                           "applied_action": [6, IDLE, 1]}, 0)
     row, = session.rows
     assert not row.delivered and row.reward == pytest.approx(2 - .002)
+
+
+def test_root_and_last_unstick_pulse_protect_movement():
+    from agent.policy import UnstickPolicy
+
+    teacher = mapped_teacher(flat_grid())
+    frame = danger()
+    features = Features(teacher._combat_approach)
+    teacher.rooted_by_cast = True
+    assert features.encode(frame, teacher, [1, ATTACK, 0]).mask.tolist() == [True, False, False, False, False, True]
+    teacher.rooted_by_cast = False
+    teacher.reset = lambda: None
+    teacher.act = lambda _: np.array([1, ATTACK, 0])
+    wrapper = UnstickPolicy(teacher)
+    wrapper._escape, wrapper._escape_move = 1, 3
+    proposal = wrapper.act(frame)
+    assert wrapper._escape == 0 and wrapper.escape_applied
+    assert features.encode(frame, wrapper, proposal).mask.sum() == 1
+
+
+def test_offscreen_lava_does_not_enter_geometry_until_seen():
+    teacher = mapped_teacher(flat_grid())
+    features = Features(teacher._combat_approach)
+    view = {"x": -200, "y": 0, "halfWidth": 400, "halfHeight": 300}
+    tile = {"id": 50, "name": "LavaTile", "x": 240, "y": 0}
+    baseline = features.encode(danger(-100, view=view), teacher, [0, IDLE, 0])
+    unseen = features.encode(danger(-100, view=view, traps=[tile]), teacher, [0, IDLE, 0])
+    assert np.array_equal(baseline.mask, unseen.mask)
+    assert baseline.features[-11] == unseen.features[-11]
+    shown = features.encode(danger(-100, view={**view, "x": 0}, traps=[tile]), teacher, [0, IDLE, 0])
+    remembered = features.encode(danger(-100, view=view), teacher, [0, IDLE, 0])
+    assert shown.features[-11] < baseline.features[-11]
+    assert remembered.features[-11] == shown.features[-11]
+
+
+def test_collection_ignores_actor_and_evaluation_does_not_sample():
+    model = ResidualPolicy()
+    with torch.no_grad():
+        model.actor[-1].bias[5] = 20
+    state = sample_state(5)
+    generator = torch.Generator().manual_seed(8)
+    option, log_prob, _ = model.decide(state, generator, keep=.6, collect=True)
+    assert np.exp(log_prob) == pytest.approx(.6 if option == 0 else .4)
+    generator_state = generator.get_state()
+    assert model.decide(state, generator, greedy=True)[0] == 5
+    assert torch.equal(generator_state, generator.get_state())
+
+
+def test_threshold_counts_delivered_choices_not_steps():
+    trainer = ResidualTrainer(ResidualPolicy(), ResidualConfig(rollout_choices=2))
+    forced = Transition(sample_state(), 0, 0, 0, steps=3000)
+    failed = Transition(sample_state(5), 5, np.log(.05), 0, steps=1, delivered=False)
+    eligible = Transition(sample_state(5), 5, np.log(.05), 0, steps=3)
+    trainer.add_room([forced, failed, eligible])
+    assert trainer.update_ready() is None
+    trainer.add_room([eligible])
+    assert trainer.update_ready()["choices"] == 2
+
+
+def test_fallback_archives_prior_decisions(monkeypatch, tmp_path):
+    from agent.learn.residual_data import load_rollouts
+
+    session = ResidualRun(ResidualTrainer(ResidualPolicy()))
+    session.arm(1, "B_Wrapping01")
+    assert "B" in session.blocks
+    env = FakeEnv([])
+    session.begin(env, raw(), "learner", 1)
+    proposal = np.array([0, IDLE, 0])
+    session.choose(raw(), FakeTeacher(), proposal)
+    session.observe(env, {"raw_obs": raw(), "applied_action": [0, IDLE, 0]}, 0)
+
+    def broken(*_):
+        raise ValueError("test fault")
+
+    monkeypatch.setattr(session.features, "encode", broken)
+    session.choose(raw(), FakeTeacher(), proposal)
+    session.episode_end({"outcome": "stopped", "episode": 1, "room": "B_Wrapping01"}, SimpleNamespace(dir=tmp_path))
+    path = tmp_path / "rollouts" / "room_0001.npz"
+    with np.load(path) as data:
+        assert data["arm"].item() == "fallback" and not data["usable"].item()
+        assert data["outcome"].item() == "stopped"
+    assert len(load_rollouts([path])) == 1
+    assert load_rollouts([path], usable_only=True) == []
+
+
+def test_cue_view_tracks_unseen_pose_before_filtering_rows():
+    from agent.env.observations import CUE_START, HistoryEncoder
+
+    feature = Features()
+    plain = HistoryEncoder()
+    camera = {"x": 0, "y": 0, "halfWidth": 960, "halfHeight": 540}
+    for index, (x, age) in enumerate(((1500, .4), (1500, .5), (600, .6)), start=1):
+        obs = raw(view=camera, elapsed_frames=2, enemies=[
+            {"x": x, "y": 0, "id": 7, "windup": {"name": "test", "ago": age}}])
+        masked = feature.encode(obs, SimpleNamespace(), [0, IDLE, 0])
+        expected = plain.encode(obs, index * 2)
+    assert masked.threat
+    assert masked.features[CUE_START:len(expected)] == pytest.approx(expected[CUE_START:])
