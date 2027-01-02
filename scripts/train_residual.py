@@ -39,9 +39,7 @@ def main(argv=None):
     if args.evaluate and args.resume is None:
         parser.error("--evaluate requires --resume")
     if args.seed is None:
-        if not args.evaluate:
-            parser.error("--seed is required for collecting and training")
-        args.seed = 0
+        parser.error("--seed is required for collecting, training and evaluation")
     if args.keep is not None and not 0 < args.keep < 1:
         parser.error("--keep must be strictly between zero and one")
     if not 0 <= args.seed < 2**32:
@@ -93,8 +91,9 @@ def main(argv=None):
              "--seed", str(args.seed), *options],
             correction=session, reward_config=REWARD, prepare_run=prepare_run, require_clips=False,
             on_episode_end=episode_end, extra_meta={"device": str(device), "mode": mode, **references},
-            extra_configs={"residual_ppo": {**asdict(trainer.config), "keep": keep},
-                           "residual_collection": {"mode": mode, "keep": keep, "checkpoint": checkpoint},
+            extra_configs={"residual_ppo": {**asdict(trainer.config), "keep": None if trainer.policy.pooled else keep},
+                           "residual_collection": {"mode": mode, "keep": None if trainer.policy.pooled else keep,
+                                                   "pooled": trainer.policy.pooled is not None, "checkpoint": checkpoint},
                            "residual_reward": {**asdict(REWARD), "enemy_health_weight": NORMAL_DAMAGE,
                                                "boss_phase_weight": BOSS_DAMAGE, "damage_budget": DAMAGE_BUDGET}},
         )

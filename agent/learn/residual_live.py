@@ -11,7 +11,7 @@ import numpy as np
 from agent.env.combat import RewardConfig, hero_damage
 from agent.env.observations import visible_hud
 
-from .residual import FEATURE_SIZE, Features, WALK_LENGTH, is_walk, option_action
+from .residual import FEATURE_SIZE, OPTIONS, Features, State, WALK_LENGTH, is_walk, option_action
 from .residual_ppo import Transition, save_checkpoint
 from .residual_data import Decision, UNSENT_ACTION, atomic_file, save_rollout
 
@@ -20,6 +20,17 @@ REWARD = RewardConfig(hero_damage_weight=10, revive_penalty=3, death_penalty=10,
 DAMAGE_BUDGET = REWARD.death_penalty - 0.25
 NORMAL_DAMAGE = 0.25
 BOSS_DAMAGE = 2.0
+STEP_LIMIT_PENALTY = 3.0
+END_RECORD = "residual_end.json"  # written once the session is over, with the number of visits
+# How an episode that has no end of its own closes its trace. Only a pause and
+# STOP cannot depend on what was chosen. A lost input or a stalled step may, so
+# it is charged like a step limit.
+CUTOFFS = {"step_limit": "step_limit", "stopped": "stopped", "interrupted": "pause",
+            "timeout": "fault", "input_lost": "fault"}
+
+
+def cut_penalty(reason):
+    return STEP_LIMIT_PENALTY if reason in ("step_limit", "fault") else 0.
 
 
 def _ledger(env):
@@ -93,6 +104,8 @@ _BOSS_ROOM = re.compile(r"^([A-Z])_(?:MiniBoss|Boss)\d+$")
 
 class ResidualRun:
     def __init__(self, trainer, *, evaluate=False, collect=False, keep=None, seed=0, checkpoint=""):
+        if trainer.policy.pooled is not None and not (evaluate or collect):
+            raise ValueError("Use --evaluate or --collect with a pooled residual checkpoint")
         self.trainer = trainer
         self.evaluate = evaluate
         self.collect = collect
@@ -101,10 +114,14 @@ class ResidualRun:
         self.visit = None
         self.visit_index = 0
         self.random = random.Random(seed)
+        self.seed = seed
         self.blocks = {}
         self.failed = False
         self.recorder = None
         self.visit_data = []
+        self.segment = 0
+        self.open_segment = False
+        self.pending = None
         self.journal = []
         self.clips = set()
         self.episode = None
@@ -119,20 +136,29 @@ class ResidualRun:
             self.rescued = self.rescue_finished = False
             self.rescue_outcome = ""
             self.rescue_hp = (np.nan, np.nan)
+            self.rescue_loss = 0.
+            self.cut_draws = []
             self.hp_start = self.hp_end = (np.nan, np.nan)
             self.final_features = np.full(FEATURE_SIZE, np.nan, dtype=np.float32)
             self.visit_usable = True
             self.visit_update = self.trainer.updates
             self.journal.clear()
-            self.episode = None
+            self.episode = self.pending = None
             group = "B" if room == "B_Wrapping01" else None
             if boss := _BOSS_ROOM.fullmatch(room or ""):
                 group = boss.group(1)
-            block = self.blocks.setdefault(group, [])
-            if not block:
-                block.extend(["teacher"] + ["learner"] * (1 if self.evaluate else 3))
-                self.random.shuffle(block)
-            self.assigned = block.pop()
+            if self.evaluate:
+                self.assigned = "learner" if self.random.random() < .5 else "teacher"
+            else:
+                block = self.blocks.setdefault(group, [])
+                if not block:
+                    block.extend(["teacher"] + ["learner"] * 3)
+                    self.random.shuffle(block)
+                self.assigned = block.pop()
+            self.fault_reason = "prior_fault" if self.failed else ""
+            self.last_draw = -1
+            self.first_value = np.nan
+            self.environment_control = self.failed
             self.reward = RoomReward()
             self.anchors = None
         return "fallback" if self.failed else self.assigned
@@ -144,10 +170,14 @@ class ResidualRun:
         return (np.nan if hp is None else hp, np.nan if maximum is None else maximum)
 
     def begin(self, env, raw, arm, episode=None):
+        self._note_cut_draw("pause")
+        if self.segment and self.open_segment:
+            self._close_trace("pause")  # no episode end came: a pause in mid-fight
         if episode is not None and self.episode is not None:
             self.retry_count += 1
         self.episode = episode
         self.segment += 1
+        self.open_segment = True
         self.arm_name = arm
         self.rows = []
         self.remaining = 0
@@ -155,14 +185,14 @@ class ResidualRun:
         self.valid = True
         self.decision = None
         self.last_raw = None
-        if self.failed:
-            return
         try:
             ledger = _ledger(env)
             if self.segment == 1:
                 self.hp_start = self._hp(raw, ledger)
             self.hp_end = self._hp(raw, ledger)
             self.reward.start(raw, ledger)
+            if self.failed:
+                return
             self.features = Features()
             if self.anchors is not None:
                 self.features.anchors = self.anchors
@@ -170,44 +200,81 @@ class ResidualRun:
         except Exception as error:
             self._fallback(error)
 
+    def _note_cut_draw(self, reason):
+        """List a draw whose step was never observed."""
+        row, self.pending = self.pending, None
+        if row is not None and not row.environment and not row.continued and row.state.mask.sum() > 1:
+            self.cut_draws.append((row.option, reason))
+
     def choose(self, raw, teacher, proposal):
         try:
             return self._choose(raw, teacher, proposal)
         except Exception as error:
             self._fallback(error)
+            if self.pending is None:
+                self._unseen_choice(proposal)
+            else:  # the draw stands, and the teacher plays in its place
+                self.pending.replaced = self.pending.option != 0
             return proposal, False
+
+    def _unseen_choice(self, proposal):
+        """A step of the teacher after a fault of the learner. Nothing is known
+        of its state, but its reward belongs to the draws before it."""
+        mask = np.arange(len(OPTIONS)) == 0
+        state = State(np.zeros(FEATURE_SIZE, dtype=np.float32), mask, False)
+        proposed = tuple(map(int, proposal))
+        self.pending = Decision(state, 0, False, 0., 0., proposed, proposed,
+                                self.episode or 0, self.segment,
+                                probabilities=mask.astype(float), environment=True)
 
     def _choose(self, raw, teacher, proposal):
         self.pending = None
+        self.last_raw = raw  # where the trace ends if this step's outcome is never seen
         if self.failed:
+            self._unseen_choice(proposal)
             return proposal, False
         self.teacher, self.proposal = teacher, proposal
         state = self.features.encode(raw, teacher, proposal)
+        if self.segment == 1 and not self.visit_data:
+            # Before any draw, and for both arms: what the evaluation adjusts for.
+            self.first_value = self.trainer.policy.value(state.features)
         continued = False
-        if self.arm_name == "teacher":
+        if self.arm_name == "teacher" or self.environment_control:
             mask = np.zeros_like(state.mask)
             mask[0] = True
             state.mask = mask
             option, log_prob, value = 0, 0.0, self.trainer.policy.value(state.features)
+            probabilities = mask.astype(float)
         else:
             continued = bool(self.remaining and self.walk_heading in state.walk_headings)
             if continued:
                 self.remaining -= 1
                 option, log_prob = self.current.option, self.current.log_prob
+                probabilities = self.walk_probabilities
                 value = self.trainer.policy.value(state.features)
             else:
-                option, log_prob, value = self.trainer.policy.decide(
-                    state, self.trainer.sampling, keep=self.keep, collect=self.collect, greedy=self.evaluate)
+                option, log_prob, value, probabilities = self.trainer.policy.decide(
+                    state, self.trainer.sampling, keep=self.keep, collect=self.collect,
+                    greedy=self.evaluate, distribution=True)
                 self.current = Transition(state, option, log_prob, value)
                 self.rows.append(self.current)
                 self.remaining = WALK_LENGTH - 1 if is_walk(option) else 0
                 self.walk_heading = state.headings[3]
-        if not (math.isfinite(log_prob) and math.isfinite(value)):
+                self.walk_probabilities = probabilities
+                if state.mask.sum() > 1:
+                    self.last_draw = option
+        if not math.isfinite(log_prob):
             raise FloatingPointError("Non-finite residual decision")
         headings = (*state.headings[:3], self.walk_heading) if continued else state.headings
+        proposed = tuple(map(int, proposal))
+        self.pending = Decision(state, option, continued, log_prob, value, proposed,
+                                proposed, self.episode or 0, self.segment, probabilities=probabilities,
+                                environment=self.environment_control)
+        if not math.isfinite(value):
+            self.pending.value = 0.
+            raise FloatingPointError("Non-finite residual value")
         chosen = option_action(option, proposal, headings)
-        self.pending = Decision(state, option, continued, log_prob, value, tuple(map(int, proposal)),
-                                tuple(map(int, chosen)), self.episode or 0, self.segment)
+        self.pending.selected = tuple(map(int, chosen))
         return chosen, is_walk(option)
 
     def observe(self, env, info, default_reward):
@@ -219,11 +286,12 @@ class ResidualRun:
         row.sent = applied is not None and applied[1] == row.selected[1]
         if 1 <= row.option <= 4:
             row.sent = row.sent and applied[0] == row.selected[0]
+        # `applied_action` is what was asked of the keyboard, also when it failed.
+        lost = info.get("outcome") == "input_lost" or info.get("watchdog_recovery")
+        row.sent = bool(row.sent and not row.replaced and not lost)
         self.visit_data.append(row)
         row.reward = default_reward
         try:
-            if applied is not None:
-                self.features.record_action(applied)
             self.last_raw = info["raw_obs"]
             ledger = _ledger(env)
             self.hp_end = self._hp(self.last_raw, ledger)
@@ -231,7 +299,15 @@ class ResidualRun:
             if not math.isfinite(reward):
                 raise FloatingPointError("Non-finite residual reward")
             row.reward = reward
+            if applied is not None and not self.failed:
+                self.features.record_action(applied)
             self.valid = self.valid and not info.get("watchdog_recovery")
+            if info.get("watchdog_recovery"):
+                # What follows in this visit answers to the draws before it. The
+                # teacher plays it, and nothing in it is drawn.
+                self.environment_control = True
+                self.remaining = 0
+                self.fault_reason = self.fault_reason or "watchdog"
             if self.current is not None:
                 self.current.delivered &= row.sent
                 self.current.add_reward(reward, self.trainer.config.gamma)
@@ -243,6 +319,8 @@ class ResidualRun:
     def _fallback(self, error):
         if not self.failed:
             self.failed = True
+            self.environment_control = True
+            self.fault_reason = type(error).__name__
             self.arm_name = "fallback"
             self.visit_usable = False
             detail = error.strerror if isinstance(error, OSError) else str(error)
@@ -260,30 +338,26 @@ class ResidualRun:
     def episode_end(self, record, recorder):
         self.recorder = recorder
         outcome = record["outcome"]
+        self.open_segment = False
+        reason, state = CUTOFFS.get(outcome, outcome), None
+        if reason == "fault" and self.pending is not None:
+            # The step that failed may have failed because of its choice: it is
+            # kept as not sent, and the fault below is charged to it.
+            self.visit_data.append(self.pending)
+            state = self.pending.state.features
+            self.pending = None
+        self._note_cut_draw(reason)
         usable = self.valid and not self.failed and not record.get("interrupted") and outcome in (
             "cleared", "dead", "step_limit")
         self.visit_usable &= usable
         if record.get("clip"):
             self.clips.add(record["clip"])
-        if self.visit_data and self.last_raw is not None and not self.failed:
-            try:
-                final = self.features.encode(self.last_raw, self.teacher, self.proposal)
-                self.final_features = final.features
-                if outcome == "step_limit":
-                    # The teacher's rooms are cut at the limit too, and the
-                    # archive is read by fits that use both arms.
-                    bootstrap = self.trainer.policy.value(final.features) - 3
-                    if not math.isfinite(bootstrap):
-                        raise FloatingPointError("Non-finite step-limit value")
-                    self.visit_data[-1].bootstrap = bootstrap
-                    if self.current is not None:
-                        self.current.bootstrap = bootstrap
-            except Exception as error:
-                self._fallback(error)
-        if self.visit_data:
+        self._close_trace(CUTOFFS.get(outcome, ""), state if state is not None and state.any() else None)
+        if self.visit_data or self.evaluate or self.last_draw >= 0:
             try:
                 self._save_rollout(record)
-                self._write_decisions(record)
+                if self.visit_data:
+                    self._write_decisions(record)
             except Exception as error:
                 self._fallback(error)
                 # A journal failure after the archive must also invalidate that archive.
@@ -300,6 +374,31 @@ class ResidualRun:
             except Exception as error:
                 self._drop_training(error, record)
 
+    def _close_trace(self, reason, final=None):
+        """`final`: the last state, if the choice there has encoded it already."""
+        if not self.visit_data or self.visit_data[-1].segment != self.segment or self.last_raw is None:
+            return
+        if self.failed and not reason:
+            return
+        row = self.visit_data[-1]
+        if reason:
+            # Stands if the learner can no longer tell what the room is worth.
+            row.cutoff, row.bootstrap = reason, -cut_penalty(reason)
+            row.final_features = np.full(FEATURE_SIZE, np.nan, dtype=np.float32)
+        try:
+            if final is None:
+                final = self.features.encode(self.last_raw, self.teacher, self.proposal).features
+            self.final_features = final
+            if reason:
+                value = self.trainer.policy.value(final)
+                if not math.isfinite(value):
+                    raise FloatingPointError("Non-finite residual bootstrap")
+                row.final_features, row.bootstrap = final, value - cut_penalty(reason)
+                if self.current is not None:
+                    self.current.bootstrap = row.bootstrap
+        except Exception as error:
+            self._fallback(error)
+
     def _update(self, record):
         metrics = self.trainer.update_ready()
         if metrics:
@@ -311,7 +410,7 @@ class ResidualRun:
         self._fallback(error)
         self.trainer.rooms.clear()
         self.trainer.choices = self.trainer.steps = 0
-        if self.visit_data:
+        if self.visit_data or self.evaluate or self.last_draw >= 0:
             try:
                 self._save_rollout(record)
             except Exception:
@@ -328,6 +427,13 @@ class ResidualRun:
         self.rescue_outcome = "stopped" if outcome in (None, "step_limit") and not self.rescued else outcome
         hp, maximum = record.get("room_hp_end"), record.get("room_max_hp_end")
         self.rescue_hp = np.nan if hp is None else hp, np.nan if maximum is None else maximum
+        before, bar = self.hp_end
+        if bar > 0 and before > 0:
+            # Net of healing, in bars. A death, or a rescue whose end nobody saw, costs all he had.
+            after = 0. if self.rescue_outcome == "dead" else hp
+            if after is None:
+                after = 0. if self.rescued else before
+            self.rescue_loss += max(0., before - after) / bar
         if self.visit_data:
             try:
                 self._save_rollout(record)
@@ -343,6 +449,12 @@ class ResidualRun:
     def finish(self):
         if self.recorder is None:
             return
+        try:
+            # What the archives are checked against: a visit missing here was never assigned.
+            with atomic_file(self.recorder.dir / END_RECORD) as stream:
+                stream.write(json.dumps({"visits": self.visit_index}).encode())
+        except Exception as error:
+            self._report({"kind": "end_record_failed", "error": type(error).__name__})
         try:
             broken_clips = getattr(self.recorder, "broken_episode_clips", lambda: ())
             for clip in sorted(self.clips.intersection(broken_clips())):
@@ -362,13 +474,21 @@ class ResidualRun:
         save_rollout(path, self.visit_data, {
             "usable": self.visit_usable and not self.failed, "arm": "fallback" if self.failed else self.arm_name,
             "room": room, "depth": -1 if depth is None else depth, "region": room.partition("_")[0],
-            "visit": self.visit_index, "retry": self.retry_count, "outcome": record["outcome"],
+            "visit": self.visit_index, "last_episode": record.get("episode") or 0, "retry": self.retry_count, "outcome": record["outcome"],
             "rescued": self.rescued, "rescue_finished": self.rescue_finished,
-            "rescue_outcome": self.rescue_outcome,
+            "rescue_outcome": self.rescue_outcome or "",
             "rescue_hp_end": self.rescue_hp[0], "rescue_max_hp_end": self.rescue_hp[1],
+            "rescue_loss": self.rescue_loss,
+            "cut_draws": np.array([option for option, _ in self.cut_draws], dtype=int),
+            "cut_reasons": np.array([reason for _, reason in self.cut_draws], dtype=str),
             "hp_start": self.hp_start[0], "max_hp_start": self.hp_start[1],
             "hp_end": self.hp_end[0], "max_hp_end": self.hp_end[1],
-            "gamma": self.trainer.config.gamma, "keep": self.keep, "checkpoint": self.checkpoint,
+            "gamma": self.trainer.config.gamma, "keep": np.nan if self.trainer.policy.pooled else self.keep,
+            "checkpoint": self.checkpoint, "assigned_arm": self.assigned,
+            "assignment_seed": self.seed, "arm_probability": .5 if self.evaluate else np.nan,
+            "fault_reason": self.fault_reason, "last_draw": self.last_draw, "first_value": self.first_value,
+            "complete_capture": True,
+            "pooled": self.trainer.policy.pooled is not None,
             "update": self.visit_update,
             "mode": "collect" if self.collect else "evaluate" if self.evaluate else "train",
         }, self.final_features)

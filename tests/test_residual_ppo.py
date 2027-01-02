@@ -1,3 +1,5 @@
+import json
+import random
 from types import SimpleNamespace
 
 import numpy as np
@@ -188,11 +190,10 @@ def test_arms_alternate_across_visits_and_survive_retry():
     assert session.arm(1) == session.arm(1)
     assert [session.arm(v) for v in range(1, 5)].count("learner") == 3
     evaluation = ResidualRun(ResidualTrainer(ResidualPolicy()), evaluate=True, seed=19)
-    for first in (10, 20):
-        assert {evaluation.arm(first, "A_Boss01"), evaluation.arm(first + 1, "A_MiniBoss04")} == {
-            "learner", "teacher"}
-        assert {evaluation.arm(first + 2, "B_Boss01"), evaluation.arm(first + 3, "B_MiniBoss02")} == {
-            "learner", "teacher"}
+    rng = random.Random(19)
+    for visit in range(10, 24):
+        expected = "learner" if rng.random() < .5 else "teacher"
+        assert evaluation.arm(visit, "A_Boss01") == evaluation.arm(visit, "A_Boss01") == expected
 
 
 @pytest.mark.parametrize("reflex_at, expected", [(None, [3, 1]), (1, [1, 1, 1, 1])])
@@ -200,7 +201,11 @@ def test_walk_hold_ends_on_reflex_and_delivers_teacher_feedback(monkeypatch, ref
     session = ResidualRun(ResidualTrainer(ResidualPolicy()))
     session.arm(1)
     choices = iter((4, 0, 0, 0))
-    monkeypatch.setattr(session.trainer.policy, "decide", lambda *_, **_kw: (next(choices), 0.0, 0.0))
+    def decide(*_, **_kw):
+        option = next(choices)
+        return option, 0., 0., np.eye(6)[option]
+
+    monkeypatch.setattr(session.trainer.policy, "decide", decide)
     teacher = FakeTeacher(flat_grid())
     monkeypatch.setattr("agent.learn.residual_live.Features", lambda: Features(teacher.base._combat_approach))
     game = FakeEnv([danger(-100, reflex=i == reflex_at, button=ATTACK) for i in range(4)])
@@ -286,7 +291,11 @@ def test_critic_of_other_features_is_refused(tmp_path):
     path = tmp_path / "critic.pt"
     save_checkpoint(path, ResidualTrainer(ResidualPolicy()))
     payload = torch.load(path, weights_only=True)
-    torch.save({**payload, "feature_version": payload["feature_version"] - 1}, path)
+    torch.save({**payload, "feature_version": 4}, path)
+    load_critic(path, ResidualPolicy())
+    with pytest.raises(ValueError, match="Incompatible"):
+        load_checkpoint(path)
+    torch.save({**payload, "feature_version": 3}, path)
     with pytest.raises(ValueError, match="Incompatible"):
         load_critic(path, ResidualPolicy())
 
@@ -365,7 +374,7 @@ def test_visible_beam_segment_and_anchor_memory():
         return None, flat_grid(), (bool(obs["doors"]), None)
 
     history = Features(SimpleNamespace(terrain_view=terrain))
-    view = {"x": 0, "y": 0, "halfWidth": 600, "halfHeight": 400}
+    view = {"x": 0, "y": 0, "halfWidth": 600, "halfHeight": 700}
     beam = {"x": -900, "y": 50, "length": 1800, "angle": 0, "age": .1, "phase": "active"}
     state = history.encode(raw(view=view, beams=[beam], doors=[{"x": -700, "y": 50, "id": 2}]),
                            teacher, [0, IDLE, 0])
@@ -422,7 +431,7 @@ def test_sent_history_and_step_limit_bootstrap(monkeypatch, tmp_path):
     session.arm(1)
     session.begin(FakeEnv([]), danger(), "learner")
     teacher = FakeTeacher()
-    monkeypatch.setattr(session.trainer.policy, "decide", lambda *_, **_kw: (5, 0.0, 0.0))
+    monkeypatch.setattr(session.trainer.policy, "decide", lambda *_, **_kw: (5, 0., 0., np.eye(6)[5]))
     monkeypatch.setattr(session.trainer.policy, "value", lambda _: 7.0)
     session.choose(danger(), teacher, np.array([1, ATTACK, 0]))
     session.observe(FakeEnv([]), {"raw_obs": danger(), "outcome": "step_limit",
@@ -541,7 +550,7 @@ def test_rerouted_residual_walk_retains_reward_without_policy_credit(monkeypatch
     session = ResidualRun(ResidualTrainer(ResidualPolicy()))
     teacher = FakeTeacher(flat_grid())
     monkeypatch.setattr("agent.learn.residual_live.Features", lambda: Features(teacher.base._combat_approach))
-    monkeypatch.setattr(session.trainer.policy, "decide", lambda *_, **_kw: (4, 0.0, 0.0))
+    monkeypatch.setattr(session.trainer.policy, "decide", lambda *_, **_kw: (4, 0., 0., np.eye(6)[4]))
     session.arm(1)
     env = FakeEnv([])
     session.begin(env, danger(), "learner")
@@ -592,7 +601,9 @@ def test_collection_ignores_actor_and_evaluation_does_not_sample():
         model.actor[-1].bias[5] = 20
     state = sample_state(5)
     generator = torch.Generator().manual_seed(8)
-    option, log_prob, _ = model.decide(state, generator, keep=.6, collect=True)
+    option, log_prob, _, probabilities = model.decide(state, generator, keep=.6, collect=True, distribution=True)
+    np.testing.assert_allclose(probabilities, [.6, 0., 0., 0., 0., .4], rtol=1e-6)
+    assert probabilities.sum() == pytest.approx(1.)
     assert np.exp(log_prob) == pytest.approx(.6 if option == 0 else .4)
     generator_state = generator.get_state()
     assert model.decide(state, generator, greedy=True)[0] == 5
@@ -632,6 +643,8 @@ def test_fallback_archives_prior_decisions(monkeypatch, tmp_path):
     with np.load(path) as data:
         assert data["arm"].item() == "fallback" and not data["usable"].item()
         assert data["outcome"].item() == "stopped"
+        assert data["schema_version"].item() == 3
+        assert data["probabilities"][0, 0] == 1.
     assert len(load_rollouts([path], usable_only=False)) == 1
     assert load_rollouts([path]) == []
 
@@ -740,3 +753,205 @@ def test_online_update_waits_for_the_rescue(monkeypatch, tmp_path):
 def test_greedy_choice_is_logged_as_certain():
     option, log_prob, _ = ResidualPolicy().decide(sample_state(5), torch.Generator(), greedy=True)
     assert option == 0 and log_prob == 0
+
+
+def test_watchdog_keeps_triggering_choice_and_recovery_rewards(tmp_path):
+    from agent.learn.pooled import load_pool
+
+    session = ResidualRun(ResidualTrainer(ResidualPolicy()), collect=True)
+    session.arm(1)
+    env = FakeEnv([])
+    session.begin(env, raw(), "learner", 1)
+    teacher = FakeTeacher()
+    proposal = np.array([0, IDLE, 0])
+    for recovery in (False, True, False):
+        session.choose(raw(), teacher, proposal)
+        session.observe(env, {"raw_obs": raw(), "applied_action": proposal,
+                              "watchdog_recovery": recovery}, 0.)
+    session.episode_end({"outcome": "cleared", "episode": 1, "room": "A_Combat01", "depth": 1},
+                        SimpleNamespace(dir=tmp_path))
+    path = tmp_path / "rollouts" / "room_0001.npz"
+    with np.load(path) as data:
+        assert data["terminal_index"].tolist() == []
+        assert data["environment"].tolist() == [False, False, True]
+    rows = load_pool([path])
+    assert rows.steps.tolist() == [1, 1, 1]
+    assert rows.end.tolist() == [False, False, True]
+
+
+@pytest.mark.parametrize("outcome", ["dead", "step_limit"])
+def test_midvisit_pause_tail_kept_before_terminal_outcome(tmp_path, outcome):
+    session = ResidualRun(ResidualTrainer(ResidualPolicy()), collect=True)
+    session.arm(1)
+    env = FakeEnv([])
+    teacher = FakeTeacher()
+    proposal = np.array([0, IDLE, 0])
+    for episode in (1, 2):
+        session.begin(env, raw(), "learner", episode)
+        session.choose(raw(), teacher, proposal)
+        session.observe(env, {"raw_obs": raw(), "applied_action": proposal}, 0.)
+    session.episode_end({"outcome": outcome, "episode": 2, "interrupted": True, "depth": 1},
+                        SimpleNamespace(dir=tmp_path))
+    with np.load(tmp_path / "rollouts" / "room_0001.npz") as data:
+        assert data["cut_draws"].tolist() == []
+        assert data["terminal_reason"].tolist() == (["pause", "step_limit"] if outcome == "step_limit" else ["pause"])
+        assert data["segment"].tolist() == [1, 2]
+
+
+def play_visit(tmp_path, decide, *, steps=3, outcome="dead", record=None, infos=()):
+    """One learner visit in which `decide(step, policy)` may break the learner."""
+    policy = ResidualPolicy()
+    with torch.no_grad():
+        for parameter in policy.critic.parameters():
+            parameter.zero_()
+        policy.critic[-1].bias.fill_(2.)
+    session = ResidualRun(ResidualTrainer(policy), collect=True, keep=.6, seed=3)
+    visit = 1
+    while session.arm(visit) != "learner":
+        visit += 1
+    teacher, proposal, env = mapped_teacher(flat_grid()), np.array([1, ATTACK, 0]), FakeEnv([])
+    session.begin(env, danger(), "learner", 1)
+    for step in range(steps):
+        decide(step, session)
+        chosen, _ = session.choose(danger(), teacher, proposal)
+        session.observe(env, {"raw_obs": danger(), "applied_action": chosen,
+                              "outcome": outcome if step == steps - 1 else None,
+                              **(infos[step] if infos else {})}, 0.)
+    session.episode_end({"outcome": outcome, "episode": 1, "depth": 1, **(record or {})}, SimpleNamespace(dir=tmp_path))
+    return next((tmp_path / "rollouts").glob("*.npz"))
+
+
+def test_learner_fault_keeps_the_draws_and_the_rest_of_the_visit(tmp_path):
+    from agent.learn.pooled import load_pool, trace_reward
+
+    def decide(step, session):
+        if step == 1:  # the critic fails after an option has been drawn
+            session.trainer.policy.critic[-1].bias.data.fill_(float("nan"))
+
+    path = play_visit(tmp_path, decide)
+    with np.load(path) as data:
+        assert data["arm"].item() == "fallback" and data["assigned_arm"].item() == "learner"
+        assert data["environment"].tolist() == [False, False, True]
+        assert data["fault_reason"].item() == "FloatingPointError"
+        assert data["first_value"].item() == 2.
+    rows = load_pool([path])
+    assert rows.choice.tolist() == [True, True, False]
+    assert rows.unseen.tolist() == [False, False, True]
+    assert not rows.bounded and rows.excluded["learner"] == (0, 1)
+    # The death after the fault reaches the draw before it in full, whatever the critic says and lambda is.
+    traced = trace_reward(rows, np.array([0., 0., 50.]), .5)
+    assert traced[1] == pytest.approx(rows.reward[1] + rows.discount[1] * rows.reward[2])
+    assert rows.reward[2] < -9 and traced[2] == 0
+
+
+def test_lost_input_is_charged_like_a_step_limit(tmp_path):
+    from agent.learn.pooled import load_pool
+
+    path = play_visit(tmp_path, lambda *_: None, outcome="input_lost",
+                      infos=({}, {"watchdog_recovery": True}, {"watchdog_recovery": True}))
+    with np.load(path) as data:
+        assert data["terminal_reason"].tolist() == ["fault"]
+        assert data["bootstrap"][-1] == pytest.approx(-1.)
+        assert data["fault_reason"].item() == "watchdog"
+        assert data["mask"].sum(axis=1).tolist()[2] == 1 and data["features"][2].any()
+    rows = load_pool([path])
+    assert rows.choice.tolist() == [True, True, False] and not rows.unseen.any()
+    assert rows.archived_tail[-1] == pytest.approx(2.)
+
+
+def test_a_choice_whose_input_was_lost_keeps_its_row_and_the_fault(tmp_path):
+    from agent.learn.pooled import load_pool
+
+    session = ResidualRun(ResidualTrainer(ResidualPolicy()), collect=True, keep=.6, seed=3)
+    visit = 1
+    while session.arm(visit) != "learner":
+        visit += 1
+    teacher, proposal, env = mapped_teacher(flat_grid()), np.array([1, ATTACK, 0]), FakeEnv([])
+    session.begin(env, danger(), "learner", 1)
+    chosen, _ = session.choose(danger(), teacher, proposal)
+    session.observe(env, {"raw_obs": danger(), "applied_action": chosen}, 0.)
+    session.choose(danger(), teacher, proposal)
+    option = session.pending.option
+    session.episode_end({"outcome": "input_lost", "episode": 1, "depth": 1}, SimpleNamespace(dir=tmp_path))
+    session.finish()
+    path, = (tmp_path / "rollouts").glob("*.npz")
+    with np.load(path) as data:
+        assert data["option"].tolist()[-1] == option and data["sent"].tolist()[-1] is False
+        assert data["terminal_index"].tolist() == [1] and data["terminal_reason"].tolist() == ["fault"]
+        assert not len(data["cut_draws"])
+    rows = load_pool([path])
+    assert rows.choice.tolist()[-1] and not rows.sent[-1] and not rows.missing_visits
+    assert json.loads((tmp_path / "residual_end.json").read_text()) == {"visits": visit}
+
+
+def test_an_override_that_did_not_go_out_is_not_sent(monkeypatch):
+    even = np.full(len(OPTIONS), 1 / len(OPTIONS))
+    for value, outcome, sent in ((0., None, True), (np.nan, None, False), (0., "input_lost", False)):
+        session = ResidualRun(ResidualTrainer(ResidualPolicy()), collect=True, keep=.6, seed=3)
+        visit = 1
+        while session.arm(visit) != "learner":
+            visit += 1
+        teacher, proposal, env = mapped_teacher(flat_grid()), np.array([1, ATTACK, 0]), FakeEnv([])
+        session.begin(env, danger(), "learner", 1)
+        monkeypatch.setattr(session.trainer.policy, "decide", lambda *_, **__: (5, float(np.log(even[5])), value, even))
+        chosen, _ = session.choose(danger(), teacher, proposal)
+        session.observe(env, {"raw_obs": danger(), "applied_action": chosen, "outcome": outcome}, 0.)
+        row, = session.visit_data
+        assert row.option == 5 and row.sent is sent
+
+
+def test_draw_cut_off_by_a_pause_and_rescue_loss_are_archived(tmp_path):
+    session = ResidualRun(ResidualTrainer(ResidualPolicy()), collect=True, keep=.6, seed=3)
+    visit = 1
+    while session.arm(visit) != "learner":
+        visit += 1
+    teacher, proposal, env = mapped_teacher(flat_grid()), np.array([1, ATTACK, 0]), FakeEnv([])
+    session.begin(env, danger(), "learner", 1)
+    session.choose(danger(), teacher, proposal)
+    option = session.pending.option
+    session.begin(env, danger(), "learner", 1)  # the pause came before the step was seen
+    chosen, _ = session.choose(danger(), teacher, proposal)
+    session.observe(env, {"raw_obs": danger(), "applied_action": chosen, "outcome": "step_limit"}, 0.)
+    record = {"outcome": "step_limit", "episode": 1, "depth": 1, "interrupted": True}
+    recorder = SimpleNamespace(dir=tmp_path)
+    session.episode_end(record, recorder)
+    session.rescue_end({**record, "rescued": True, "rescue_outcome": "cleared", "room_hp_end": 70,
+                        "room_max_hp_end": 100}, recorder)
+    path, = (tmp_path / "rollouts").glob("*.npz")
+    with np.load(path) as data:
+        assert data["cut_draws"].tolist() == [option] and data["cut_reasons"].tolist() == ["pause"]
+        assert data["rescue_loss"].item() == pytest.approx(.3)
+        assert data["last_episode"].item() == 1
+
+
+def test_evaluation_archives_every_assigned_visit_with_its_seed(tmp_path):
+    session = ResidualRun(ResidualTrainer(ResidualPolicy()), evaluate=True, seed=7)
+    arm = session.arm(1)
+    session.begin(FakeEnv([]), raw(), arm, 1)
+    session.episode_end({"outcome": "interrupted", "episode": 1, "interrupted": True}, SimpleNamespace(dir=tmp_path))
+    with np.load(tmp_path / "rollouts" / "room_0001.npz") as data:
+        assert data["assigned_arm"].item() == arm
+        assert data["assignment_seed"].item() == 7 and data["arm_probability"].item() == .5
+        assert not len(data["reward"]) and data["hp_start"].item() == 100
+
+
+def test_evaluation_cli_requires_seed():
+    from scripts.train_residual import main
+
+    with pytest.raises(SystemExit):
+        main(["--evaluate", "--resume", "candidate.pt"])
+
+
+def test_terrain_clearance_probes_do_not_leave_picture():
+    teacher = mapped_teacher(flat_grid())
+    history = Features(teacher._combat_approach)
+    close = {"x": 0, "y": 0, "halfWidth": 40, "halfHeight": 40}
+    state = history.encode(danger(-30, view=close), teacher, [0, IDLE, 0])
+    assert not state.features[-11:-3].any()
+    assert not state.mask[1:5].any()
+    # To the right the same picture reaches far enough for every option.
+    wide = {"x": 300, "y": 0, "halfWidth": 440, "halfHeight": 440}
+    state = Features(teacher._combat_approach).encode(danger(-30, view=wide), teacher, [0, IDLE, 0])
+    assert state.features[-11:-3].max() == 1 and state.mask[1] and state.mask[4]
+    unseen = Features(teacher._combat_approach).encode(danger(-30, view=None), teacher, [0, IDLE, 0])
+    assert not unseen.features[-11:-3].any() and not unseen.mask[1:5].any()

@@ -326,7 +326,8 @@ def test_residual_cli_records_arm_and_resumes_frozen_evaluation(tmp_path, macro_
     assert events[:3:2] == [("slot", 3), ("slot", 3)]
     assert train_residual.main(["--resume", str(checkpoint), "--evaluate", *args]) == 0
     evaluation, = set((tmp_path / "runs").iterdir()) - {run}
-    assert all(row["arm"] == "teacher" for row in read_rows(evaluation / "episodes.jsonl"))
+    # Both fights are one visit, and seed 1 draws the learner for it.
+    assert all(row["arm"] == "learner" for row in read_rows(evaluation / "episodes.jsonl"))
     assert not (evaluation / "checkpoints").exists()
 
 
@@ -366,8 +367,9 @@ def test_collection_journal_failure_keeps_archive_and_uses_teacher(tmp_path, mac
     assert [row["arm"] for row in records] == ["learner", "fallback"]
     archive, = (run / "rollouts").glob("*.npz")
     with np.load(archive) as data:
-        assert len(data["features"]) == 3 and not data["usable"].item()
-        assert data["arm"].item() == "fallback"
+        # The teacher's fight after the fault belongs to the same visit.
+        assert data["environment"].tolist() == [False] * 3 + [True] * 3 and not data["usable"].item()
+        assert data["arm"].item() == "fallback" and data["assigned_arm"].item() == "learner"
     assert [row["kind"] for row in read_rows(run / "train.jsonl")] == ["residual_failed"]
 
 

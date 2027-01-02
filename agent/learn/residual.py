@@ -28,7 +28,8 @@ SHOT_FIELDS = 6 + len(SHOT_KINDS)
 SHOT_COUNT = 4
 FEATURE_SIZE = OBSERVATION_SIZE + len(MOVEMENTS) + CALL + 1 + AIM_SECTORS + len(FLAGS) + SHOT_FIELDS * SHOT_COUNT + 8 + 3
 # Raise this whenever a feature means something else, also at the same width.
-FEATURE_VERSION = 4
+FEATURE_VERSION = 5
+OFFLINE_FEATURE_VERSIONS = (4, FEATURE_VERSION)
 WALK_LENGTH = 3
 _THREAT_DISTANCE = 700
 _CLEARANCE_LIMIT = 400.0
@@ -60,12 +61,15 @@ def option_action(option: int, proposed: np.ndarray, headings: tuple[int, ...]) 
     return action
 
 
-def _terrain(raw, anchors, approach, base, position, dash_ready):
-    """Probe the teacher's aligned map. Never turn an uncertain map into permission."""
+def _terrain(raw, anchors, approach, base, position, dash_ready, shown):
+    """Probe the teacher's aligned map. Never turn an uncertain map into permission.
+
+    The map also covers ground outside the picture, which a player can't see: what
+    ends outside `shown` is never clear. Before the first picture nothing is."""
     distances = np.zeros(8, dtype=np.float32)
     walk = np.zeros(8, dtype=bool)
     dash = walk.copy()
-    if position is None or not hasattr(base, "config"):
+    if shown is None or position is None or not hasattr(base, "config"):
         return distances, walk, dash
     _, grid, (aligned, mirror) = approach.terrain_view({**raw, **anchors})
     if not aligned:
@@ -81,10 +85,14 @@ def _terrain(raw, anchors, approach, base, position, dash_ready):
     reaches = sorted({_CLEARANCE_LIMIT, hold, guard, stride}, reverse=True)
     for index, move in enumerate(range(1, 9)):
         nominal = lava.end(position, move, stride)
+        if not cue_in_view(shown, nominal):
+            continue
         # Recheck on each continuation. Also check the full nominal hold when
         # deciding to start it, with one pulse's normal guard beyond it.
         for reach in reaches:
             end = lava.end(position, move, reach)
+            if not cue_in_view(shown, end):
+                continue
             mapped_end = planner.transform(end, mirror)
             if (not grid.terrain_step_clear(start, mapped_end, include_lava=False)
                     or (has_lava and not lava.walk_clear(position, nominal, end))):
@@ -96,7 +104,7 @@ def _terrain(raw, anchors, approach, base, position, dash_ready):
             near, far = lava.landing_span(position, move, dash_distance)
             end = planner.transform(far, mirror)
             # Keep crossings that need a planned takeoff with the teacher.
-            dash[index] = (grid.dash_clear(start, end)
+            dash[index] = (cue_in_view(shown, near) and cue_in_view(shown, far) and grid.dash_clear(start, end)
                            and (not has_lava or (lava.landing_clear(near, far) and not lava.intervals(position, far)))
                            and (not has_pits or gap_step_clear(grid, start, end)))
     return distances, walk, dash
@@ -208,7 +216,8 @@ class Features:
         anchors = {key: list(rows.values()) for key, rows in self.anchors.items()}
         movement_open = can_choose and not getattr(base, "rooted_by_cast", False)
         terrain = {**raw, **anchors, "seen_magma": self.magma}
-        distances, walk, dash = _terrain(terrain, anchors, self.approach, base, position, dash_ready and movement_open)
+        distances, walk, dash = _terrain(terrain, anchors, self.approach, base, position,
+                                         dash_ready and movement_open, screen)
         extra[-11:-3] = distances
         headings = (0, 0, 0, 0)
         walk_headings = ()
@@ -249,6 +258,7 @@ class ResidualPolicy(nn.Module):
                                     nn.Tanh(), nn.Linear(128, 1))
         nn.init.zeros_(self.actor[-1].weight)
         nn.init.zeros_(self.actor[-1].bias)
+        self.pooled = None
 
     @property
     def device(self):
@@ -268,7 +278,13 @@ class ResidualPolicy(nn.Module):
         return float(self.critic(inputs).squeeze(-1))
 
     @torch.no_grad()
-    def decide(self, state, generator, *, keep=0.95, collect=False, greedy=False):
+    def decide(self, state, generator, *, keep=0.95, collect=False, greedy=False, distribution=False):
+        if self.pooled is not None:
+            probabilities = self.pooled.probabilities(state.features, state.mask, collect=collect)
+            option = (int(torch.multinomial(torch.from_numpy(probabilities), 1, generator=generator))
+                      if collect and state.mask.sum() > 1 else int(probabilities.argmax()))
+            decision = (option, math.log(probabilities[option]), self.value(state.features))
+            return (*decision, probabilities) if distribution else decision
         features = torch.as_tensor(state.features, device=self.device)
         prior = prior_logits(torch.as_tensor(state.mask, device=self.device),
                              torch.as_tensor(state.threat, device=self.device), keep)
@@ -277,11 +293,16 @@ class ResidualPolicy(nn.Module):
         else:
             log_probs, value = self(features, prior)
         if greedy:  # the behaviour policy takes its best option for certain
-            return int(log_probs.argmax()), 0.0, float(value)
-        option = 0
-        if state.mask.sum() > 1:
-            option = int(torch.multinomial(log_probs.exp().cpu(), 1, generator=generator))
-        return option, float(log_probs[option]), float(value)
+            option = int(log_probs.argmax())
+            probabilities = np.eye(len(OPTIONS))[option]
+            decision = (option, 0., float(value))
+        else:
+            probabilities = log_probs.exp().cpu().numpy()
+            option = int(torch.multinomial(torch.from_numpy(probabilities), 1, generator=generator)) if state.mask.sum() > 1 else 0
+            probabilities = probabilities.astype(np.float64)
+            probabilities /= probabilities.sum()
+            decision = (option, math.log(probabilities[option]), float(value))
+        return (*decision, probabilities) if distribution else decision
 
 
 def _headings(angle, allowed, clearance):

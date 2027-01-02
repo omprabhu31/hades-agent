@@ -9,7 +9,7 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
-from .residual import FEATURE_SIZE, FEATURE_VERSION, OPTIONS, ResidualPolicy, State, prior_logits
+from .residual import FEATURE_SIZE, FEATURE_VERSION, OFFLINE_FEATURE_VERSIONS, OPTIONS, ResidualPolicy, State, prior_logits
 
 _VERSION = 2
 
@@ -229,6 +229,8 @@ def save_checkpoint(path: Path, trainer: ResidualTrainer):
                "optimizer": trainer.optimizer.state_dict(), "updates": trainer.updates,
                "sampling": trainer.sampling.get_state(), "shuffle": trainer.shuffle.get_state(),
                "rooms": [[_pack(row) for row in room] for room in trainer.rooms]}
+    if trainer.policy.pooled is not None:
+        payload["pooled"] = trainer.policy.pooled.payload()
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}-", delete=False) as handle:
         temporary = Path(handle.name)
@@ -240,10 +242,11 @@ def save_checkpoint(path: Path, trainer: ResidualTrainer):
             temporary.unlink(missing_ok=True)
 
 
-def _load(path):
+def _load(path, *, critic_only=False):
     payload = torch.load(path, map_location="cpu", weights_only=True)
+    compatible = OFFLINE_FEATURE_VERSIONS if critic_only else (FEATURE_VERSION,)
     if (payload.get("version") != _VERSION or payload.get("feature_size") != FEATURE_SIZE
-            or payload.get("feature_version") != FEATURE_VERSION):
+            or payload.get("feature_version") not in compatible):
         raise ValueError(f"Incompatible residual checkpoint {path}")
     return payload
 
@@ -254,6 +257,10 @@ def load_checkpoint(path: Path, device="cpu"):
     config.pop("rollout_steps", None)  # format 2 checkpoints from the earlier step threshold
     trainer = ResidualTrainer(ResidualPolicy().to(device), ResidualConfig(**config))
     trainer.policy.load_state_dict(payload["policy"])
+    if "pooled" in payload:
+        from .residual_score import PooledScorer
+
+        trainer.policy.pooled = PooledScorer.from_payload(payload["pooled"])
     trainer.optimizer.load_state_dict(payload["optimizer"])
     trainer.updates = payload["updates"]
     trainer.sampling.set_state(payload["sampling"])
@@ -264,7 +271,10 @@ def load_checkpoint(path: Path, device="cpu"):
 
 
 def load_critic(path: Path, policy: ResidualPolicy):
-    policy.critic.load_state_dict(_load(path)["critic"])
+    """Load the critic alone and return the version of the features it was fitted on."""
+    payload = _load(path, critic_only=True)
+    policy.critic.load_state_dict(payload["critic"])
+    return payload["feature_version"]
 
 
 def fit_critic(trainer: ResidualTrainer, features, returns, *, epochs: int = 4):
