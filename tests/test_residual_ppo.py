@@ -884,6 +884,22 @@ def test_a_choice_whose_input_was_lost_keeps_its_row_and_the_fault(tmp_path):
     assert json.loads((tmp_path / "residual_end.json").read_text()) == {"visits": visit}
 
 
+def test_an_override_that_did_not_go_out_is_not_sent(monkeypatch):
+    even = np.full(len(OPTIONS), 1 / len(OPTIONS))
+    for value, outcome, sent in ((0., None, True), (np.nan, None, False), (0., "input_lost", False)):
+        session = ResidualRun(ResidualTrainer(ResidualPolicy()), collect=True, keep=.6, seed=3)
+        visit = 1
+        while session.arm(visit) != "learner":
+            visit += 1
+        teacher, proposal, env = mapped_teacher(flat_grid()), np.array([1, ATTACK, 0]), FakeEnv([])
+        session.begin(env, danger(), "learner", 1)
+        monkeypatch.setattr(session.trainer.policy, "decide", lambda *_, **__: (5, float(np.log(even[5])), value, even))
+        chosen, _ = session.choose(danger(), teacher, proposal)
+        session.observe(env, {"raw_obs": danger(), "applied_action": chosen, "outcome": outcome}, 0.)
+        row, = session.visit_data
+        assert row.option == 5 and row.sent is sent
+
+
 def test_draw_cut_off_by_a_pause_and_rescue_loss_are_archived(tmp_path):
     session = ResidualRun(ResidualTrainer(ResidualPolicy()), collect=True, keep=.6, seed=3)
     visit = 1

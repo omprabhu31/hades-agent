@@ -155,3 +155,5 @@ Codex: merge after fixes, all four findings taken.
 5. The level of the screen is 97% in place of 98%; see the measurement below.
 
 Tests: 85 passed in `test_pooled.py` and `test_residual_ppo.py`, pyflakes clean.
+
+**Codex's check of revision 5** found two things, both taken: a session without `residual_end.json` may still be running, so there is no verdict until every session has one (`--close RUN` writes it for a session that broke off, with one visit more than is known); and an override does not count as sent when the learner failed after the draw and the teacher's action went out, nor when the input was lost or its watchdog was at work. At a lost input the state already encoded for the choice closes the trace. 86 tests passed, pyflakes clean. These last fixes were not reviewed again.

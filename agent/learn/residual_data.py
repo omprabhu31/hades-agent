@@ -47,6 +47,7 @@ class Decision:
     cutoff: str = ""
     final_features: np.ndarray | None = None
     environment: bool = False  # the teacher after a fault: reward, but no draw
+    replaced: bool = False  # the learner failed after the draw, and the teacher's action went out
 
 
 def save_rollout(path, decisions, metadata, final_features):

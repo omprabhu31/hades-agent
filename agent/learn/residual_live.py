@@ -211,8 +211,10 @@ class ResidualRun:
             return self._choose(raw, teacher, proposal)
         except Exception as error:
             self._fallback(error)
-            if self.pending is None:  # otherwise the draw stands, and the teacher plays in its place
+            if self.pending is None:
                 self._unseen_choice(proposal)
+            else:  # the draw stands, and the teacher plays in its place
+                self.pending.replaced = self.pending.option != 0
             return proposal, False
 
     def _unseen_choice(self, proposal):
@@ -284,6 +286,9 @@ class ResidualRun:
         row.sent = applied is not None and applied[1] == row.selected[1]
         if 1 <= row.option <= 4:
             row.sent = row.sent and applied[0] == row.selected[0]
+        # `applied_action` is what was asked of the keyboard, also when it failed.
+        lost = info.get("outcome") == "input_lost" or info.get("watchdog_recovery")
+        row.sent = bool(row.sent and not row.replaced and not lost)
         self.visit_data.append(row)
         row.reward = default_reward
         try:
@@ -334,11 +339,12 @@ class ResidualRun:
         self.recorder = recorder
         outcome = record["outcome"]
         self.open_segment = False
-        reason = CUTOFFS.get(outcome, outcome)
+        reason, state = CUTOFFS.get(outcome, outcome), None
         if reason == "fault" and self.pending is not None:
             # The step that failed may have failed because of its choice: it is
             # kept as not sent, and the fault below is charged to it.
             self.visit_data.append(self.pending)
+            state = self.pending.state.features
             self.pending = None
         self._note_cut_draw(reason)
         usable = self.valid and not self.failed and not record.get("interrupted") and outcome in (
@@ -346,7 +352,7 @@ class ResidualRun:
         self.visit_usable &= usable
         if record.get("clip"):
             self.clips.add(record["clip"])
-        self._close_trace(CUTOFFS.get(outcome, ""))
+        self._close_trace(CUTOFFS.get(outcome, ""), state if state is not None and state.any() else None)
         if self.visit_data or self.evaluate or self.last_draw >= 0:
             try:
                 self._save_rollout(record)
@@ -368,7 +374,8 @@ class ResidualRun:
             except Exception as error:
                 self._drop_training(error, record)
 
-    def _close_trace(self, reason):
+    def _close_trace(self, reason, final=None):
+        """`final`: the last state, if the choice there has encoded it already."""
         if not self.visit_data or self.visit_data[-1].segment != self.segment or self.last_raw is None:
             return
         if self.failed and not reason:
@@ -379,7 +386,8 @@ class ResidualRun:
             row.cutoff, row.bootstrap = reason, -cut_penalty(reason)
             row.final_features = np.full(FEATURE_SIZE, np.nan, dtype=np.float32)
         try:
-            final = self.features.encode(self.last_raw, self.teacher, self.proposal).features
+            if final is None:
+                final = self.features.encode(self.last_raw, self.teacher, self.proposal).features
             self.final_features = final
             if reason:
                 value = self.trainer.policy.value(final)

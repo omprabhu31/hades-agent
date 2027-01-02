@@ -4,8 +4,8 @@ Every visit counts for the arm it was assigned to, also after a fault, a fallbac
 visit's undiscounted return, with the rescue's HP loss and death and the step limit's penalty charged. It is adjusted
 for what was known before the visit: the critic's value of the first state, the hero's share of HP and the region.
 Errors are clustered by escape attempt. `--plan CANDIDATE --folder RUNS` fixes the number of sessions before the first
-one is played. There is no verdict before that number is reached, and none that visits whose outcome is missing could
-overturn: every archive is checked against the session's episode log and its end record. The learner is not called
+one is played. There is no verdict before that many sessions are over (`--close RUN` ends one that broke off), and none
+that visits whose outcome is missing could overturn: every archive is checked against the session's episode log and its end record. The learner is not called
 better while it dies in a larger share of its visits than the teacher.
 """
 
@@ -126,6 +126,31 @@ def _complete(row, later, log):
                    for episode, entry in log.items())
 
 
+def _assigned(run, own):
+    """How many visits had an arm drawn, as far as the archives and the log tell."""
+    last = max((row["last"] for row in own), default=0)
+    place = (own[-1]["room"], own[-1]["depth"]) if own else None
+    end = max((row["visit"] for row in own), default=0)
+    for row in _episodes(run):  # fights after the last archive
+        here = row.get("room"), row.get("depth")
+        if row["episode"] > last and here != place:
+            place = here
+            end += 1
+    return end
+
+
+def close(run):
+    """Write the end record of a session that broke off: perhaps in one more visit than is known."""
+    if evaluation_of(run) is None:
+        raise ValueError(f"Not an evaluation session: {run}")
+    if (run / END_RECORD).is_file():
+        raise ValueError(f"The session is over already: {run.name}")
+    records, _, _ = gather([run])
+    visits = _assigned(run, records) + 1
+    (run / END_RECORD).write_text(json.dumps({"visits": visits, "broke_off": True}))
+    return visits
+
+
 def reconcile(records, sessions):
     """(the visits archived to their end, the others as (run, visit, arm)). The seed tells which arm each had drawn."""
     kept, lost = [], []
@@ -135,18 +160,9 @@ def reconcile(records, sessions):
         following = [row["first"] for row in own[1:]] + [np.inf]
         whole = {row["visit"] for row, later in zip(own, following) if _complete(row, later, log)}
         found = {row["visit"]: row["arm"] for row in own}
-        last = max((row["last"] for row in own), default=0)
-        place = (own[-1]["room"], own[-1]["depth"]) if own else None
-        end = max(found, default=0)
-        for episode, row in sorted(log.items()):  # fights after the last archive
-            here = row.get("room"), row.get("depth")
-            if episode > last and here != place:
-                place = here
-                end += 1
+        end = _assigned(run, own)
         if (run / END_RECORD).is_file():
             end = max(end, json.loads((run / END_RECORD).read_text())["visits"])
-        else:
-            end += 1  # it broke off, perhaps in one more visit
         draw = random.Random(seed)
         for visit in range(1, end + 1):
             arm = "learner" if draw.random() < .5 else "teacher"  # as ResidualRun.arm draws it
@@ -284,11 +300,20 @@ def check_plan(sessions, checkpoint, number):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("runs", metavar="RUN", nargs="*", type=Path, help="run folders of --evaluate sessions")
-    parser.add_argument("--sessions", type=int, required=True, help="number of sessions, as fixed by --plan")
+    parser.add_argument("--sessions", type=int, help="number of sessions, as fixed by --plan")
     parser.add_argument("--plan", type=Path, metavar="CANDIDATE", help="fix the comparison of this checkpoint and stop")
     parser.add_argument("--folder", type=Path, help="with --plan: where the run folders will lie")
+    parser.add_argument("--close", type=Path, metavar="RUN", help="write the end record of a session that broke off, once its game is closed, and stop")
     args = parser.parse_args(argv)
-    if args.sessions < 1:
+    if args.close is not None:
+        if args.runs or args.plan or args.folder or args.sessions:
+            parser.error("--close takes nothing else")
+        try:
+            print(f"Closed with {close(args.close.resolve())} visits.")
+        except (OSError, ValueError, KeyError) as error:
+            parser.error(str(error))
+        return 0
+    if args.sessions is None or args.sessions < 1:
         parser.error("--sessions must be positive")
     if (args.plan is None) != (args.folder is None) or (args.plan is None) == (not args.runs):
         parser.error("Supply run folders, or --plan with --folder")
@@ -319,6 +344,9 @@ def main(argv=None):
               f"{np.mean(hp) if hp else np.nan:.2f} ({len(hp)} known)")
     if len(sessions) < args.sessions:
         print(f"No verdict before {args.sessions} sessions ({len(sessions)} supplied).")
+        return 0
+    if going := sorted(run.name for run in sessions if not (run / END_RECORD).is_file()):
+        print(f"No verdict: {', '.join(going)} still run or broke off (then use --close).")
         return 0
     text, result = verdict(records, lost)
     if result is not None:

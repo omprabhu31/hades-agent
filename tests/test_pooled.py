@@ -517,9 +517,12 @@ def test_comparison_withholds_what_lost_visits_could_overturn(tmp_path, capsys):
     draw = random.Random(40)
     arms = ["learner" if draw.random() < .5 else "teacher" for _ in range(42)]
     assert reconcile(records, sessions)[1] == [(Path(small), 7, arms[6]), (Path(small), 41, arms[40])]
-    # Without its end record it broke off, perhaps in one more.
+    # Without its end record it may still run. If it broke off, then perhaps in one more.
     (Path(small) / "residual_end.json").unlink()
+    assert "still run or broke off" in compare(capsys, small, "--sessions", "1")
+    assert "Closed with 42 visits" in compare(capsys, "--close", small)
     assert reconcile(records, sessions)[1][-1] == (Path(small), 42, arms[41])
+    assert "over already" in compare(capsys, "--close", small)
 
 
 def test_an_archive_without_the_visits_end_is_no_outcome(tmp_path):
