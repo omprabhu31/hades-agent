@@ -792,6 +792,7 @@ def test_midvisit_pause_tail_kept_before_terminal_outcome(tmp_path, outcome):
     session.episode_end({"outcome": outcome, "episode": 2, "interrupted": True, "depth": 1},
                         SimpleNamespace(dir=tmp_path))
     with np.load(tmp_path / "rollouts" / "room_0001.npz") as data:
+        assert data["cut_draws"].tolist() == []
         assert data["terminal_reason"].tolist() == (["pause", "step_limit"] if outcome == "step_limit" else ["pause"])
         assert data["segment"].tolist() == [1, 2]
 
@@ -855,6 +856,30 @@ def test_lost_input_is_charged_like_a_step_limit(tmp_path):
     rows = load_pool([path])
     assert rows.choice.tolist() == [True, True, False] and not rows.unseen.any()
     assert rows.archived_tail[-1] == pytest.approx(2.)
+
+
+def test_draw_cut_off_by_a_pause_and_rescue_loss_are_archived(tmp_path):
+    session = ResidualRun(ResidualTrainer(ResidualPolicy()), collect=True, keep=.6, seed=3)
+    visit = 1
+    while session.arm(visit) != "learner":
+        visit += 1
+    teacher, proposal, env = mapped_teacher(flat_grid()), np.array([1, ATTACK, 0]), FakeEnv([])
+    session.begin(env, danger(), "learner", 1)
+    session.choose(danger(), teacher, proposal)
+    option = session.pending.option
+    session.begin(env, danger(), "learner", 1)  # the pause came before the step was seen
+    chosen, _ = session.choose(danger(), teacher, proposal)
+    session.observe(env, {"raw_obs": danger(), "applied_action": chosen, "outcome": "step_limit"}, 0.)
+    record = {"outcome": "step_limit", "episode": 1, "depth": 1, "interrupted": True}
+    recorder = SimpleNamespace(dir=tmp_path)
+    session.episode_end(record, recorder)
+    session.rescue_end({**record, "rescued": True, "rescue_outcome": "cleared", "room_hp_end": 70,
+                        "room_max_hp_end": 100}, recorder)
+    path, = (tmp_path / "rollouts").glob("*.npz")
+    with np.load(path) as data:
+        assert data["cut_draws"].tolist() == [option] and data["cut_reasons"].tolist() == ["pause"]
+        assert data["rescue_loss"].item() == pytest.approx(.3)
+        assert data["last_episode"].item() == 1
 
 
 def test_evaluation_archives_every_assigned_visit_with_its_seed(tmp_path):

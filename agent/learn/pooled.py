@@ -4,7 +4,7 @@ from collections import Counter
 import math
 import json
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -24,9 +24,10 @@ MIN_GROUPS = 8
 # pass any of the three (runtime/analysis/430/revision3/looks.py).
 SCREEN_LEVEL = .98
 DEFAULT_LAMBDA = .95  # fixed before any live session was fitted
-# Schema 2 stops recording at a fault of the learner. What followed is charged
-# against overriding: after an override he loses a whole bar and dies, after the
-# teacher the room pays all it can. Death Defiances could make the first worse.
+# Schema 2 stops recording at a fault of the learner. Every draw of the visit
+# shares what followed, so no single value is the cautious one: a candidate has to
+# pass with each of these in its place. The worst is the loss of a whole bar and a
+# death (spent Death Defiances could be worse), the best all that a room can pay.
 UNSEEN_WORST = -REWARD.hero_damage_weight - REWARD.death_penalty
 UNSEEN_BEST = DAMAGE_BUDGET + REWARD.room_clear_bonus
 
@@ -58,10 +59,13 @@ class Rows:
     excluded: dict | None = None
     bounded: dict | None = None
     unseen: np.ndarray | None = None  # steps after a fault: a reward, but no features
+    unfinished: np.ndarray | None = None  # last rows whose reward holds UNSEEN_WORST for the unrecorded rest
 
     def __post_init__(self):
         if self.unseen is None:
             self.unseen = np.zeros(len(self.x), dtype=bool)
+        if self.unfinished is None:
+            self.unfinished = np.zeros(len(self.x), dtype=bool)
 
     @property
     def choice(self):
@@ -89,7 +93,7 @@ def _distribution(data, indices, mask, action, probability, randomised, path):
     return distribution
 
 
-def _room(data, path, critic, rescue_death, unfinished=None):
+def _room(data, path, critic, rescue_death, unfinished=False):
     full_features, full_mask = data["features"], data["mask"]
     if full_features.shape != (len(full_mask), FEATURE_SIZE) or full_mask.shape[1:] != (len(OPTIONS),):
         raise ValueError(f"Incompatible residual rollout {path}")
@@ -142,11 +146,11 @@ def _room(data, path, critic, rescue_death, unfinished=None):
     old = data["schema_version"].item() == 2
     for index in np.flatnonzero(end):
         row = last_inputs[index]
+        if unfinished and row == len(segments) - 1:
+            reward[index] += discount[index] * UNSEEN_WORST
+            continue
         if rescue_death and index == len(end) - 1:
             reward[index] -= discount[index] * REWARD.death_penalty
-            continue
-        if unfinished is not None and row == len(segments) - 1:
-            reward[index] += discount[index] * unfinished
             continue
         reason, final = terminal.get(row, ("", None))
         if not reason and row == len(segments) - 1:
@@ -206,7 +210,7 @@ def load_pool(paths, critic=None):
     previous_run, previous_depth, previous_episode, dead = None, -1, None, False
     episode_deaths = set()
     group = -1
-    rooms, unseen = [], []
+    rooms, unseen, ends = [], [], []
     totals, unusable, excluded, bounded = Counter(), Counter(), Counter(), Counter()
     sessions, versions, evaluation_seeds = set(), set(), {}
     missing = []
@@ -242,29 +246,34 @@ def load_pool(paths, critic=None):
             markers = dict(zip(data["terminal_index"], data["terminal_reason"])) if "terminal_index" in data else {}
             cutoff = next((i for i, reason in markers.items() if reason != "step_limit"), -1)
             options = data["option"]
+            # A forced row of the teacher often follows the last draw.
+            drawn = np.flatnonzero((data["mask"].sum(axis=1) > 1) & ~data["continued"].astype(bool))
+            drawn = drawn[drawn <= (cutoff if cutoff >= 0 else len(options))]
             last_option = (int(data["last_draw"].item()) if "last_draw" in data else
-                           int(options[cutoff]) if len(options) else -1)
+                           int(options[drawn[-1]]) if len(drawn) else -1)
             categories = ((assigned, None), (assigned, last_option))
             totals.update(set(categories))
             if not data["usable"].item() or arm == "fallback" or not len(options):
                 unusable.update(set(categories))
-            unfinished = None
-            if arm == "fallback" and "complete_capture" not in data:
-                if assigned != "learner":  # no draw is at stake
+            unfinished = arm == "fallback" and "complete_capture" not in data
+            if unfinished:
+                if assigned != "learner" or last_option < 0:  # no draw is at stake
                     excluded[assigned] += 1
                     continue
                 bounded[assigned] += 1
-                unfinished = UNSEEN_WORST if last_option > 0 else UNSEEN_BEST
+            cut_draws = list(zip(data["cut_draws"], data["cut_reasons"])) if "cut_draws" in data else []
+            missing.extend((assigned, str(path), int(option), str(reason)) for option, reason in cut_draws)
             decoded = _room(data, path, critic, rescue_death, unfinished)
             if decoded is None:
                 excluded[assigned] += 1
-                if last_option >= 0:
+                if last_option >= 0 and not cut_draws:
                     reason = data["fault_reason"].item() if "fault_reason" in data else ""
                     missing.append((assigned, str(path), last_option, reason or outcome))
                 continue
             *columns, prior, randomised, tail, deaths, distribution, archived, blind = decoded
             unseen.append(blind)
             count = len(prior)
+            ends.append(unfinished & (np.arange(count) == count - 1))
             versions.add(int(data["feature_version"].item()))
             if (randomised & (columns[2].sum(axis=1) > 1)).any():
                 sessions.add(run)
@@ -277,7 +286,7 @@ def load_pool(paths, critic=None):
     return Rows(*(np.concatenate(column) for column in zip(*rooms, strict=True)), diagnostics=diagnostics,
                 sessions=tuple(sorted(sessions)), feature_versions=tuple(sorted(versions)), missing_visits=tuple(missing),
                 excluded={arm: (excluded[arm], count) for (arm, option), count in totals.items() if option is None},
-                bounded=dict(bounded), unseen=np.concatenate(unseen))
+                bounded=dict(bounded), unseen=np.concatenate(unseen), unfinished=np.concatenate(ends))
 
 
 def trace_reward(rows, value, lam, bootstrap=None):
@@ -482,7 +491,24 @@ def _passes_screen(room, observed, look, override_attempts):
 
 
 def fit_pool(rows, *, seed, lam=DEFAULT_LAMBDA, look=None):
-    """Screen a candidate for live evaluation. Improvement requires the live teacher comparison."""
+    """Screen a candidate for live evaluation. Improvement requires the live teacher comparison.
+
+    With unfinished visits in the pool it must pass with the worst and with the
+    best rest in all of them. The less favourable of the two fits is returned.
+    """
+    if not rows.unfinished.any():
+        return _fit_pool(rows, seed=seed, lam=lam, look=look)
+    lift = rows.unfinished * rows.discount * (UNSEEN_BEST - UNSEEN_WORST)
+    fits = {UNSEEN_WORST: _fit_pool(rows, seed=seed, lam=lam, look=look),
+            UNSEEN_BEST: _fit_pool(replace(rows, reward=rows.reward + lift), seed=seed, lam=lam, look=look)}
+    result = min(fits.values(), key=lambda fit: -np.inf if fit["room_value"]["low"] is None else fit["room_value"]["low"])
+    result["bounds"] = {bound: (fit["room_value"], fit["scorer"] is not None) for bound, fit in fits.items()}
+    if not all(passed for _, passed in result["bounds"].values()):
+        result["scorer"] = None
+    return result
+
+
+def _fit_pool(rows, *, seed, lam, look):
     if lam != DEFAULT_LAMBDA:
         raise ValueError("The candidate lambda is fixed at .95")
     n = len(rows.x)
@@ -521,7 +547,9 @@ def fit_pool(rows, *, seed, lam=DEFAULT_LAMBDA, look=None):
     room[np.flatnonzero(rows.randomised)[first]] = 1.
     room_value = _interval(gain, room, rows.group, SCREEN_LEVEL)
     observed_value = _interval(gain_observed, room, rows.group)
-    override_attempts = len(np.unique(rows.group[votes[:, 1:].any(axis=1)]))
+    # An override that was never played adds only the model's own opinion of it.
+    chosen = votes.argmax(axis=1)
+    override_attempts = len(np.unique(rows.group[possible & (chosen != 0) & (chosen == rows.action)]))
     accepted = _passes_screen(room_value, observed_value, look, override_attempts)
     scorer = None
     refit_counts = majority_counts = consensus_counts = None
@@ -536,14 +564,14 @@ def fit_pool(rows, *, seed, lam=DEFAULT_LAMBDA, look=None):
         majority_counts = np.bincount(majority, minlength=len(OPTIONS)) / len(majority)
         consensus_counts = np.bincount(actual, minlength=len(OPTIONS)) / len(actual)
         agreement = float(np.mean(majority == refit))
-        held_disagreement = float(np.mean(actual != votes[possible].argmax(axis=1)))
+        held_disagreement = float(np.mean(actual != chosen[possible]))
         if not actual.any():
             scorer = None
         else:
             scorer.provenance = {"seed": seed, "lambda": lam, "attempts": room_value["groups"], "look": look,
-                                 "source_features": list(rows.feature_versions)}
+                                 "source_features": {"rollouts": list(rows.feature_versions)}}
     return {"effects": _effects(rows, outcome), "room_value": room_value, "observed_value": observed_value,
             "choice_value": _interval(gain, possible, rows.group), "votes": votes,
-            "chosen": votes.argmax(axis=1), "scorer": scorer, "refit_shares": refit_counts,
+            "chosen": chosen, "scorer": scorer, "refit_shares": refit_counts,
             "majority_shares": majority_counts, "consensus_shares": consensus_counts, "agreement": agreement,
-            "held_disagreement": held_disagreement, "override_attempts": override_attempts}
+            "held_disagreement": held_disagreement, "override_attempts": override_attempts, "bounds": {}}

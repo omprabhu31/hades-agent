@@ -120,6 +120,7 @@ class ResidualRun:
         self.visit_data = []
         self.segment = 0
         self.open_segment = False
+        self.pending = None
         self.journal = []
         self.clips = set()
         self.episode = None
@@ -134,12 +135,14 @@ class ResidualRun:
             self.rescued = self.rescue_finished = False
             self.rescue_outcome = ""
             self.rescue_hp = (np.nan, np.nan)
+            self.rescue_loss = 0.
+            self.cut_draws = []
             self.hp_start = self.hp_end = (np.nan, np.nan)
             self.final_features = np.full(FEATURE_SIZE, np.nan, dtype=np.float32)
             self.visit_usable = True
             self.visit_update = self.trainer.updates
             self.journal.clear()
-            self.episode = None
+            self.episode = self.pending = None
             group = "B" if room == "B_Wrapping01" else None
             if boss := _BOSS_ROOM.fullmatch(room or ""):
                 group = boss.group(1)
@@ -166,6 +169,7 @@ class ResidualRun:
         return (np.nan if hp is None else hp, np.nan if maximum is None else maximum)
 
     def begin(self, env, raw, arm, episode=None):
+        self._note_cut_draw("pause")
         if self.segment and self.open_segment:
             self._close_trace("pause")  # no episode end came: a pause in mid-fight
         if episode is not None and self.episode is not None:
@@ -194,6 +198,12 @@ class ResidualRun:
             self.anchors = self.features.anchors
         except Exception as error:
             self._fallback(error)
+
+    def _note_cut_draw(self, reason):
+        """List a draw whose step was never observed."""
+        row, self.pending = self.pending, None
+        if row is not None and not row.environment and not row.continued and row.state.mask.sum() > 1:
+            self.cut_draws.append((row.option, reason))
 
     def choose(self, raw, teacher, proposal):
         try:
@@ -322,6 +332,7 @@ class ResidualRun:
         self.recorder = recorder
         outcome = record["outcome"]
         self.open_segment = False
+        self._note_cut_draw(CUTOFFS.get(outcome, outcome))
         usable = self.valid and not self.failed and not record.get("interrupted") and outcome in (
             "cleared", "dead", "step_limit")
         self.visit_usable &= usable
@@ -400,6 +411,13 @@ class ResidualRun:
         self.rescue_outcome = "stopped" if outcome in (None, "step_limit") and not self.rescued else outcome
         hp, maximum = record.get("room_hp_end"), record.get("room_max_hp_end")
         self.rescue_hp = np.nan if hp is None else hp, np.nan if maximum is None else maximum
+        before, bar = self.hp_end
+        if bar > 0 and before > 0:
+            # Net of healing, in bars. A death, or a rescue whose end nobody saw, costs all he had.
+            after = 0. if self.rescue_outcome == "dead" else hp
+            if after is None:
+                after = 0. if self.rescued else before
+            self.rescue_loss += max(0., before - after) / bar
         if self.visit_data:
             try:
                 self._save_rollout(record)
@@ -434,10 +452,13 @@ class ResidualRun:
         save_rollout(path, self.visit_data, {
             "usable": self.visit_usable and not self.failed, "arm": "fallback" if self.failed else self.arm_name,
             "room": room, "depth": -1 if depth is None else depth, "region": room.partition("_")[0],
-            "visit": self.visit_index, "retry": self.retry_count, "outcome": record["outcome"],
+            "visit": self.visit_index, "last_episode": record.get("episode") or 0, "retry": self.retry_count, "outcome": record["outcome"],
             "rescued": self.rescued, "rescue_finished": self.rescue_finished,
             "rescue_outcome": self.rescue_outcome or "",
             "rescue_hp_end": self.rescue_hp[0], "rescue_max_hp_end": self.rescue_hp[1],
+            "rescue_loss": self.rescue_loss,
+            "cut_draws": np.array([option for option, _ in self.cut_draws], dtype=int),
+            "cut_reasons": np.array([reason for _, reason in self.cut_draws], dtype=str),
             "hp_start": self.hp_start[0], "max_hp_start": self.hp_start[1],
             "hp_end": self.hp_end[0], "max_hp_end": self.hp_end[1],
             "gamma": self.trainer.config.gamma, "keep": np.nan if self.trainer.policy.pooled else self.keep,

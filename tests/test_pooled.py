@@ -118,9 +118,8 @@ def test_exact_checkpoint_decision_and_sampling(tmp_path):
     assert reloaded.decide(state, torch.Generator(), greedy=True)[0] == 0
 
 
-def test_release_gate_recovers_planted_effect_on_held_attempts(tmp_path):
-    from scripts.fit_residual import main
-
+def planted(tmp_path):
+    """Eight attempts in four sessions where every override gains .3."""
     paths = []
     for group in range(8):
         rows = []
@@ -130,6 +129,13 @@ def test_release_gate_recovers_planted_effect_on_held_attempts(tmp_path):
             row.state.mask[2:] = False
             rows.append(row)
         paths.append(visit(tmp_path / f"session_{group // 2}", 1 + group % 2, 1, rows, outcome="dead"))
+    return paths
+
+
+def test_release_gate_recovers_planted_effect_on_held_attempts(tmp_path):
+    from scripts.fit_residual import main
+
+    paths = planted(tmp_path)
     pool = load_pool(paths)
     result = fit_pool(pool, seed=2, look=4)
     assert result["choice_value"]["low"] > 0
@@ -141,7 +147,7 @@ def test_release_gate_recovers_planted_effect_on_held_attempts(tmp_path):
     assert fit_pool(pool, seed=9, look=4)["room_value"] == result["room_value"]
     assert result["observed_value"]["estimate"] > 0
     assert result["held_disagreement"] == 0
-    critic_path, output = tmp_path / "critic.pt", tmp_path / "candidate.pt"
+    critic_path, output = tmp_path / "critic.pt", tmp_path / "elsewhere" / "candidate.pt"
     critic = ResidualPolicy()
     with torch.no_grad():
         for parameter in critic.critic.parameters():
@@ -159,8 +165,17 @@ def test_release_gate_recovers_planted_effect_on_held_attempts(tmp_path):
     log = [json.loads(line) for line in (tmp_path / "pooled_fits.jsonl").read_text().splitlines()]
     assert [(row["settings"]["seed"], row["result"], row["exploratory"]) for row in log] == [
         (9, "passed", False), (10, "refused", False), (10, "passed", True)]
+    # Fits elsewhere share the log beside the runs; one after an exploratory fit says so.
+    assert main([*args[:-1], str(tmp_path / "other.pt"), "--seed", "9"]) == 0
+    last = json.loads((tmp_path / "pooled_fits.jsonl").read_text().splitlines()[-1])
+    assert last["after_exploratory"] == 1 and last["result"] == "passed"
+    assert load_checkpoint(tmp_path / "other.pt").policy.pooled.provenance["after_exploratory"] == 1
+    with pytest.raises(SystemExit):  # a later look without the visits of the first
+        main([*args[2:], "--seed", "9"])
+    last = json.loads((tmp_path / "pooled_fits.jsonl").read_text().splitlines()[-1])
+    assert last["result"] == "refused" and "left out" in last["reason"]
     assert log[0]["look"] == 4 and len(log[0]["settings"]["sessions"]) == 4
-    assert provenance["source_features"] == [5]
+    assert provenance["source_features"] == {"rollouts": [5], "critic": 5}
     assert provenance["attempts"] == 8 and provenance["look"] == 4 and provenance["seed"] == 9
     assert len(provenance["inputs"]) == len(paths)
 
@@ -223,17 +238,47 @@ def test_schema_two_keeps_watchdog_visits_and_bridges_a_pause(tmp_path):
     assert trace_reward(pool, np.zeros(2), 1., pool.archived_tail) == pytest.approx([1. + .9 * 2., -1.])
 
 
-@pytest.mark.parametrize("option, bound", [(1, UNSEEN_WORST), (0, UNSEEN_BEST)])
-def test_schema_two_fault_is_bounded_against_the_override(tmp_path, option, bound):
-    row = decision(option, .08 if option else .6, 0.)
-    learner = old_archive(visit(tmp_path, 1, 1, [row], usable=False, keep=.6, arm="fallback",
-                                assigned_arm="learner"))
-    teacher = old_archive(visit(tmp_path, 2, 2, [decision(0, .6, 0.)], usable=False, keep=.6, arm="fallback",
-                                assigned_arm="teacher"))
-    pool = load_pool([learner, teacher])
-    assert pool.reward == pytest.approx([.9 * bound])
+def forced(reward=0., segment=0):
+    row = decision(0, 1., reward, segment=segment)
+    row.state.mask[1:] = False
+    row.probabilities = row.state.mask.astype(float)
+    return row
+
+
+def test_schema_two_fault_takes_the_last_draw_before_forced_rows(tmp_path):
+    def fault(number, rows, assigned="learner"):
+        return old_archive(visit(tmp_path, number, number, rows, usable=False, keep=.6, arm="fallback",
+                                 assigned_arm=assigned))
+
+    pool = load_pool([fault(1, [decision(1, .08, 0.), forced()]), fault(2, [decision(0, .6, 0.)], "teacher"),
+                      fault(3, [forced()])])
+    assert pool.reward == pytest.approx([0., .9 * UNSEEN_WORST])
+    assert pool.unfinished.tolist() == [False, True]
     assert pool.bounded == {"learner": 1}
-    assert pool.excluded == {"learner": (0, 1), "teacher": (1, 1)}
+    assert pool.diagnostics["learner", 1] == (1, 1)
+    assert pool.excluded == {"learner": (1, 2), "teacher": (1, 1)}
+
+
+@pytest.mark.parametrize("option", [0, 1])
+def test_unfinished_visits_must_pass_with_both_bounds(tmp_path, option):
+    paths = planted(tmp_path)
+    assert fit_pool(load_pool(paths), seed=2, look=4)["scorer"] is not None
+    row = decision(option, .5, 0.)
+    row.state.mask[2:] = False
+    broken = visit(tmp_path / "session_0", 9, 1, [row, forced()], arm="fallback", assigned_arm="learner", usable=False)
+    pool = load_pool([*paths, broken])
+    result = fit_pool(pool, seed=2, look=4)
+    assert set(result["bounds"]) == {UNSEEN_WORST, UNSEEN_BEST}
+    # The harmful bound is the worst after an override and the best after the teacher.
+    harmful, other = (UNSEEN_WORST, UNSEEN_BEST) if option else (UNSEEN_BEST, UNSEEN_WORST)
+    assert result["bounds"][harmful][0]["low"] < result["bounds"][other][0]["low"]
+    assert result["room_value"] == result["bounds"][harmful][0]
+    assert (result["scorer"] is not None) == all(passed for _, passed in result["bounds"].values())
+
+
+def test_cut_draws_are_listed(tmp_path):
+    path = visit(tmp_path, 1, 1, [decision(0, .6, 0.)], cut_draws=np.array([2]), cut_reasons=np.array(["pause"]))
+    assert load_pool([path]).missing_visits == (("learner", str(path), 2, "pause"),)
 
 
 def test_draw_without_a_row_is_reported(tmp_path):
@@ -327,61 +372,137 @@ def test_sessions_count_only_with_randomised_learner_rows(tmp_path):
     assert load_pool(paths).sessions == (tmp_path / "learner",)
 
 
-def evaluation(folder, seed, outcomes, **metadata):
-    """Visits with the arms that `seed` draws; `outcomes(visit, learner)` gives the reward."""
-    draw, paths = random.Random(seed), []
+def test_an_override_never_played_is_no_evidence(tmp_path):
+    paths = planted(tmp_path)
+    pool = load_pool(paths)
+    assert fit_pool(pool, seed=2, look=4)["override_attempts"] == 8
+    # In one attempt the teacher was drawn wherever the rule overrides.
+    group = pool.group == 0
+    pool.action[group] = 0
+    result = fit_pool(pool, seed=2, look=4)
+    assert result["votes"][group, 1].any()
+    assert result["override_attempts"] == 7 and result["scorer"] is None
+
+
+def evaluation(folder, seed, play, **metadata):
+    """An evaluation session with the arms that `seed` draws. `play(visit, learner)` gives the
+    rewards, or the rewards and metadata of its own."""
+    draw = random.Random(seed)
     for number in range(1, 41):
         learner = draw.random() < .5
-        paths.append(visit(folder, number, number % 5, [decision(0, 1., outcomes(number, learner), segment=1)], **{
+        rewards, own = play(number, learner), {}
+        if isinstance(rewards, tuple):
+            rewards, own = rewards
+        rows = [decision(0, 1., reward, segment=1) for reward in np.atleast_1d(rewards)]
+        if cutoff := own.pop("cutoff", ""):
+            rows[-1].cutoff, rows[-1].final_features = cutoff, np.zeros(FEATURE_SIZE)
+        visit(folder / "rollouts", number, number % 5, rows, **{
             "mode": "evaluate", "assigned_arm": "learner" if learner else "teacher", "arm_probability": .5,
             "assignment_seed": seed, "checkpoint": "abc", "first_value": number % 3, "rescue_hp_end": np.nan,
-            "hp_start": 45., "max_hp_start": 50., "hp_end": 12., **metadata}))
-    return paths
+            "rescue_loss": 0., "hp_start": 45., "max_hp_start": 50., "hp_end": 12., **metadata, **own})
+    return str(folder)
+
+
+def better(number, learner):
+    return number % 3 + .5 * learner + .1 * (number % 2)
+
+
+def compare(capsys, *args):
+    from scripts.compare_arms import main
+
+    try:
+        main([*args])
+    except SystemExit:
+        return capsys.readouterr().err
+    return capsys.readouterr().out
 
 
 def test_comparison_fixes_its_sessions_and_reads_by_assigned_arm(tmp_path, capsys):
-    from scripts.compare_arms import main
-
-    def better(number, learner):
-        return number % 3 + .5 * learner + .1 * (number % 2)
-
     # Faults don't take a visit out of its arm.
-    evaluation(tmp_path / "one", 40, better, arm="fallback", usable=False)
-    evaluation(tmp_path / "two", 41, better)
-    evaluation(tmp_path / "three", 42, better)
-    one, two, three = (str(tmp_path / name) for name in ("one", "two", "three"))
-    assert main([one, "--sessions", "2"]) == 0
-    assert "No verdict before 2 sessions" in capsys.readouterr().out
-    for wrong in ([one, "--sessions", "1"], [two, three, "--sessions", "2"], [one, two, three, "--sessions", "2"]):
-        with pytest.raises(SystemExit):
-            main(wrong)
-    assert main([two, one, "--sessions", "2"]) == 0
-    output = capsys.readouterr().out
+    one = evaluation(tmp_path / "one", 40, better, arm="fallback", usable=False)
+    assert "No verdict before 2 sessions" in compare(capsys, one, "--sessions", "2")
+    assert "other settings" in compare(capsys, one, "--sessions", "1")
+    two = evaluation(tmp_path / "two", 41, better)
+    evaluation(tmp_path / "another", 43, better, checkpoint="def")
+    output = compare(capsys, two, one, "--sessions", "2")
     assert "better per room" in output and "per room visit only" in output and "18 attempts" in output
+    assert "whole run folders" in compare(capsys, str(next((tmp_path / "one").rglob("*.npz"))), "--sessions", "2")
+    three = evaluation(tmp_path / "three", 42, better)
+    assert "left out: three" in compare(capsys, one, two, "--sessions", "2")
+    assert "fixed at 2" in compare(capsys, one, two, three, "--sessions", "2")
+
+
+def test_comparison_sees_a_session_by_its_settings_alone(tmp_path, capsys):
+    one = evaluation(tmp_path / "one", 40, better)
+    lost = tmp_path / "lost"
+    lost.mkdir()
+    (lost / "meta.json").write_text(json.dumps({"seed": 44, "configs": {
+        "residual_collection": {"mode": "evaluate", "checkpoint": "abc"}}}))
+    assert "better per room" in compare(capsys, one, "--sessions", "1")  # no fight, nothing to tell
+    (lost / "episodes.jsonl").write_text('{"episode": 1, "room": "A_Combat01", "depth": 2, "outcome": "dead"}\n')
+    assert "left out: lost" in compare(capsys, one, "--sessions", "1")
+    assert "fixed at 1" in compare(capsys, one, str(lost), "--sessions", "1")
 
 
 def test_comparison_refuses_shared_seeds_and_foreign_assignments(tmp_path):
-    from scripts.compare_arms import unrecorded, visits
+    from scripts.compare_arms import gather, unrecorded
 
-    first = evaluation(tmp_path / "one", 40, lambda *_: 0.)
-    second = evaluation(tmp_path / "two", 40, lambda *_: 0.)
+    first, second = (evaluation(tmp_path / name, 40, lambda *_: 0.) for name in ("one", "two"))
     with pytest.raises(ValueError, match="share"):
-        visits([*first, *second])
+        gather([Path(first), Path(second)])
     with pytest.raises(ValueError, match="shared"):
-        load_pool([first[0], second[0]])
-    records, sessions, _ = visits(first[1:])
-    assert sum(unrecorded(records, sessions).values()) == 1
+        load_pool([Path(run) / "rollouts" / "room_0001.npz" for run in (first, second)])
+    records, sessions, _ = gather([Path(first)])
     records[0]["arm"] = "teacher" if records[0]["arm"] == "learner" else "learner"
     with pytest.raises(ValueError, match="not assigned"):
         unrecorded(records, sessions)
 
 
-def test_comparison_charges_a_rescue_death(tmp_path):
-    from scripts.compare_arms import visits
+def test_comparison_withholds_what_lost_visits_could_overturn(tmp_path, capsys):
+    from scripts.compare_arms import gather, unrecorded
 
-    paths = evaluation(tmp_path / "one", 40, lambda *_: 1., outcome="step_limit", rescue_outcome="dead")
-    records, _, _ = visits(paths)
-    assert records[0]["dead"] and records[0]["return"] == pytest.approx(1. - .9 * 10.)
+    small = evaluation(tmp_path / "small" / "one", 40, better)
+    large = evaluation(tmp_path / "large" / "one", 40, lambda number, learner: (
+        11. * learner - 5 + .1 * (number % 2), {"outcome": "cleared" if learner or number % 4 else "dead"}))
+    for run in (small, large):
+        (Path(run) / "rollouts" / "room_0007.npz").unlink()
+    assert "1 visits have no archive" in compare(capsys, small, "--sessions", "1")
+    assert "better per room" in compare(capsys, large, "--sessions", "1")
+    # Two fights in a room after the last archive are one more lost visit.
+    (Path(small) / "episodes.jsonl").write_text("".join(
+        json.dumps({"episode": number, "room": "A_Combat09", "depth": 9, "outcome": "cleared"}) + "\n" for number in (41, 42)))
+    records, sessions, _ = gather([Path(small)])
+    draw = random.Random(40)
+    arms = ["learner" if draw.random() < .5 else "teacher" for _ in range(41)]
+    assert unrecorded(records, sessions) == [(Path(small), 7, arms[6]), (Path(small), 41, arms[40])]
+
+
+def test_comparison_charges_rescues_and_the_step_limit(tmp_path):
+    from scripts.compare_arms import gather
+
+    def limited(*_):
+        return [1., 1.], {"cutoff": "step_limit"}
+
+    for name, rescue, expected in (("dead", "dead", 2. - 3. - 4. - 10.), ("cleared", "cleared", 2. - 3. - 4.)):
+        run = evaluation(tmp_path / name, 40, limited, outcome="step_limit", rescue_outcome=rescue, rescue_loss=.4)
+        records, _, _ = gather([Path(run)])
+        assert records[0]["return"] == pytest.approx(expected)
+        assert records[0]["dead"] == records[0]["failed"] == (rescue == "dead")
+
+
+def test_late_deaths_are_never_called_better(tmp_path, capsys):
+    def late(number, learner):
+        rewards = np.zeros(830)
+        rewards[0], rewards[-1] = .3 * learner + .01 * (number % 2), -10. if learner else 2.
+        return rewards, {"outcome": "dead" if learner else "cleared", "gamma": .995}
+
+    run = evaluation(tmp_path / "late" / "one", 7, late)
+    assert "worse per room" in compare(capsys, run, "--sessions", "1")
+    # Nor when what it gains outweighs the deaths.
+    run = evaluation(tmp_path / "rich" / "one", 7, lambda number, learner: (
+        30. * learner + .01 * (number % 2), {"outcome": "dead" if learner and number % 4 == 0 else "cleared"}))
+    output = compare(capsys, run, "--sessions", "1")
+    assert "No verdict: the return is higher, but the learner died" in output and "better per room" not in output
 
 
 def test_nonfinite_pooled_parameters_refused():

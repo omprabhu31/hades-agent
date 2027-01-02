@@ -123,3 +123,25 @@ bash "$analysis/353/run" hades-430 "$analysis/430/simulate.py" --workers 4 --rar
 ```
 
 Single fits took 1.5 to 1.9 s of processor time at 8 attempts, 2.3 s at 12 and 5.2 s at 30, so about 20 minutes of processor time, or 5 to 6 minutes with four free cores. It will take longer beside a game.
+
+## Revision 4
+
+Fixes for the third review's findings (`runtime/analysis/430/review3-claude/`), by Claude. They replace what revision 3 says on the same points.
+
+1. **Schema 2 faults.** The last draw is now the last row with more than one option, not the last row, which is often a forced step of the teacher. Every draw of the visit shares the unrecorded rest, so a pool with such visits is fitted twice, with -20 and with +11.75 in all of them, and a candidate must pass both times. The fitter prints both and reports the less favourable fit. Two limits: the two fits do not cover every mix of values when there are several such visits, and spent Death Defiances could be worse than -20. A visit in which nothing was drawn is left out.
+2. **Evidence.** The screen asks for 8 attempts in which the held-out override was also the action played. `looks.py` now has a fitted gain that is wrong by a fixed amount (0 to .6), at the 98% level and with 4,000 runs a case. Chance that a null rule passes any of three looks, over all wrong gains and both sets of looks:
+
+   | Overrides an attempt | Old rule (voted for) | New rule (played) |
+   | ---: | ---: | ---: |
+   | 1 | .001 to .104 | .000 |
+   | 2 | .010 to .103 | .000 to .002 |
+   | 5 | .033 to .091 | .008 to .035 |
+   | 20 | .051 to .080 | .044 to .062 |
+
+   The price: with exactly 8 attempts, each must have played one. In `power.py`, 2 of the 3 planted fits at 8 attempts with a positive interval had only 7 such attempts; all 4 at 12 attempts were released. Such candidates wait for the next look.
+3. **Fit log.** `pooled_fits.jsonl` lies beside the run folders, which must share one parent. An official fit must contain every visit file of the earlier official fits. One that follows exploratory fits at the same look is marked in the log, the output and the checkpoint (`after_exploratory`).
+4. **Endpoint v2 of `compare_arms.py`.** The undiscounted return of the visit, less the rescue's HP loss (10 a bar, net of healing), a rescue's death and 3 for each step limit or lost input. The critic's value stays a covariate. The learner is not called better if its share of visits with a death or a failed rescue is above the teacher's, and the output gives both shares.
+5. **Complete sessions.** The script takes run folders only. It reads the settings of every folder beside them and refuses if an evaluation of the same checkpoint is missing from the call. A session that never reached a fight is ignored. Visits without an archive count, also those that `episodes.jsonl` shows after the last archive. Their arm follows from the seed. A verdict stands only if it also holds with these visits at their worst for the arm it favours and at their best for the other: -20 and +11.75, or the most extreme visit seen if that is further out. They count as deaths of the learner when the deaths are compared.
+6. **Smaller.** `source_features` names the versions of the rollouts and of the critic. Archives list draws cut off by a pause or STOP (`cut_draws`), and the fitter prints them. They also hold `rescue_loss` and `last_episode`, so evaluation archives written before this revision cannot be compared.
+
+Verification, through the lock: `tests/test_pooled.py` and `tests/test_residual_ppo.py` 81 passed, `tests/test_learn_cli.py` and `tests/test_step_limit_rescue.py` 49 passed, pyflakes clean. Not run: the full suite, the sweep, a live session. The lead's sweep command is the one in revision 3.

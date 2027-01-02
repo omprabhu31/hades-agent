@@ -271,7 +271,10 @@ def load_checkpoint(path: Path, device="cpu"):
 
 
 def load_critic(path: Path, policy: ResidualPolicy):
-    policy.critic.load_state_dict(_load(path, critic_only=True)["critic"])
+    """Load the critic alone and return the version of the features it was fitted on."""
+    payload = _load(path, critic_only=True)
+    policy.critic.load_state_dict(payload["critic"])
+    return payload["feature_version"]
 
 
 def fit_critic(trainer: ResidualTrainer, features, returns, *, epochs: int = 4):
