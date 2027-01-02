@@ -20,7 +20,7 @@ def scene(position=HERE, vases=VASES, **changes):
             "breakables": [{"id": n, "name": "Breakable", "x": HERE[0] + dx, "y": HERE[1] + dy}
                            for n, (dx, dy) in enumerate(vases)],
             "enemies": [{"id": 99, "name": "HeavyRangedElite", "x": HERE[0] - 900, "y": HERE[1] + 96, "hpFrac": 1.0}],
-            "traps": [], **changes}
+            "traps": [], "view": {"x": position[0], "y": position[1], "halfWidth": 960, "halfHeight": 550}, **changes}
 
 
 def play(policy, looks, **changes):
@@ -78,7 +78,7 @@ def test_no_swing_while_he_gets_anywhere():
 
 def wedged(policy, obs):
     policy.act(obs)
-    policy._wedge_steps.extend([(0.1, 2.0)] * 10)
+    policy._wedge_steps.extend([(0.1, 2.0, HERE)] * 10)
     return policy._break_pots(obs, HERE)
 
 
@@ -104,7 +104,7 @@ def test_only_so_many_swings_in_one_place_and_only_pressed_ones_count():
     def look(button):
         policy._previous_button = button
         policy._observe_wedge(obs, HERE)
-        policy._wedge_steps.extend([(0.1, 2.0)] * 10)
+        policy._wedge_steps.extend([(0.1, 2.0, HERE)] * 10)
         return policy._break_pots(obs, HERE)
 
     for _ in range(6):
@@ -115,6 +115,8 @@ def test_only_so_many_swings_in_one_place_and_only_pressed_ones_count():
     assert look(ATTACK) is None
     away = HERE[0] + 200, HERE[1]
     there = scene(away, [(dx + 200, dy) for dx, dy in VASES])
+    policy._wedge_steps.clear()
+    policy._wedge_steps.extend([(0.1, 2.0, away)] * 10)
     assert policy._break_pots(there, away) is not None
 
 
@@ -168,7 +170,7 @@ def test_no_swing_into_lava_a_trap_or_a_fuse():
     def aims(**changes):
         policy, obs = HeuristicPolicy(), scene(vases=[(0, 40)], **changes)
         policy.act(obs)
-        policy._wedge_steps.extend([(0.1, 2.0)] * 10)
+        policy._wedge_steps.extend([(0.1, 2.0, HERE)] * 10)
         policy._lava_view = LavaView(obs) if changes else None
         return policy._break_pots(obs, HERE)
 
@@ -200,3 +202,37 @@ def test_the_beam_dodge_leaves_out_walks_that_failed_here():
     policy._stall_headings = {}
     policy._combat_approach.terrain_view = lambda obs: (None, Wall(), (True, None))
     assert math.sin((policy._off_brimstone(obs, HERE, (0, IDLE, 0), [])[0] - 1) * math.pi / 4) < 0
+
+
+def test_only_vases_in_the_picture():
+    view = {"x": HERE[0] - 930, "y": HERE[1], "halfWidth": 960, "halfHeight": 550}
+    assert not swings(play(HeuristicPolicy(), 30, vases=[(49, 0)], view=view))
+    assert swings(play(HeuristicPolicy(), 30, vases=[(-20, 0)], view={**view, "x": HERE[0] - 800}))
+
+
+def test_blows_and_slow_walking_are_no_wedge():
+    policy = HeuristicPolicy()
+    for look in range(30):
+        obs = scene()
+        obs["hero"]["hp"] -= 2 * look  # no beam: something strikes him
+        assert policy.act(obs)[1] != ATTACK
+    policy = HeuristicPolicy()
+    for look in range(30):  # 100 units a second, a vase always at his side
+        place = HERE[0] - 10 * look, HERE[1]
+        assert policy.act(scene(place, [(29 - 10 * look, 23)]))[1] != ATTACK
+
+
+def test_the_dash_stays_open_when_the_vases_are_gone_and_lands_off_every_beam():
+    policy, obs = HeuristicPolicy(), scene(vases=[])
+    policy.act(obs)
+    in_a_beam(policy)
+    policy._stall_origin, policy._in_beam = HERE, True
+    policy._wedge_steps.clear()
+    policy._wedge_steps.extend([(0.1, 0.0, HERE)] * 10)
+    policy._wedge_tries = (heuristic._room_visit(obs), HERE), _WEDGE_TRIES, frozenset()
+    dash = policy._break_pots(obs, HERE)
+    assert dash is not None and dash[1] == DASH
+    across = policy.estimate_brimstone(obs)[0]
+    short = LavaView.end(HERE, 7, policy.config.dash_distance * heuristic._LANDING_FRACTIONS[0])
+    policy.estimate_brimstone = lambda *_: [across, ((HERE[0] - 900, short[1]), (1, 0), (0, 1), 1800.0, 1.0, 98)]
+    assert policy._dash_off_beam(obs, HERE, set(range(1, 9)) - {7}) == 0

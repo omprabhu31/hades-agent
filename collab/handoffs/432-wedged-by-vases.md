@@ -57,3 +57,12 @@ Beam rooms of live158 to live163 with the whole policy and the recorded orders f
 Tests: `test_wedged_by_pots.py` now 16; `test_policy_heuristic.py` (288) and the files on stalls, lava, beams, casts, combos, Calls, approach, environment, imitation and the residual pass; pyflakes clean. No full suite.
 
 Open: whether a dash carries him past vases that did not break is not known from the logs. If a later guard takes the swing back at every look, the limit of four is never reached and he goes on asking for it; not seen in the replays.
+
+### After the second review (Codex, third round)
+Codex: merge after fixes. Taken:
+1. Only pots in the picture count (`CueView.drawn`), for the trigger and for the aim.
+2. The last-resort dash has to end off every beam at all three landing distances, not only the usual one.
+3. Health lost while no beam lies on him empties the memory, as a blow does; and he must be within 75 units of where the second began, so slow but steady walking is no wedge. Not taken: that the vases have to lie in the way he walks. In live164 he walked up into the wall with the vases below him.
+4. After the fourth swing the dash stays open when no pot is left.
+
+Replay with the policy's own orders again: from 0 s swings at 13.9, 15.6, 17.2 and 18.8 s, then dashes from 21.3 s; from 14 s swings at 16.1 to 20.9 and dashes from 22.7. Tests: 19 in `test_wedged_by_pots.py`; 639 passed with the policy's, the stall, lava and beam files; pyflakes clean. This round was not reviewed again.

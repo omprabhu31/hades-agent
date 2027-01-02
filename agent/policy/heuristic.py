@@ -3086,7 +3086,7 @@ class HeuristicPolicy:
         self._stall_headings: dict[int, int] = {}  # heading to next eligible decision
         self._floor_trail: deque = deque(maxlen=_FLOOR_TRAIL)  # (visit, pose), a hero's width apart
         self._wedge_failed: tuple = (None, {})  # the slot, and heading to when it last failed there
-        self._wedge_steps: deque = deque()  # (seconds, distance) of the last walks, newest last
+        self._wedge_steps: deque = deque()  # (seconds, distance, place it began) of the last walks, newest last
         self._wedge_free = -math.inf  # from when on standing still tells of an obstacle
         self._wedge_tries = None, 0, frozenset()  # (visit, place), swings there, headings dashed there
         self._wedge_due = None  # the swing (0) or the dash (its heading) chosen at the last look
@@ -3863,12 +3863,16 @@ class HeuristicPolicy:
             return
         if self._previous_button != IDLE or self._cast_holds():
             self._wedge_free = self._game_now + _WEDGE_SWING
+        # Health lost this look: a blow stops him on the spot, a beam's burning does not.
+        if self._damage_steps == self.config.recent_damage_steps and not self._in_beam:
+            self._wedge_steps.clear()
         if self._game_now < self._wedge_free:
             self._wedge_steps.clear()
         elif self._previous_move or self._held_in_beam:
             steps = self._wedge_steps
-            steps.append((self._frame_delta_seconds, math.dist(position, self._previous_position)))
-            while sum(seconds for seconds, _ in steps) - steps[0][0] >= _WEDGE_SECONDS - 1e-6:
+            steps.append((self._frame_delta_seconds, math.dist(position, self._previous_position),
+                          self._previous_position))
+            while sum(step[0] for step in steps) - steps[0][0] >= _WEDGE_SECONDS - 1e-6:
                 steps.popleft()
         elif math.dist(position, self._previous_position) > _STALL_DISPLACEMENT:
             self._wedge_steps.clear()  # something else carried him off
@@ -3885,18 +3889,21 @@ class HeuristicPolicy:
         forward, nor where it could set off a fuse. When the swings have not
         freed him and a beam lies on him, a dash off it is the last resort."""
         steps = self._wedge_steps
-        walked = sum(seconds for seconds, _ in steps)
+        walked = sum(step[0] for step in steps)
         if (position is None or walked < _WEDGE_SECONDS - 1e-6
-                or sum(way for _, way in steps) > _WEDGE_TRAVEL * _HERO_SPEED * walked
+                or sum(step[1] for step in steps) > _WEDGE_TRAVEL * _HERO_SPEED * walked
+                or math.dist(position, steps[0][2]) > _WEDGE_POTS  # slowly, but on his way
                 or self._attack_blocked_by_hazard(position)):
             return None
         pots = [row for row in nearest_units(obs["hero"], obs.get("breakables") or ())
-                if hazard_class(row[3]) == "pot" and row[0] <= _WEDGE_POTS]
-        if not pots or pots[0][0] > _WEDGE_POT:
-            return None
+                if hazard_class(row[3]) == "pot" and row[0] <= _WEDGE_POTS
+                and self._cue_view.drawn((row[3]["x"], row[3]["y"]))]
         visit, (slot, tries, dashes) = _room_visit(obs), self._wedge_tries
         if slot is None or slot[0] != visit or math.dist(slot[1], position) > _WEDGE_POTS:
             slot, tries, dashes = (visit, position), 0, frozenset()
+        # After the last swing the dash stays open although no pot is left.
+        if (not pots or pots[0][0] > _WEDGE_POT) and tries < _WEDGE_TRIES:
+            return None
         self._wedge_tries = slot, tries, dashes
         if tries >= _WEDGE_TRIES:
             dash = self._dash_off_beam(obs, position, dashes) if self._held_in_beam else 0
@@ -3923,13 +3930,14 @@ class HeuristicPolicy:
         fuses = _fuse_rows(nearest_units(obs["hero"], [*(obs.get("traps") or ()), *(obs.get("breakables") or ())]))
         reach = self.config.dash_distance * _LANDING_FRACTIONS[-1]
 
+        def ends(move):
+            return [LavaView.end(position, move, self.config.dash_distance * part) for part in _LANDING_FRACTIONS]
+
         def gap(move):
-            end = LavaView.end(position, move, self.config.dash_distance)
-            return min((_brimstone_line_distance(beam, end) for beam in beams), default=math.inf)
+            return min((_brimstone_line_distance(beam, end) for beam in beams for end in ends(move)), default=math.inf)
 
         return self._safe_dash(obs, position, lambda move: -gap(move), allowed=lambda move: (
-            move not in tried and not any(_brimstone_hits(beam, LavaView.end(position, move, self.config.dash_distance))
-                                          for beam in beams)
+            move not in tried and not any(_brimstone_hits(beam, end) for beam in beams for end in ends(move))
             and self._brimstone_step_clear(obs, position, move, reach, fuses)))
 
     def _observe_lava_exit(self, hero, position) -> None:
