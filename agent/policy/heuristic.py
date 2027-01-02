@@ -183,6 +183,12 @@ _STALL_DISPLACEMENT = 5.0  # same world-unit tolerance as the combat strafe
 _STALL_WINDOW = 10  # 1 s on the default 0.1 s combat decision grid
 _STALL_MIN_MOVES = 8  # allow for release decisions and brief search holds
 _STALL_HEADING_RETRY = 15  # retry after 1.5 s at the default decision cadence
+_WEDGE_SECONDS = 1.0  # of ordered walking; longer than a blow holds him
+_WEDGE_TRAVEL = 0.3  # of the way those orders should have gone: live164's turns between the vases made up to a quarter
+_WEDGE_POT = 50.0  # from him to a pot he leans on: 33 to 42 in live164
+_WEDGE_POTS = 75.0  # the pots one swing is aimed at; it broke some 110 away
+_WEDGE_SWING = 0.5  # the press and its recovery, in which he would not walk anyway
+_WEDGE_TRIES = 4  # swings in one place; what still stands then does not break
 _FLOOR_TRAIL = 16  # poses remembered for the way out of a slot in the walls (handoff 214)
 _ESCAPE_STALL_WINDOW = 3  # advance to the next heading if the committed step also fails
 # A way out of the lava may be this much longer than the shortest to keep clear of a
@@ -3080,6 +3086,9 @@ class HeuristicPolicy:
         self._stall_headings: dict[int, int] = {}  # heading to next eligible decision
         self._floor_trail: deque = deque(maxlen=_FLOOR_TRAIL)  # (visit, pose), a hero's width apart
         self._wedge_failed: tuple = (None, {})  # the slot, and heading to when it last failed there
+        self._wedge_steps: deque = deque()  # (seconds, distance) of the last walks, newest last
+        self._wedge_free = -math.inf  # from when on standing still tells of an obstacle
+        self._wedge_tries = None, 0  # (visit, place), swings there
         self._motion_decision = 0
         self._escape_heading = 0
         self._stuck_anchor: tuple[float, float] | None = None
@@ -3833,6 +3842,63 @@ class HeuristicPolicy:
             self._escape_heading = 0
         self._motion_trail.clear()
 
+    def _observe_wedge(self, obs, position) -> None:
+        """Remember how far the walks really sent have carried him, for `_break_pots`.
+
+        The stall memory wants him still within 5 units; between vases he moves
+        more than that as the orders turn (live164). Holds tell nothing either way."""
+        hp = (obs.get("hero") or {}).get("hp")
+        if (not self.infer_stalls or None in (position, self._previous_position, hp) or hp <= 0
+                or self._adjacent_room != _room_visit(obs) or not (obs.get("room") or {}).get("combat")
+                or obs.get("screens") or obs.get("screen") not in (None, "InGameUI")):
+            self._wedge_steps.clear()
+            return
+        if self._previous_button != IDLE or self._cast_holds():
+            self._wedge_free = self._game_now + _WEDGE_SWING
+        if self._game_now < self._wedge_free:
+            self._wedge_steps.clear()
+        elif self._previous_move:
+            steps = self._wedge_steps
+            steps.append((self._frame_delta_seconds, math.dist(position, self._previous_position)))
+            while sum(seconds for seconds, _ in steps) - steps[0][0] >= _WEDGE_SECONDS - 1e-6:
+                steps.popleft()
+        elif math.dist(position, self._previous_position) > _STALL_DISPLACEMENT:
+            self._wedge_steps.clear()  # something else carried him off
+
+    def _break_pots(self, obs, position):
+        """The aim of a swing at the pots that hold him, or None (handoff 432).
+
+        Only after a second of walking that got him nowhere, beside a pot that
+        is drawn. Never towards lava, a pit or a trap, as the swing steps
+        forward, nor where it could set off a fuse."""
+        steps = self._wedge_steps
+        walked = sum(seconds for seconds, _ in steps)
+        if (position is None or walked < _WEDGE_SECONDS - 1e-6
+                or sum(way for _, way in steps) > _WEDGE_TRAVEL * _HERO_SPEED * walked
+                or self._attack_blocked_by_hazard(position)):
+            return None
+        pots = [row for row in nearest_units(obs["hero"], obs.get("breakables") or ())
+                if hazard_class(row[3]) == "pot" and row[0] <= _WEDGE_POTS]
+        if not pots or pots[0][0] > _WEDGE_POT:
+            return None
+        visit, (slot, tries) = _room_visit(obs), self._wedge_tries
+        if slot is None or slot[0] != visit or math.dist(slot[1], position) > _WEDGE_POTS:
+            slot, tries = (visit, position), 0
+        if tries >= _WEDGE_TRIES:
+            return None
+        view, (_, hazards) = self._lava_view, planner.combat_zones(obs)
+        middle = sum(row[1] for row in pots), sum(row[2] for row in pots)
+        for dx, dy in (middle, *(row[1:3] for row in pots)):  # most of them at once, else one
+            aim = aim_sector(math.atan2(-dy, dx))
+            end = LavaView.end(position, aim + 1, COMBAT_GUARD_STEP)
+            if ((view is None or not view.intervals(position, end))
+                    and self._dash_clears_pits(obs, position, aim + 1, reach=COMBAT_GUARD_STEP)
+                    and planner.RoomGrid.zones_clear(position, end, hazards, tight=True)
+                    and self._standing_swing_clear(obs, aim)):
+                self._wedge_tries = slot, tries + 1
+                return aim
+        return None
+
     def _observe_lava_exit(self, hero, position) -> None:
         """Note a way out of the lava as shut when he stays where he is although he walks on it.
 
@@ -4386,6 +4452,7 @@ class HeuristicPolicy:
         self._observe_spawner_pursuit(raw_obs, position)
         self._observe_island_progress(raw_obs, position)
         self._observe_motion(raw_obs, position)
+        self._observe_wedge(raw_obs, position)
         # Not in Hades' room: a dash for a leap (10 HP) is missing for his spin (40),
         # and costs as much as it saves (model of handoff 286).
         if room.startswith("C_") and position is not None:
@@ -4624,6 +4691,16 @@ class HeuristicPolicy:
         if not off_spears:  # a cast would root him on the line he is crossing
             movement, button, aim = self._cast_on_approach(movement, button, aim)
         opening_cast = walk == IDLE and button == CAST
+        pots = (self._break_pots(raw_obs, position)
+                if (movement or stall_recovery is not None) and button == IDLE and not self._leaving_lava else None)
+        if pots is not None:
+            # Whatever the walk was for, it does not happen: a beam's dodge too.
+            movement, button, aim = 0, ATTACK, pots
+            self.reflex_movement = True
+            self.approach_pulse = self._following_approach = False
+            self._spawn_walks = None
+            self._combat_approach.interrupt()
+            self._skirt_trail.clear()
         # A walk to the enemy is steered like a reflex too, but it is no dodge.
         dodging = self.reflex_movement and not self._following_approach
         # Keep the check for Unstick's cached escape when the base policy holds.
@@ -4681,7 +4758,7 @@ class HeuristicPolicy:
         # After every other hold, so a stall or a spawn wait cannot stand in
         # a Brimstone beam that is still drawn. Early returns from _choose
         # never reached the first check.
-        if position is not None and not self._call_protected and self._brimstones.beams:
+        if position is not None and not self._call_protected and self._brimstones.beams and pots is None:
             hazards = nearest_units(hero, [*raw_obs.get("traps", []), *raw_obs.get("breakables", [])])
             beam_fuses = _fuse_rows(hazards)
             movement, button, aim = self._off_brimstone(
@@ -13878,7 +13955,17 @@ class HeuristicPolicy:
             if starts_in:
                 lava_limit = exposure
 
+        def wide_enough(step):
+            _, grid, (aligned, mirror) = self._combat_approach.terrain_view(obs)
+            return not aligned or grid.terrain_step_clear(
+                planner.transform(position, mirror),
+                planner.transform(self._brimstone_end(position, step, stride), mirror), include_lava=False)
+
         def step_clear(step):
+            # Once walks have failed here, neither the failed ones nor those the map gives too
+            # little room for his width (live164: 15 s up against a wall, in the beam).
+            if self._stall_origin is not None and (step in self._stall_headings or not wide_enough(step)):
+                return False
             return self._brimstone_step_clear(obs, position, step, stride, fuses, lava_limit=lava_limit)
 
         def action_clear():
