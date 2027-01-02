@@ -28,7 +28,11 @@ Megaera was first beaten on 29 November 2026; Alecto and Tisiphone on 7 December
 | Play through the story's ending | Done on 31 December 2026 (live143), with corrections to the code on the way (below) |
 | Beat Hades at Heat 0 | **Done on 27 December 2026 (live121), again on 28 December (live125), twice on 29 December (live128 and live131), four times on 30 December (live134, live136, live138 and live139) and eighteen times on 31 December (live142, live143, live145, live150 to live152, and twice each in live144, live146 to live149 and live153) twice more in live154 (31 December and 1 January 2027) once each in live155 and live156, twice in live157 and once each in live158 and live159 and twice in live161 (1 January), once in live162 and twice in live163 (2 January 2027)**: thirty-nine wins in forty-seven fights against him; not yet reliably. The first (live119) was lost with 16% of the first of his two health bars left, the third (live124) after the agent had come to him on low health, the fifth (live126) at the start of his second bar, the thirteenth (live141) with 19% of the second left |
 
-### Latest session: 2 January 2027 (live163), the first with the learner, Hades beaten twice
+### Latest session: 2 January 2027 (live164), cut short by a macOS prompt
+
+The second session that collects data for the learner (seed 169). Two attempts: one died in Tartarus at depth 5, wedged between vases under the beams of three crystals (fix in review), the other was in Asphodel with 190 of 200 HP when a macOS prompt opened over the game and stayed for more than 30 minutes. 83 choices in 21 rooms, no fault. New since: an interruption slows the game to 1/200 of its speed, not to a tenth (431).
+
+### 2 January 2027 (live163), the first with the learner, Hades beaten twice
 
 The hand-written policy still plays, but in three rooms of four the learner swaps some of its moves for random alternatives while an attack is visible, and records what comes of them (seed 168, normal speed, Heat 0, no God Mode). There is no learned policy yet, so these are not wins of a trained agent. 1,044 such choices in 66 rooms, 427 of them something other than the hand-written move, no fault. Three attempts: the first was lost in Asphodel when a macOS prompt opened over the game for 17 minutes (the agent never presses a key under such a prompt, so it cannot pause either); the other two beat Hades, with 82 and 185 of 275 HP left.
 
