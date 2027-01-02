@@ -25,6 +25,9 @@ class Clock:
 class Bridge:
     """Serves the observation script(t) returns at the clock's time."""
 
+    def wake(self):
+        self.woken = True
+
     def __init__(self, clock, script):
         self.clock, self.script = clock, script
 

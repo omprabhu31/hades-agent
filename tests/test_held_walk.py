@@ -163,6 +163,19 @@ def test_not_into_a_magma_pool_while_it_burns(game):
     assert game.step() > 0.14
 
 
+def test_a_pool_burns_on_through_an_interruption(game):
+    """The game nearly stands still then (handoff 431): its frames are no time for the pool."""
+    game.frames = (0.2, 0.25)
+    pool_ahead(game)
+    landing = game.bridge.latest_obs
+    game.bridge.recent_magma_observations = lambda: (landing,)
+    for _ in range(200):
+        game.publish()
+    assert game.step() > 0.14
+    game.bridge.still_frames = lambda after, until: 200
+    assert game.step() == pytest.approx(0.1)
+
+
 def test_a_pool_of_another_room_or_off_the_path_does_not_count(game):
     game.frames = (0.2, 0.25)
     pool_ahead(game, x=-1000.0)

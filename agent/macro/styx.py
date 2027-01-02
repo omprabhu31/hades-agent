@@ -9,6 +9,7 @@ import copy
 from collections import deque
 import math
 
+from agent.bridge import OLD_PAUSE_SPEED, PAUSE_SPEED
 from agent.macro import characters, planner
 
 HUB, SACK_ROOM, BOSS, INTRO = "D_Hub", "D_Reprieve01", "D_Boss01", "D_Intro"
@@ -217,8 +218,8 @@ class Fairness:
             self.first = {"reason": reason, "field": field, "frame": message.frame, "room": room.get("name")}
 
     def note(self, message, paused=False):
-        """`paused`: an interruption pause is on. It runs the game at 0.1 and
-        sends no input, so that speed is no breach then."""
+        """`paused`: an interruption pause is on. It slows the game to
+        PAUSE_SPEED (an older mod to 0.1) and sends no input: no breach then."""
         data = message.data or {}
         obs, frame = data.get("obs") or {}, message.frame
         room = obs.get("room") or {}
@@ -246,7 +247,7 @@ class Fairness:
                              ("heat", not live or _number(heat))):
             if not known:
                 self._spoil("unknown", field, message, room)
-        if _number(speed) and speed != 1.0 and not (paused and speed == 0.1):
+        if _number(speed) and speed != 1.0 and not (paused and speed in (PAUSE_SPEED, OLD_PAUSE_SPEED)):
             self._spoil("speed", "speed", message, room)
         if god_mode is True or level is not None:
             self._spoil("god_mode", "godMode" if god_mode is True else "godModeLevel", message, room)

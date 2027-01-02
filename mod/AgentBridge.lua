@@ -1996,7 +1996,9 @@ local Commands = {
   speed = function(c)
     local v = tonumber(c.value) or 1.0
     if v ~= v then v = 1.0 end
-    if v < 0.1 then v = 0.1 elseif v > 10 then v = 10 end
+    -- The low end is for interruptions only: the game's own last stand
+    -- effect runs at the same 0.005.
+    if v < 0.005 then v = 0.005 elseif v > 10 then v = 10 end
     AB.Speed = v
     AB.SpeedDirty = true
     AB.MaintainSpeed()
@@ -2036,7 +2038,7 @@ function AB.Loop(gen)
   while AB.Gen == gen do
     AB.Frame = AB.Frame + 1
     -- Commands are rare; polling every 5th frame keeps file loads cheap.
-    if AB.Frame % 5 == 0 then pcall(AB.PollCommand) end
+    if AB.Frame % 5 == 0 or AB.Speed < 0.1 then pcall(AB.PollCommand) end
     if AB.Speed ~= 1.0 or AB.SpeedDirty then pcall(AB.MaintainSpeed) end
     local ok, obs, info = pcall(AB.Snapshot)
     if ok then
@@ -2044,7 +2046,19 @@ function AB.Loop(gen)
     else
       AB.Emit("error", { where = "snapshot", msg = tostring(obs) })
     end
-    wait(AB.Interval)
+    -- wait() runs on _worldTime, a 32-bit float that grows through the whole
+    -- session: from about 1000 s on, a frame at the interruption speed is too
+    -- small to move it, and the command to go on would never be read.
+    if AB.Speed < 0.1 then
+      -- The game's own hit effects end at full speed: take it back at once.
+      for _ = 1, 10 do
+        waitScreenTime(0.05)
+        if AB.Gen ~= gen then return end
+        pcall(AB.MaintainSpeed)
+      end
+    else
+      wait(AB.Interval)
+    end
   end
 end
 

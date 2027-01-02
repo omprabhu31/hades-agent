@@ -3,6 +3,7 @@ import json
 import math
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 lupa52 = pytest.importorskip("lupa.lua52")  # the game runs Lua 5.2
@@ -18,6 +19,7 @@ function print(s) printed[#printed + 1] = s end
 threads = {}
 function thread(fn, ...) threads[#threads + 1] = { fn = fn, args = { ... } } end
 function wait() coroutine.yield() end
+function waitScreenTime() coroutine.yield() end
 loadHooks = {}
 function OnAnyLoad(t) loadHooks[#loadHooks + 1] = t[1] end
 firedHooks = {}
@@ -575,6 +577,79 @@ def test_speed_command_applied_once(lua):
     assert speeds and set(speeds) == {3}  # applied (and re-asserted each tick), never anything else
     acks = [m for m in messages(lua) if m.kind == "ack"]
     assert len(acks) == 1 and acks[0].data["value"] == 3
+
+
+@pytest.mark.parametrize("asked, got", [(1.0, 1.0), (4.0, 4.0), (0.1, 0.1), (0.005, 0.005), (0, 0.005)])
+def test_the_lowest_speed(lua, asked, got):
+    lua.cmd_path.write_text("return " + lua_literal({"seq": 7, "cmd": "speed", "value": asked}))
+    poll(lua)
+    assert [m.data["value"] for m in messages(lua) if m.kind == "ack"] == [got]
+
+
+@pytest.mark.parametrize("fps", [60, 120])
+@pytest.mark.parametrize("clock", [10.0, 600.0, 1100.0, 2100.0, 6000.0])
+@pytest.mark.parametrize("slow", [0.005, 0.1])
+def test_the_command_to_go_on_is_read_in_time(lua, slow, clock, fps):
+    """Handoff 431: the game's clock is a 32-bit float that runs through the
+    session, and late in it a frame at 0.005 is too small to move it."""
+    lua.execute("""
+      function wait(s) coroutine.yield("game", s) end
+      function waitScreenTime(s) coroutine.yield("screen", s) end
+      _loop = coroutine.create(AgentBridge.Loop)
+      function _round() local _, kind, s = coroutine.resume(_loop, AgentBridge.Gen); return kind, s end
+    """)
+    game, screen = np.float32(clock), 0.0
+    resume = lua.globals()._round
+
+    def acked(seq, value, limit):
+        nonlocal game, screen
+        lua.cmd_path.write_text("return " + lua_literal({"seq": seq, "cmd": "speed", "value": value}))
+        sent = screen
+        while screen - sent < limit:
+            if kind_due():
+                wake[:] = next_wait()
+                if any(m.kind == "ack" and m.data["seq"] == seq for m in messages(lua)):
+                    return True
+            game = np.float32(game + np.float32(lua.globals().AgentBridge.Speed / fps))
+            screen += 1 / fps
+        return False
+
+    def next_wait():
+        kind, seconds = resume()
+        return [kind, (float(game) if kind == "game" else screen) + seconds]
+
+    def kind_due():
+        return (float(game) if wake[0] == "game" else screen) >= wake[1]
+
+    wake = next_wait()
+    assert acked(11, slow, 5.0)
+    for _ in range(fps * 20):  # a pause of 20 s, in which the loop goes on
+        if kind_due():
+            wake[:] = next_wait()
+        game = np.float32(game + np.float32(slow / fps))
+        screen += 1 / fps
+    assert acked(12, 1.0, 4.0)
+
+
+def test_the_speed_is_taken_back_soon_after_a_hit_effect_in_an_interruption(lua):
+    """The game ends its effects at full speed (CombatPresentation.lua:2132)."""
+    lua.cmd_path.write_text("return " + lua_literal({"seq": 7, "cmd": "speed", "value": 0.005}))
+    poll(lua)
+    lua.execute("""
+      _waited = 0
+      function waitScreenTime(s) _waited = _waited + s; coroutine.yield() end
+      _loop = coroutine.create(AgentBridge.Loop)
+      MapState = MapState or {}
+      for _ = 1, 3 do coroutine.resume(_loop, AgentBridge.Gen) end
+      MapState.SimSpeedChanges = { Hit = true }
+      coroutine.resume(_loop, AgentBridge.Gen)
+      MapState.SimSpeedChanges = {}
+      speeds, _waited = {}, 0
+      AdjustSimulationSpeed({ Fraction = 1.0 })
+      while #speeds < 2 and _waited < 5 do coroutine.resume(_loop, AgentBridge.Gen) end
+    """)
+    assert list(lua.globals().speeds.values()) == [1.0, 0.005]
+    assert lua.globals()._waited <= 0.1
 
 
 def test_command_file_cannot_call_game_functions(lua):

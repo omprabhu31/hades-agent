@@ -50,6 +50,9 @@ def macro_fakes(monkeypatch, tmp_path):
     class Bridge:
         path = tmp_path / "bridge.jsonl"
 
+        def wake(self):
+            pass
+
         def __init__(self):
             self.latest_obs = SimpleNamespace(frame=0, data={"info": {"heroHealth": 40}}, t=run_agent.time.time())
 
