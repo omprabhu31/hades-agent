@@ -1,5 +1,5 @@
 # 432: wedged between breakables in a fight
-Status: DONE (awaiting review)
+Status: DONE (merged 2 January 2027; not seen live yet)
 Owner: a Claude subagent
 ## Goal
 In a fight, walking that does not move him no longer goes on for seconds: he breaks or leaves what holds him.
