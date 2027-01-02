@@ -38,7 +38,7 @@ class SpeedBridge:
         assert timeout > 0
         check_stop()
         self.speeds.append(value)
-        if (self.slow_timeout and value == 0.1) or (self.restore_timeout and value != 0.1):
+        if (self.slow_timeout and value == run_agent.PAUSE_SPEED) or (self.restore_timeout and value != run_agent.PAUSE_SPEED):
             raise TimeoutError("no ack for speed")
 
 
@@ -260,7 +260,7 @@ def test_drift_releases_input_without_sending_more_until_resume(rig, monkeypatch
         c.apply(Action("right"))
         assert backend.events[-1] == ("key_down", 0x02)
 
-    assert bridge.speeds == [0.1, 1.0]
+    assert bridge.speeds == [run_agent.PAUSE_SPEED, 1.0]
     assert rig.events == ["interrupted", "pause_speed_unacknowledged", "refocus", "input_resync",
                           "watchdog reset", "resumed"]
 
@@ -275,7 +275,7 @@ def test_stop_file_during_pause(rig, monkeypatch):
     monkeypatch.setattr(run_agent, "hid_idle_seconds", idle)
     with pytest.raises(InputStopped, match="Stop file"):
         rig.make(bridge).wait(InputOverride("foreground"))
-    assert bridge.speeds == [0.1]
+    assert bridge.speeds == [run_agent.PAUSE_SPEED]
     assert rig.backend.events == []
     assert rig.events == ["interrupted", "pause_stopped"]
 
@@ -288,7 +288,7 @@ def test_pause_cap_is_cumulative(rig, monkeypatch):
     with pytest.raises(run_agent.PauseStopped, match="time limit"):
         pause.wait(InputOverride("foreground"))
     assert pause.total_s == pytest.approx(rig.args.max_pause_minutes * 60)
-    assert bridge.speeds == [0.1, 1.0, 0.1]
+    assert bridge.speeds == [run_agent.PAUSE_SPEED, 1.0, run_agent.PAUSE_SPEED]
     assert_resynced(rig.backend.events)
 
 
@@ -301,7 +301,7 @@ def test_sigint_during_pause(rig, monkeypatch):
     monkeypatch.setattr(run_agent, "hid_idle_seconds", idle)
     with rig.controller, pytest.raises(KeyboardInterrupt, match="SIGINT"):
         rig.make(bridge).wait(InputOverride("foreground"))
-    assert bridge.speeds == [0.1]
+    assert bridge.speeds == [run_agent.PAUSE_SPEED]
     assert rig.backend.events == []
     assert rig.events[-1] == "pause_stopped"
 
@@ -436,7 +436,7 @@ def test_missing_restore_ack_stops_before_resuming(rig):
     bridge = SpeedBridge(restore_timeout=True)
     with pytest.raises(run_agent.PauseStopped, match="restored game speed"):
         rig.make(bridge).wait(InputOverride("foreground"))
-    assert bridge.speeds == [0.1, 1.0]
+    assert bridge.speeds == [run_agent.PAUSE_SPEED, 1.0]
     assert_resynced(rig.backend.events)
     assert rig.cleanup["pause_speed_pending"]
     assert rig.events[-1] == "pause_stopped"
@@ -454,7 +454,7 @@ def test_combat_resumes_same_record_and_skips_training_callback(
         latest_obs = SimpleNamespace(frame=1, data={}, t=0.0)
 
         def policy_obs(self):
-            combat = not records and not (ends_during_pause and self.speeds == [0.1, 1.0])
+            combat = not records and not (ends_during_pause and self.speeds == [run_agent.PAUSE_SPEED, 1.0])
             return {"room": {"name": "A_Combat01", "depth": 1, "combat": combat}}
 
     class Env:
@@ -552,7 +552,7 @@ def test_combat_resumes_same_record_and_skips_training_callback(
     assert records[0]["paused_seconds"] >= 0.3
     assert records[0]["return"] is None
     assert updates == []
-    assert bridge.speeds == ([0.1] if stop_during_pause else [0.1, 1.0])
+    assert bridge.speeds == ([run_agent.PAUSE_SPEED] if stop_during_pause else [run_agent.PAUSE_SPEED, 1.0])
 
 
 @pytest.mark.parametrize("entrypoint", [eval_policy, train_ppo])
@@ -582,7 +582,7 @@ def test_game_quits_while_waiting_for_idle(rig, monkeypatch):
     with pytest.raises(run_agent.PauseStopped, match="Hades exited"):
         pause.wait(InputOverride("foreground"))
     assert pause.total_s <= 0.3 + 1e-9
-    assert bridge.speeds == [0.1]
+    assert bridge.speeds == [run_agent.PAUSE_SPEED]
     assert rig.events == ["interrupted", "pause_stopped"]
 
 
@@ -612,7 +612,7 @@ def test_hid_activity_during_or_just_after_refocus_delays_resume(rig, monkeypatc
         nonlocal last_activity
         check()
         attempts.append(rig.clock.now)
-        assert bridge.speeds == [0.1]
+        assert bridge.speeds == [run_agent.PAUSE_SPEED]
         if len(attempts) == 1:
             last_activity = rig.clock.now
             if activity_during_focus:
@@ -624,7 +624,7 @@ def test_hid_activity_during_or_just_after_refocus_delays_resume(rig, monkeypatc
     pause.wait(InputOverride("foreground"))
     assert len(attempts) == 2
     assert attempts[1] - attempts[0] >= rig.args.resume_idle_s
-    assert bridge.speeds == [0.1, 1.0]
+    assert bridge.speeds == [run_agent.PAUSE_SPEED, 1.0]
 
 
 def test_focus_unavailable_can_be_retried(rig):
@@ -694,7 +694,7 @@ def test_macro_replans_from_new_screen_after_pause(rig, monkeypatch, tmp_path):
 
     def close_shop():
         actions.append("shop")
-        assert bridge.speeds == [0.1, 1.0]
+        assert bridge.speeds == [run_agent.PAUSE_SPEED, 1.0]
         rig.controller.tap("escape", hold_s=0)
 
     monkeypatch.setattr(run_agent, "Controller", lambda backend: rig.controller)
@@ -1074,7 +1074,7 @@ def test_combat_observation_stall_in_frontmost_game(rig, monkeypatch, tmp_path, 
 
         def command(self, name, *, value, timeout, check_stop=None):
             self.speeds.append(value)
-            if value == 0.1:
+            if value == run_agent.PAUSE_SPEED:
                 pause_times.append(rig.clock.now)
                 deadline = rig.clock.now + timeout
                 while rig.clock.now < deadline and rig.clock.now < live_at:
@@ -1158,14 +1158,14 @@ def test_combat_observation_stall_in_frontmost_game(rig, monkeypatch, tmp_path, 
         assert seeds == [(1, False), (1, True)]
         assert len(focus_times) == 1 and focus_times[0] >= live_at
         assert records[0]["outcome"] == "cleared"
-        assert bridge.speeds == [1.0, 0.1, 1.0]
+        assert bridge.speeds == [1.0, run_agent.PAUSE_SPEED, 1.0]
         if interruption == "revive-freeze":
             assert zero_hp_at + 2.7 < pause_times[0] < 5.0
     else:
         assert seeds == [(1, False)]
         assert not focus_times
         assert records[0]["outcome"] == "interrupted"
-        assert bridge.speeds == [1.0, 0.1]
+        assert bridge.speeds == [1.0, run_agent.PAUSE_SPEED]
 
 
 @pytest.mark.parametrize(("bank", "guard"), [(False, True), (True, True), (True, False)])
@@ -1333,9 +1333,9 @@ def test_blocking_macro_observation_stall(rig, monkeypatch, tmp_path, capsys, ta
         def command(self, name, *, value, timeout, check_stop):
             nonlocal recovery_pos
             super().command(name, value=value, timeout=timeout, check_stop=check_stop)
-            if value != 0.1:  # the resume has tapped the movement keys by now
+            if value != run_agent.PAUSE_SPEED:  # the resume has tapped the movement keys by now
                 recovery_pos = len(backend.events)
-            if value == 0.1:
+            if value == run_agent.PAUSE_SPEED:
                 pauses.append(rig.clock.now)
                 assert ("key_up", 0x02) in backend.events or after_press
                 assert not rig.controller._held
@@ -1410,10 +1410,10 @@ def test_blocking_macro_observation_stall(rig, monkeypatch, tmp_path, capsys, ta
         assert len(pauses) == 1
         assert pauses[0] - bridge.gap_at == pytest.approx(1.5, abs=0.21)
         if interruption in ("stop", "exit"):
-            assert bridge.speeds == [0.1]
+            assert bridge.speeds == [run_agent.PAUSE_SPEED]
             assert ("key_down", 0x0E) not in backend.events
         else:
-            assert bridge.speeds == [0.1, 1.0]
+            assert bridge.speeds == [run_agent.PAUSE_SPEED, 1.0]
             if not starts_at_press:
                 assert walk_starts[0] < pauses[0] < walk_starts[-1]
     assert visits.count(room["name"]) == 1
@@ -1463,7 +1463,7 @@ def test_the_agents_own_release_may_count_as_input_late(rig, restore_bridge, mon
                         lambda: rig.clock.now - late if rig.clock.now >= late else rig.clock.now + 30.0)
     pause = stall_rig(rig, back_at=3.0)  # still down when the release counts
     assert pause.wait(run_agent.ObservationStalled(7, 2.0)) < 4.5
-    assert pause.bridge.speeds == [0.1, 1.0]
+    assert pause.bridge.speeds == [run_agent.PAUSE_SPEED, 1.0]
 
 
 def test_the_game_is_slowed_down_at_once(rig, restore_bridge, monkeypatch):

@@ -502,6 +502,11 @@ class ObservationStalled(InputOverride):
         super().__init__(f"Hades observation stream stalled ({detail})")
 
 
+# The game cannot be paused without a key, and no key may go out under a macOS
+# prompt (handoff 382). live163: 17 minutes at 0.1 cost a run all its lives.
+PAUSE_SPEED = 0.005
+
+
 class InterruptionPause:
     def __init__(self, args, controller, bridge, refocus, watchdog, log, cleanup):
         self.idle_s = getattr(args, "resume_idle_s", 20.0)
@@ -571,7 +576,7 @@ class InterruptionPause:
                 return True
             message = self.bridge.latest_obs
             # The speed request can succeed once the game starts responding.
-            # At 0.1x, the observation interval is about half a wall second.
+            # At PAUSE_SPEED, the observation interval is about half a wall second.
             return (message is not None and message.frame != reason.frame
                     and time.time() - message.t < max(2.0, self.observation_timeout))
 
@@ -616,7 +621,7 @@ class InterruptionPause:
             # Even if the acknowledgement is lost, the game may have slowed.
             self.cleanup["pause_speed_pending"] = True
             try:
-                self.bridge.command("speed", value=0.1, timeout=timeout, check_stop=remaining)
+                self.bridge.command("speed", value=PAUSE_SPEED, timeout=timeout, check_stop=remaining)
             except TimeoutError:
                 self.log("pause_speed_unacknowledged", **context)
             while True:

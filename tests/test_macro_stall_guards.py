@@ -144,7 +144,7 @@ class ScriptedBridge(SpeedBridge):
 
     def command(self, name, *, value, timeout, check_stop):
         super().command(name, value=value, timeout=timeout, check_stop=check_stop)
-        if value == 0.1:
+        if value == run_agent.PAUSE_SPEED:
             self.pause_times.append(self.clock.now)
 
 
@@ -174,7 +174,7 @@ def test_boon_menu_close_wait_pauses_without_picking_again(batch, monkeypatch):
         clicked_at is None or batch.clock.now < clicked_at + 6.5) else [])
     bridge = ScriptedBridge(batch.clock, observation)
     assert batch.run(bridge) == 0
-    assert bridge.speeds == [0.1, 1.0]
+    assert bridge.speeds == [run_agent.PAUSE_SPEED, 1.0]
     assert bridge.pause_times == [pytest.approx(clicked_at + 1.5, abs=0.21)]
     assert sum(event[0] == "mouse_down" for event in batch.backend.events) == 1
     assert len([item for item in batch.logs if item[0] == "boons"]) == 1
@@ -270,7 +270,7 @@ def test_refused_boat_press_rotates_to_the_other_lit_boat(boat_batch, capsys):
 
 def test_stalled_boat_walk_retries_same_boat_without_a_miss(boat_batch, capsys):
     run = boat_batch(stall=True)
-    assert run.bridge.speeds == [0.1, 1.0]
+    assert run.bridge.speeds == [run_agent.PAUSE_SPEED, 1.0]
     assert run.bridge.pause_times == [pytest.approx(run.gap_at + 1.5, abs=0.21)]
     assert run.choices == [PADS[1][:2], PADS[1][:2]]
     assert [point for point, _ in run.presses] == [PADS[1][:2]]

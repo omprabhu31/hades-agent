@@ -161,7 +161,7 @@ def test_step_limit_rescue(rig, monkeypatch, tmp_path, case, expected_outcome, e
     paused = case in ("pause", "pause_cap")
     assert seeds == ([1] + [1] * rescued + [1] * paused + [2] * (continues or retries)
                      + [2] * (retries and rescued))
-    assert bridge.speeds == ([0.1, 1.0] if paused else [])
+    assert bridge.speeds == ([run_agent.PAUSE_SPEED, 1.0] if paused else [])
     expected_callbacks = [(1, "step_limit", 4.0)]
     if continues or retries:
         expected_callbacks.append((2, "cleared" if continues or case == "heuristic_retry_clear" else "step_limit", 4.0))

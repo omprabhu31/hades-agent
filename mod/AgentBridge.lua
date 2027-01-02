@@ -1996,7 +1996,9 @@ local Commands = {
   speed = function(c)
     local v = tonumber(c.value) or 1.0
     if v ~= v then v = 1.0 end
-    if v < 0.1 then v = 0.1 elseif v > 10 then v = 10 end
+    -- The low end is for interruptions only: the game's own last stand
+    -- effect runs at the same 0.005.
+    if v < 0.005 then v = 0.005 elseif v > 10 then v = 10 end
     AB.Speed = v
     AB.SpeedDirty = true
     AB.MaintainSpeed()
@@ -2044,7 +2046,9 @@ function AB.Loop(gen)
     else
       AB.Emit("error", { where = "snapshot", msg = tostring(obs) })
     end
-    wait(AB.Interval)
+    -- wait() runs on game time. Below a tenth of the speed it is shortened, so
+    -- that the command to go on is still read within seconds.
+    wait(AB.Interval * math.min(1, AB.Speed / 0.1))
   end
 end
 

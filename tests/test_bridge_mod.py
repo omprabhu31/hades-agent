@@ -577,6 +577,22 @@ def test_speed_command_applied_once(lua):
     assert len(acks) == 1 and acks[0].data["value"] == 3
 
 
+@pytest.mark.parametrize("asked, got, waited", [(1.0, 1.0, 0.05), (4.0, 4.0, 0.05), (0.1, 0.1, 0.05),
+                                                (0.005, 0.005, 0.0025), (0, 0.005, 0.0025)])
+def test_an_interruption_nearly_stops_the_game_and_still_hears_the_next_command(lua, asked, got, waited):
+    """Handoff 431: wait() runs on game time, so the loop's own wait shrinks with the speed."""
+    lua.cmd_path.write_text("return " + lua_literal({"seq": 7, "cmd": "speed", "value": asked}))
+    poll(lua)
+    assert [m.data["value"] for m in messages(lua) if m.kind == "ack"] == [got]
+    lua.execute("""
+      _waits = {}
+      function wait(s) _waits[#_waits + 1] = s; coroutine.yield() end
+      local loop = coroutine.create(AgentBridge.Loop)
+      coroutine.resume(loop, AgentBridge.Gen)
+    """)
+    assert list(lua.globals()._waits.values()) == [pytest.approx(waited)]
+
+
 def test_command_file_cannot_call_game_functions(lua):
     lua.cmd_path.write_text('DangerousGameFn(); return { seq = 1, cmd = "ping" }')
     lua.execute("AgentBridge.PollCommand()")
