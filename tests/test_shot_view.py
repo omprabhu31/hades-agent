@@ -598,6 +598,15 @@ def test_gate_6_before_the_first_row_the_input_is_as_without_the_shot(grid):
         assert plain == shown
 
 
+def test_shots_from_before_an_interruption_are_forgotten(grid, monkeypatch):
+    """The mod's clock may have stood still while they crept on (handoff 431)."""
+    fired = launch(t=10.05)
+    shown = [frame for frame, obs, _ in play(20, [fired]) if "shots" in obs]
+    pause = shown[1]
+    monkeypatch.setattr(Bridge, "still_frames", lambda self, after, until: int(after < pause <= until), raising=False)
+    assert [frame for frame, obs, _ in play(20, [fired]) if "shots" in obs] == [frame for frame in shown if frame < pause]
+
+
 def test_rows_from_the_bridge_itself_are_dropped():
     message = BridgeMessage("obs", 1, {"obs": {}, "info": {}}, 0.0)
     view = combat._policy_view(combat._Snapshot(1, {"shots": [{"owner": 1}]}, message))

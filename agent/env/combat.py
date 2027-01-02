@@ -1045,6 +1045,11 @@ class HadesCombatEnv(gym.Env):
         the last call: a death can fall between two decisions."""
         recent = getattr(self.bridge, "recent_observations", None)
         last = self._shot_view.frame
+        still = getattr(self.bridge, "still_frames", None)
+        if still is not None and last is not None and still(last, snapshot.frame):
+            # The mod's clock may have stood still in the interruption while the
+            # shots crept on (handoff 431): forget those launched before it.
+            self._shot_view, last = ShotView(), None
         if recent is not None and last is not None:
             for message in recent():
                 if message.frame is not None and last < message.frame < snapshot.frame:

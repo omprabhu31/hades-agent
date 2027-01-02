@@ -2038,7 +2038,7 @@ function AB.Loop(gen)
   while AB.Gen == gen do
     AB.Frame = AB.Frame + 1
     -- Commands are rare; polling every 5th frame keeps file loads cheap.
-    if AB.Frame % 5 == 0 then pcall(AB.PollCommand) end
+    if AB.Frame % 5 == 0 or AB.Speed < 0.1 then pcall(AB.PollCommand) end
     if AB.Speed ~= 1.0 or AB.SpeedDirty then pcall(AB.MaintainSpeed) end
     local ok, obs, info = pcall(AB.Snapshot)
     if ok then
@@ -2046,9 +2046,10 @@ function AB.Loop(gen)
     else
       AB.Emit("error", { where = "snapshot", msg = tostring(obs) })
     end
-    -- wait() runs on game time. Below a tenth of the speed it is shortened, so
-    -- that the command to go on is still read within seconds.
-    wait(AB.Interval * math.min(1, AB.Speed / 0.1))
+    -- wait() runs on _worldTime, a 32-bit float that grows through the whole
+    -- session: from about 1000 s on, a frame at the interruption speed is too
+    -- small to move it, and the command to go on would never be read.
+    if AB.Speed < 0.1 then waitScreenTime(0.5) else wait(AB.Interval) end
   end
 end
 
