@@ -9,7 +9,7 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
-from .residual import FEATURE_SIZE, FEATURE_VERSION, OPTIONS, ResidualPolicy, State, prior_logits
+from .residual import FEATURE_SIZE, FEATURE_VERSION, OFFLINE_FEATURE_VERSIONS, OPTIONS, ResidualPolicy, State, prior_logits
 
 _VERSION = 2
 
@@ -242,10 +242,11 @@ def save_checkpoint(path: Path, trainer: ResidualTrainer):
             temporary.unlink(missing_ok=True)
 
 
-def _load(path):
+def _load(path, *, critic_only=False):
     payload = torch.load(path, map_location="cpu", weights_only=True)
+    compatible = OFFLINE_FEATURE_VERSIONS if critic_only else (FEATURE_VERSION,)
     if (payload.get("version") != _VERSION or payload.get("feature_size") != FEATURE_SIZE
-            or payload.get("feature_version") != FEATURE_VERSION):
+            or payload.get("feature_version") not in compatible):
         raise ValueError(f"Incompatible residual checkpoint {path}")
     return payload
 
@@ -270,7 +271,7 @@ def load_checkpoint(path: Path, device="cpu"):
 
 
 def load_critic(path: Path, policy: ResidualPolicy):
-    policy.critic.load_state_dict(_load(path)["critic"])
+    policy.critic.load_state_dict(_load(path, critic_only=True)["critic"])
 
 
 def fit_critic(trainer: ResidualTrainer, features, returns, *, epochs: int = 4):

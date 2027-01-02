@@ -82,3 +82,44 @@ The schema 3 smoke round-tripped 195 choices from one refreshed historical attem
 The command above now calibrates lambda on separate draws, then tests 100 population-null runs and ten runs of each planted case at 8, 12 and 30 attempts. The population-null cases have zero mean option effect across attempts and allow random attempt-by-option deviations. The fitter deliberately uses a misspecified frozen critic in the simulator, including the runs used for calibration. Full sweep duration and the 10% false-candidate target remain unverified. Keep the existing lambda 1 direction check until calibration and the larger sweep can compare candidate rates. The intervals condition on the fitted scores and do not adjust for the three scheduled looks.
 
 Verification used the shared lock with single-threaded numerical libraries and closed stdin. The focused command `-m pytest -q -p no:cacheprovider tests/test_pooled.py tests/test_residual_ppo.py tests/test_step_limit_rescue.py` passed all 92 tests, including a scheduled four-session CLI candidate with provenance, schema 2 reconstruction, and a simulated watchdog cutoff through the live archive writer. The three warnings exercise late-start attempt diagnostics. The first passes exposed test fixtures that still returned three decision fields and an assertion that was tighter than float32 precision. Both were corrected. `-m pyflakes agent scripts tests/test_pooled.py tests/test_residual_ppo.py runtime/analysis/430/simulate.py` and `git diff --check` passed.
+
+## Revision 3
+
+Begun by Codex, finished by Claude after Codex ran out of usage. It follows the lead's decisions in `runtime/analysis/430/revision3_brief.md` and replaces what revision 2 says on the same points.
+
+1. **Faults (intention to treat).** Every draw of a visit keeps its rewards to the visit's end. After a recovery by the watchdog the teacher plays the rest of the visit. Those steps are archived with their features, marked `environment`, with no draw. After a fault of the learner the teacher also plays on, but nothing can be said of the state: these steps carry only rewards, the critic neither learns from nor judges them, and the draw before them gets what was really earned, whatever lambda is. If the critic fails after an option was drawn, the draw stays. A lost input or a stalled step is charged like a step limit (`fault`). Only a pause, a lost session or STOP cuts a visit without a charge. A visit with a draw but no row is listed with arm, option and reason.
+2. **Schema 2.** Its visits with a watchdog recovery hold every row, so they are kept whole. An unmarked pause in mid-fight is valued at the next segment's first state. After a fault of the learner the schema recorded nothing more. Such a learner visit is kept up to the fault and its rest is set against overriding: -20 (a whole bar lost and a death) if the last draw was an override, +11.75 (the full damage budget and the clear) if it was the teacher. Spent Death Defiances could be worse than -20, so this is a harsh assumption, not a strict bound. A teacher visit with such a fault is left out, as no draw is at stake. The fitter prints the rates by arm.
+3. **Pauses.** `begin()` closes an open segment with `pause` before anything is reset. The end of the episode then gets its own reason.
+4. **Evaluation.** `--seed` is required. Each visit draws its arm independently with probability 1/2. The archive holds the seed, the probability, the assigned arm and the critic's value of the first state, taken before any draw. Shared seeds are refused, both by the fitter and by the comparison.
+5. **`scripts/compare_arms.py RUNS... --sessions N`**, written before any such session. All visits count by assigned arm. The endpoint is the visit's observed discounted return with a rescue's death charged, adjusted for the first state's value, the starting share of HP and the region, with errors clustered by attempt (at least 8). The first call writes `comparison_<checkpoint>.json` beside the run folders. Another N, more sessions than N, or leaving out a session already shown is refused, and there is no verdict before N. It checks each arm against the seed and counts visits without an archive by arm. Deaths and net HP lost are secondary. The output says that the claim is per room only.
+6. **Three looks.** The room interval is now 98% at each look, with overrides in at least 8 attempts. Codex's draft had 99.8%, backed by a simulation with a symmetric null that did not reproduce the reviews' finding. `runtime/analysis/430/revision3/looks.py` uses the second review's generator (skewed by inverse probabilities, one death in 30 rooms, attempts of 5 to 25 rooms, nested looks), with 4,000 runs a case:
+
+   | Share of overrides | 95%: any of three looks | 98% | 99.8% |
+   | --- | ---: | ---: | ---: |
+   | 2% | .064 to .106 | .017 to .032 | .000 to .001 |
+   | 5% | .090 to .146 | .027 to .064 | .000 to .005 |
+   | 30% | .063 to .091 | .017 to .036 | .001 to .004 |
+   | 90% | .043 to .068 | .013 to .024 | .001 to .002 |
+
+   The ranges cover lambda .95 and 1 and looks at 8, 16, 24 or 8, 12, 30 attempts. With a true gain of .1 an override, a rule that overrides at 30% of the choices passes in 23 to 41% of runs at 98%, and in 5 to 16% at 99.8%. This tests the interval with a fixed rule, not the whole fit.
+7. **Looks are counted** by session folders with randomised learner choices. Each completed fit goes to `pooled_fits.jsonl` beside the output. A second fit at the same look with other settings is refused and logged, unless it has `--exploratory`, which never saves a candidate.
+8. **Lambda** is fixed at .95. The lambda 1 check stays. `simulate.py` has a planted effect 5 to 20 inputs later (`delayed`) and `--rare-deaths`. Its calibration is printed for information only.
+9. **Loading** refuses non-finite coefficients and covariances. The fitter prints the share of choices where the saved scorer differs from the held-out vote.
+10. **Visible ground (feature version 5).** A reach, walk or dash that ends outside the picture is not clear, and before the first picture nothing is. While the bridge sends no picture, the encoder's narrower box of what surely shows is used. Rollouts and critics of version 4 can be read for fitting. A checkpoint that plays must be version 5, and a pooled one names the versions it was fitted on in `source_features`.
+
+### Revision 3 report
+
+From Codex: the watchdog change, the pause in `begin()`, the independent assignment, the fit log, the non-finite check, the held-out disagreement, the picture checks, the first draft of the comparison and the simulator's new options. From Claude: the rewards after a learner fault, the treatment of schema 2 (Codex left these visits out and blocked every release while one was in the pool), the charge for lost inputs, the value of the first state, the fixed list of sessions and the check of arms against the seed, the level for the looks, the use of the narrower box without a picture, and most of the new tests.
+
+Verification, through the lock: `tests/test_pooled.py` and `tests/test_residual_ppo.py` 74 passed, `tests/test_step_limit_rescue.py` 35 passed, `tests/test_learn_cli.py` 14 passed (two of its assertions described revision 2 and were updated). pyflakes on `scripts agent`, the two test files, `simulate.py` and `looks.py` clean. Simulator smokes ran for all four scenarios. Not run: the full test suite, the sweep, a live session, and any live163 or live164 archive, so the schema 2 reading is tested only on synthetic files.
+
+The lead's sweep (390 fits of one look each, all with rare deaths):
+
+```sh
+cd "$HOME/projects/hades-430"
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
+analysis="$HOME/projects/hades-agent/runtime/analysis"
+bash "$analysis/353/run" hades-430 "$analysis/430/simulate.py" --workers 4 --rare-deaths </dev/null
+```
+
+Single fits took 1.5 to 1.9 s of processor time at 8 attempts, 2.3 s at 12 and 5.2 s at 30, so about 20 minutes of processor time, or 5 to 6 minutes with four free cores. It will take longer beside a game.

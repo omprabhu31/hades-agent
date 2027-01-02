@@ -1,3 +1,4 @@
+import random
 from types import SimpleNamespace
 
 import numpy as np
@@ -188,11 +189,10 @@ def test_arms_alternate_across_visits_and_survive_retry():
     assert session.arm(1) == session.arm(1)
     assert [session.arm(v) for v in range(1, 5)].count("learner") == 3
     evaluation = ResidualRun(ResidualTrainer(ResidualPolicy()), evaluate=True, seed=19)
-    for first in (10, 20):
-        assert {evaluation.arm(first, "A_Boss01"), evaluation.arm(first + 1, "A_MiniBoss04")} == {
-            "learner", "teacher"}
-        assert {evaluation.arm(first + 2, "B_Boss01"), evaluation.arm(first + 3, "B_MiniBoss02")} == {
-            "learner", "teacher"}
+    rng = random.Random(19)
+    for visit in range(10, 24):
+        expected = "learner" if rng.random() < .5 else "teacher"
+        assert evaluation.arm(visit, "A_Boss01") == evaluation.arm(visit, "A_Boss01") == expected
 
 
 @pytest.mark.parametrize("reflex_at, expected", [(None, [3, 1]), (1, [1, 1, 1, 1])])
@@ -290,7 +290,11 @@ def test_critic_of_other_features_is_refused(tmp_path):
     path = tmp_path / "critic.pt"
     save_checkpoint(path, ResidualTrainer(ResidualPolicy()))
     payload = torch.load(path, weights_only=True)
-    torch.save({**payload, "feature_version": payload["feature_version"] - 1}, path)
+    torch.save({**payload, "feature_version": 4}, path)
+    load_critic(path, ResidualPolicy())
+    with pytest.raises(ValueError, match="Incompatible"):
+        load_checkpoint(path)
+    torch.save({**payload, "feature_version": 3}, path)
     with pytest.raises(ValueError, match="Incompatible"):
         load_critic(path, ResidualPolicy())
 
@@ -369,7 +373,7 @@ def test_visible_beam_segment_and_anchor_memory():
         return None, flat_grid(), (bool(obs["doors"]), None)
 
     history = Features(SimpleNamespace(terrain_view=terrain))
-    view = {"x": 0, "y": 0, "halfWidth": 600, "halfHeight": 400}
+    view = {"x": 0, "y": 0, "halfWidth": 600, "halfHeight": 700}
     beam = {"x": -900, "y": 50, "length": 1800, "angle": 0, "age": .1, "phase": "active"}
     state = history.encode(raw(view=view, beams=[beam], doors=[{"x": -700, "y": 50, "id": 2}]),
                            teacher, [0, IDLE, 0])
@@ -750,7 +754,7 @@ def test_greedy_choice_is_logged_as_certain():
     assert option == 0 and log_prob == 0
 
 
-def test_watchdog_archive_ends_before_recovery_input(tmp_path):
+def test_watchdog_keeps_triggering_choice_and_recovery_rewards(tmp_path):
     from agent.learn.pooled import load_pool
 
     session = ResidualRun(ResidualTrainer(ResidualPolicy()), collect=True)
@@ -767,9 +771,120 @@ def test_watchdog_archive_ends_before_recovery_input(tmp_path):
                         SimpleNamespace(dir=tmp_path))
     path = tmp_path / "rollouts" / "room_0001.npz"
     with np.load(path) as data:
-        assert data["terminal_index"].tolist() == [0]
-        assert data["terminal_reason"].tolist() == ["watchdog"]
-        np.testing.assert_array_equal(data["terminal_features"][0], data["features"][1])
+        assert data["terminal_index"].tolist() == []
+        assert data["environment"].tolist() == [False, False, True]
     rows = load_pool([path])
-    assert rows.steps.tolist() == [1]
-    assert rows.end.tolist() == [True]
+    assert rows.steps.tolist() == [1, 1, 1]
+    assert rows.end.tolist() == [False, False, True]
+
+
+@pytest.mark.parametrize("outcome", ["dead", "step_limit"])
+def test_midvisit_pause_tail_kept_before_terminal_outcome(tmp_path, outcome):
+    session = ResidualRun(ResidualTrainer(ResidualPolicy()), collect=True)
+    session.arm(1)
+    env = FakeEnv([])
+    teacher = FakeTeacher()
+    proposal = np.array([0, IDLE, 0])
+    for episode in (1, 2):
+        session.begin(env, raw(), "learner", episode)
+        session.choose(raw(), teacher, proposal)
+        session.observe(env, {"raw_obs": raw(), "applied_action": proposal}, 0.)
+    session.episode_end({"outcome": outcome, "episode": 2, "interrupted": True, "depth": 1},
+                        SimpleNamespace(dir=tmp_path))
+    with np.load(tmp_path / "rollouts" / "room_0001.npz") as data:
+        assert data["terminal_reason"].tolist() == (["pause", "step_limit"] if outcome == "step_limit" else ["pause"])
+        assert data["segment"].tolist() == [1, 2]
+
+
+def play_visit(tmp_path, decide, *, steps=3, outcome="dead", record=None, infos=()):
+    """One learner visit in which `decide(step, policy)` may break the learner."""
+    policy = ResidualPolicy()
+    with torch.no_grad():
+        for parameter in policy.critic.parameters():
+            parameter.zero_()
+        policy.critic[-1].bias.fill_(2.)
+    session = ResidualRun(ResidualTrainer(policy), collect=True, keep=.6, seed=3)
+    visit = 1
+    while session.arm(visit) != "learner":
+        visit += 1
+    teacher, proposal, env = mapped_teacher(flat_grid()), np.array([1, ATTACK, 0]), FakeEnv([])
+    session.begin(env, danger(), "learner", 1)
+    for step in range(steps):
+        decide(step, session)
+        chosen, _ = session.choose(danger(), teacher, proposal)
+        session.observe(env, {"raw_obs": danger(), "applied_action": chosen,
+                              "outcome": outcome if step == steps - 1 else None,
+                              **(infos[step] if infos else {})}, 0.)
+    session.episode_end({"outcome": outcome, "episode": 1, "depth": 1, **(record or {})}, SimpleNamespace(dir=tmp_path))
+    return next((tmp_path / "rollouts").glob("*.npz"))
+
+
+def test_learner_fault_keeps_the_draws_and_the_rest_of_the_visit(tmp_path):
+    from agent.learn.pooled import load_pool, trace_reward
+
+    def decide(step, session):
+        if step == 1:  # the critic fails after an option has been drawn
+            session.trainer.policy.critic[-1].bias.data.fill_(float("nan"))
+
+    path = play_visit(tmp_path, decide)
+    with np.load(path) as data:
+        assert data["arm"].item() == "fallback" and data["assigned_arm"].item() == "learner"
+        assert data["environment"].tolist() == [False, False, True]
+        assert data["fault_reason"].item() == "FloatingPointError"
+        assert data["first_value"].item() == 2.
+    rows = load_pool([path])
+    assert rows.choice.tolist() == [True, True, False]
+    assert rows.unseen.tolist() == [False, False, True]
+    assert not rows.bounded and rows.excluded["learner"] == (0, 1)
+    # The death after the fault reaches the draw before it in full, whatever the critic says and lambda is.
+    traced = trace_reward(rows, np.array([0., 0., 50.]), .5)
+    assert traced[1] == pytest.approx(rows.reward[1] + rows.discount[1] * rows.reward[2])
+    assert rows.reward[2] < -9 and traced[2] == 0
+
+
+def test_lost_input_is_charged_like_a_step_limit(tmp_path):
+    from agent.learn.pooled import load_pool
+
+    path = play_visit(tmp_path, lambda *_: None, outcome="input_lost",
+                      infos=({}, {"watchdog_recovery": True}, {"watchdog_recovery": True}))
+    with np.load(path) as data:
+        assert data["terminal_reason"].tolist() == ["fault"]
+        assert data["bootstrap"][-1] == pytest.approx(-1.)
+        assert data["fault_reason"].item() == "watchdog"
+        assert data["mask"].sum(axis=1).tolist()[2] == 1 and data["features"][2].any()
+    rows = load_pool([path])
+    assert rows.choice.tolist() == [True, True, False] and not rows.unseen.any()
+    assert rows.archived_tail[-1] == pytest.approx(2.)
+
+
+def test_evaluation_archives_every_assigned_visit_with_its_seed(tmp_path):
+    session = ResidualRun(ResidualTrainer(ResidualPolicy()), evaluate=True, seed=7)
+    arm = session.arm(1)
+    session.begin(FakeEnv([]), raw(), arm, 1)
+    session.episode_end({"outcome": "interrupted", "episode": 1, "interrupted": True}, SimpleNamespace(dir=tmp_path))
+    with np.load(tmp_path / "rollouts" / "room_0001.npz") as data:
+        assert data["assigned_arm"].item() == arm
+        assert data["assignment_seed"].item() == 7 and data["arm_probability"].item() == .5
+        assert not len(data["reward"]) and data["hp_start"].item() == 100
+
+
+def test_evaluation_cli_requires_seed():
+    from scripts.train_residual import main
+
+    with pytest.raises(SystemExit):
+        main(["--evaluate", "--resume", "candidate.pt"])
+
+
+def test_terrain_clearance_probes_do_not_leave_picture():
+    teacher = mapped_teacher(flat_grid())
+    history = Features(teacher._combat_approach)
+    close = {"x": 0, "y": 0, "halfWidth": 40, "halfHeight": 40}
+    state = history.encode(danger(-30, view=close), teacher, [0, IDLE, 0])
+    assert not state.features[-11:-3].any()
+    assert not state.mask[1:5].any()
+    # To the right the same picture reaches far enough for every option.
+    wide = {"x": 300, "y": 0, "halfWidth": 440, "halfHeight": 440}
+    state = Features(teacher._combat_approach).encode(danger(-30, view=wide), teacher, [0, IDLE, 0])
+    assert state.features[-11:-3].max() == 1 and state.mask[1] and state.mask[4]
+    unseen = Features(teacher._combat_approach).encode(danger(-30, view=None), teacher, [0, IDLE, 0])
+    assert not unseen.features[-11:-3].any() and not unseen.mask[1:5].any()

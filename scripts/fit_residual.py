@@ -1,12 +1,13 @@
 """Screen a frozen candidate for live randomised evaluation against the teacher."""
 
 import argparse
+import json
 from pathlib import Path
 
 import torch
 
-from agent.learn.pooled import DEFAULT_LAMBDA, fit_pool, load_pool, rollout_run
-from agent.learn.residual import OPTIONS, ResidualPolicy
+from agent.learn.pooled import DEFAULT_LAMBDA, SCREEN_LEVEL, UNSEEN_BEST, UNSEEN_WORST, fit_pool, load_pool
+from agent.learn.residual import FEATURE_VERSION, OPTIONS, ResidualPolicy
 from agent.learn.residual_ppo import ResidualTrainer, load_critic, save_checkpoint
 
 
@@ -26,8 +27,8 @@ def main(argv=None):
                         help="residual checkpoint pretrained on independent data")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--seed", type=int, required=True)
-    parser.add_argument("--gae-lambda", type=float, default=DEFAULT_LAMBDA,
-                        help="fixed before fitting the live data; calibrate in simulation")
+    parser.add_argument("--gae-lambda", type=float, default=DEFAULT_LAMBDA, choices=(DEFAULT_LAMBDA,))
+    parser.add_argument("--exploratory", action="store_true", help="log a diagnostic fit without saving a candidate")
     args = parser.parse_args(argv)
     if not 0 <= args.seed < 2**32:
         parser.error("Use a 32-bit unsigned seed")
@@ -51,8 +52,26 @@ def main(argv=None):
     try:
         load_critic(args.critic, policy)
         rows = load_pool(paths, policy.critic)
-        look = len({rollout_run(path) for path in paths})
+        look = len(rows.sessions)
+        log = args.out.parent / "pooled_fits.jsonl"
+        settings = {"sessions": [str(run) for run in rows.sessions],
+                    "inputs": sorted({str(path.resolve()) for path in paths}),
+                    "seed": args.seed, "lambda": args.gae_lambda, "critic": str(args.critic.resolve())}
+        if log.exists():
+            with log.open() as stream:
+                previous = [json.loads(line) for line in stream if line.strip()]
+            if not args.exploratory and any(item["look"] == look and not item["exploratory"] and not item.get("refused")
+                                           and item["settings"] != settings for item in previous):
+                with log.open("a") as stream:
+                    print(json.dumps({"look": look, "exploratory": False, "settings": settings,
+                                      "result": "refused", "refused": True}), file=stream)
+                parser.error("Different settings already used at this look; use --exploratory")
         result = fit_pool(rows, seed=args.seed, lam=args.gae_lambda, look=look)
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("a") as stream:
+            print(json.dumps({"look": look, "exploratory": args.exploratory, "settings": settings,
+                              "result": "passed" if result["scorer"] is not None else "withheld",
+                              "room": result["room_value"], "lambda_one": result["observed_value"]}), file=stream)
     except (OSError, KeyError, ValueError, RuntimeError) as error:
         parser.error(str(error))
     print("Contrasts target the overlap population, weighted by the harmonic assignment information "
@@ -68,14 +87,26 @@ def main(argv=None):
         print(f"Held-attempt gain per learner room, {title} ({value['groups']} attempts), "
               f"reward {_format_result(value, 1)}, % max HP-equivalent {_format_result(value, 10)}")
     for (arm, option), (bad, count) in sorted(rows.diagnostics.items(), key=str):
-        label = "all options" if option is None else OPTIONS[option]
-        print(f"Unusable visits | {arm} | {label} | {bad}/{count} ({bad/count:.1%})")
+        label = "all options" if option is None else OPTIONS[option] if option >= 0 else "no draw"
+        print(f"Visits with a fault, pause or stop | {arm} | {label} | {bad}/{count} ({bad/count:.1%})")
+    for arm, path, option, reason in rows.missing_visits:
+        print(f"Draw without a row | {arm} | {OPTIONS[option]} | {reason} | {path}")
+    for arm, (left_out, total) in sorted(rows.excluded.items()):
+        print(f"Visits left out | {arm} | {left_out}/{total} ({left_out/total:.1%})")
+    if rows.bounded:
+        print(f"Schema 2 visits cut by a fault of the learner: {rows.bounded}. Their unrecorded rest counts as "
+              f"{UNSEEN_WORST:+.2f} after an override and {UNSEEN_BEST:+.2f} after the teacher, against overriding.")
+    print(f"Room screen level {SCREEN_LEVEL:.1%} | held-out override attempts {result['override_attempts']}")
     if result["agreement"] is not None:
         print("Refit shares:", dict(zip(OPTIONS, result["refit_shares"], strict=True)))
         print("Fold majority shares:", dict(zip(OPTIONS, result["majority_shares"], strict=True)))
         print("Candidate shares:", dict(zip(OPTIONS, result["consensus_shares"], strict=True)))
         print(f"Refit and fold majority action agreement: {result['agreement']:.1%}")
+        print(f"Saved rule differs from held-out vote on {result['held_disagreement']:.1%} of choices.")
     print("Room estimates sum single-choice gains under logged continuation. Reward includes more than HP.")
+    if result["scorer"] is not None and args.exploratory:
+        print("An exploratory fit saves no candidate. Output left untouched.")
+        return 0
     if result["scorer"] is None:
         print("Offline candidate screen did not pass at a scheduled look. Output left untouched.")
         return 0
@@ -83,6 +114,9 @@ def main(argv=None):
     policy.pooled.provenance["inputs"] = sorted({str(path.resolve()) for path in paths})
     policy.pooled.provenance["critic"] = str(args.critic.resolve())
     save_checkpoint(args.out, ResidualTrainer(policy, seed=args.seed))
+    if rows.feature_versions != (FEATURE_VERSION,):
+        print(f"Fitted on feature versions {rows.feature_versions}, played with version {FEATURE_VERSION} "
+              "(marked as source_features in the checkpoint).")
     print(f"Saved candidate to {args.out}. Only live randomised evaluation against the teacher can show improvement.")
     return 0
 

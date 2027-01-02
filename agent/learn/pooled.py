@@ -11,15 +11,24 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from .residual import FEATURE_SIZE, OPTIONS
-from .residual_data import FEATURE_VERSION, READABLE_SCHEMAS
-from .residual_live import REWARD, STEP_LIMIT_PENALTY
+from .residual import FEATURE_SIZE, OFFLINE_FEATURE_VERSIONS, OPTIONS
+from .residual_data import READABLE_SCHEMAS
+from .residual_live import CUTOFFS, DAMAGE_BUDGET, REWARD, cut_penalty
 from .residual_score import PooledScorer, THREATS, compact_features
 
 RIDGE = 96.
 FIXED_SPLITS = (430, 431, 432, 433, 434)
 MIN_GROUPS = 8
-DEFAULT_LAMBDA = .95  # candidate pending the simulation sweep
+# The screen is read at up to three looks. A rule that overrides seldom meets few
+# deaths, so its interval is too narrow. At 98% a look, at most 6.4% of null rules
+# pass any of the three (runtime/analysis/430/revision3/looks.py).
+SCREEN_LEVEL = .98
+DEFAULT_LAMBDA = .95  # fixed before any live session was fitted
+# Schema 2 stops recording at a fault of the learner. What followed is charged
+# against overriding: after an override he loses a whole bar and dies, after the
+# teacher the room pays all it can. Death Defiances could make the first worse.
+UNSEEN_WORST = -REWARD.hero_damage_weight - REWARD.death_penalty
+UNSEEN_BEST = DAMAGE_BUDGET + REWARD.room_clear_bonus
 
 
 @dataclass
@@ -43,6 +52,16 @@ class Rows:
     distribution: np.ndarray
     archived_tail: np.ndarray
     diagnostics: dict | None = None
+    sessions: tuple = ()
+    feature_versions: tuple = ()
+    missing_visits: tuple = ()
+    excluded: dict | None = None
+    bounded: dict | None = None
+    unseen: np.ndarray | None = None  # steps after a fault: a reward, but no features
+
+    def __post_init__(self):
+        if self.unseen is None:
+            self.unseen = np.zeros(len(self.x), dtype=bool)
 
     @property
     def choice(self):
@@ -70,7 +89,7 @@ def _distribution(data, indices, mask, action, probability, randomised, path):
     return distribution
 
 
-def _room(data, path, critic, rescue_death):
+def _room(data, path, critic, rescue_death, unfinished=None):
     full_features, full_mask = data["features"], data["mask"]
     if full_features.shape != (len(full_mask), FEATURE_SIZE) or full_mask.shape[1:] != (len(OPTIONS),):
         raise ValueError(f"Incompatible residual rollout {path}")
@@ -78,39 +97,35 @@ def _room(data, path, critic, rescue_death):
     terminal = {}
     if "terminal_index" in data:
         terminal = dict(zip(data["terminal_index"], zip(data["terminal_reason"], data["terminal_features"]), strict=True))
-    retain = np.ones(len(segments), dtype=bool)
-    for row, (reason, _) in terminal.items():
-        if reason == "watchdog":
-            retain[row + 1:] &= segments[row + 1:] != segments[row]
-        elif reason == "watchdog_empty":
-            retain[row:] &= segments[row:] != segments[row]
-    original = np.flatnonzero(retain)
-    if not len(original):
+    if not len(segments):
         return None
-    continued, segment, action = data["continued"][retain], segments[retain], data["option"][retain]
-    boundary = np.r_[True, segment[1:] != segment[:-1]]
+    continued, action = data["continued"], data["option"]
+    boundary = np.r_[True, segments[1:] != segments[:-1]]
     if np.any(continued & (boundary | (action != np.roll(action, 1)) | (action != OPTIONS.index("walk_away")))):
         raise ValueError(f"Orphaned walk continuation in {path}")
     starts = np.flatnonzero(~continued)
-    indices = original[starts]
-    steps = np.diff(np.r_[starts, len(original)])
-    offset = np.arange(len(original)) - np.repeat(starts, steps)
+    steps = np.diff(np.r_[starts, len(segments)])
+    offset = np.arange(len(segments)) - np.repeat(starts, steps)
     gamma = float(data["gamma"].item())
     if not 0 < gamma <= 1:
         raise ValueError(f"Invalid gamma in {path}")
-    reward = np.add.reduceat(data["reward"][retain] * gamma ** offset, starts)
-    probability = np.exp(data["log_prob"][indices])
-    mask, action = full_mask[indices], action[starts]
-    features = full_features[indices].astype(np.float32)
+    reward = np.add.reduceat(data["reward"] * gamma ** offset, starts)
+    probability = np.exp(data["log_prob"][starts])
+    mask, action = full_mask[starts], action[starts]
+    features = full_features[starts].astype(np.float32)
     if (not mask[:, 0].all() or np.any((action < 0) | (action >= len(OPTIONS)))
             or not mask[np.arange(len(action)), action].all()
             or not np.all((probability > 0) & (probability <= 1))
             or not np.isfinite(reward).all() or not np.isfinite(features).all()):
         raise ValueError(f"Invalid behaviour, features or rewards in {path}")
-    randomised = data["arm"].item() == "learner" and data["mode"].item() in ("train", "collect")
-    distribution = _distribution(data, indices, mask, action, probability, randomised, path)
+    assigned = data["assigned_arm"].item() if "assigned_arm" in data else data["arm"].item()
+    randomised = assigned == "learner" and data["mode"].item() in ("train", "collect")
+    distribution = _distribution(data, starts, mask, action, probability, randomised, path)
+    environment = data["environment"][starts] if "environment" in data else np.zeros(len(starts), dtype=bool)
+    eligible = randomised & ~environment
+    unseen = environment & ~features.any(axis=1)
     compact, kind = compact_features(features)
-    prior = np.zeros(len(indices))
+    prior = np.zeros(len(starts))
     if critic is not None:
         with torch.no_grad():
             prior = critic(torch.from_numpy(features)).squeeze(-1).numpy().astype(float)
@@ -123,31 +138,37 @@ def _room(data, path, critic, rescue_death):
     tail = np.full((len(starts), compact.shape[1] + 1), np.nan)
     archived = np.zeros(len(starts))
     stored = data["bootstrap"]
-    last_inputs = original[np.cumsum(steps) - 1]
+    last_inputs = np.cumsum(steps) - 1
+    old = data["schema_version"].item() == 2
     for index in np.flatnonzero(end):
         row = last_inputs[index]
         if rescue_death and index == len(end) - 1:
             reward[index] -= discount[index] * REWARD.death_penalty
             continue
+        if unfinished is not None and row == len(segments) - 1:
+            reward[index] += discount[index] * unfinished
+            continue
         reason, final = terminal.get(row, ("", None))
         if not reason and row == len(segments) - 1:
-            reason = data["outcome"].item()
-            if reason in ("step_limit", "stopped", "paused", "interrupted"):
+            reason = CUTOFFS.get(data["outcome"].item(), "")
+            if reason:
                 final = data["final_features"]
+        elif old and not stored[row] and data["episode"][row] == data["episode"][row + 1]:
+            # Schema 2 leaves a pause in mid-fight unmarked. The fight went on
+            # from where it stood, so the next segment's first state values it.
+            reason, final = "pause", full_features[row + 1]
         archived[index] = stored[row]
         if final is not None and np.isfinite(final).all():
-            penalty = STEP_LIMIT_PENALTY if reason in ("step_limit", "watchdog") else 0.
+            penalty = cut_penalty(reason)
             reward[index] -= discount[index] * penalty
             archived[index] += penalty
             tail[index, :-1] = compact_features(final)[0][0]
             with torch.no_grad():
                 tail[index, -1] = 0. if critic is None else float(critic(torch.from_numpy(final.astype(np.float32))).item())
-            # Old interrupted archives stored no continuation value.
-            if (data["schema_version"].item() == 2 and reason in ("stopped", "paused", "interrupted")
-                    and not stored[row]):
+            if old and not stored[row]:  # schema 2 stored a value only at a step limit
                 archived[index] = tail[index, -1]
     return (compact, kind, mask, action, probability, reward, steps, discount,
-            end, prior, randomised, tail, deaths, distribution, archived)
+            end, prior, eligible, tail, deaths, distribution, archived, unseen)
 
 
 def rollout_run(path):
@@ -166,12 +187,17 @@ def _episode_deaths(run):
 
 
 def load_pool(paths, critic=None):
-    """Load usable decisions and explicitly censored prefixes of incomplete visits."""
+    """Load every visit by its assigned arm, those with a fault of the learner too.
+
+    Leaving a visit out because of what a choice led to would hide the harm of
+    that choice. Only a pause or STOP cuts a visit, and the critic values the rest.
+    """
     visits = {}
     for path in {Path(path).resolve() for path in paths}:
         run = rollout_run(path)
         with np.load(path, allow_pickle=False) as data:
-            if data["schema_version"].item() not in READABLE_SCHEMAS or data["feature_version"].item() != FEATURE_VERSION:
+            if (data["schema_version"].item() not in READABLE_SCHEMAS
+                    or data["feature_version"].item() not in OFFLINE_FEATURE_VERSIONS):
                 raise ValueError(f"Incompatible residual rollout {path}")
             visit = int(data["visit"].item())
         if (run, visit) in visits:
@@ -180,8 +206,10 @@ def load_pool(paths, critic=None):
     previous_run, previous_depth, previous_episode, dead = None, -1, None, False
     episode_deaths = set()
     group = -1
-    rooms = []
-    totals, unusable = Counter(), Counter()
+    rooms, unseen = [], []
+    totals, unusable, excluded, bounded = Counter(), Counter(), Counter(), Counter()
+    sessions, versions, evaluation_seeds = set(), set(), {}
+    missing = []
     for (run, _), path in sorted(visits.items()):
         with np.load(path, allow_pickle=False) as data:
             depth = int(data["depth"].item())
@@ -206,32 +234,63 @@ def load_pool(paths, critic=None):
             dead = outcome == "dead" or rescue_death
             arm = data["arm"].item()
             assigned = data["assigned_arm"].item() if "assigned_arm" in data else arm
+            if data["mode"].item() == "evaluate" and "assignment_seed" in data:
+                seed = int(data["assignment_seed"].item())
+                if seed in evaluation_seeds and evaluation_seeds[seed] != run:
+                    raise ValueError(f"Evaluation seed {seed} is shared by multiple sessions")
+                evaluation_seeds[seed] = run
             markers = dict(zip(data["terminal_index"], data["terminal_reason"])) if "terminal_index" in data else {}
             cutoff = next((i for i, reason in markers.items() if reason != "step_limit"), -1)
-            last_option = int(data["option"][cutoff]) if markers.get(cutoff) != "watchdog_empty" else None
+            options = data["option"]
+            last_option = (int(data["last_draw"].item()) if "last_draw" in data else
+                           int(options[cutoff]) if len(options) else -1)
             categories = ((assigned, None), (assigned, last_option))
             totals.update(set(categories))
-            if not data["usable"].item() or arm == "fallback":
+            if not data["usable"].item() or arm == "fallback" or not len(options):
                 unusable.update(set(categories))
-                if arm == "fallback" or (cutoff == -1 and outcome not in ("stopped", "paused", "interrupted")):
+            unfinished = None
+            if arm == "fallback" and "complete_capture" not in data:
+                if assigned != "learner":  # no draw is at stake
+                    excluded[assigned] += 1
                     continue
-            decoded = _room(data, path, critic, rescue_death)
+                bounded[assigned] += 1
+                unfinished = UNSEEN_WORST if last_option > 0 else UNSEEN_BEST
+            decoded = _room(data, path, critic, rescue_death, unfinished)
             if decoded is None:
+                excluded[assigned] += 1
+                if last_option >= 0:
+                    reason = data["fault_reason"].item() if "fault_reason" in data else ""
+                    missing.append((assigned, str(path), last_option, reason or outcome))
                 continue
-            *columns, prior, randomised, tail, deaths, distribution, archived = decoded
+            *columns, prior, randomised, tail, deaths, distribution, archived, blind = decoded
+            unseen.append(blind)
             count = len(prior)
+            versions.add(int(data["feature_version"].item()))
+            if (randomised & (columns[2].sum(axis=1) > 1)).any():
+                sessions.add(run)
             rooms.append((*columns, np.full(count, len(rooms)), np.full(count, group),
-                          np.full(count, data["region"].item()), prior, np.full(count, randomised),
+                          np.full(count, data["region"].item()), prior, randomised,
                           tail, deaths, distribution, archived))
     if not rooms:
         raise ValueError("No usable residual visits")
     diagnostics = {key: (unusable[key], count) for key, count in totals.items()}
-    return Rows(*(np.concatenate(column) for column in zip(*rooms, strict=True)), diagnostics=diagnostics)
+    return Rows(*(np.concatenate(column) for column in zip(*rooms, strict=True)), diagnostics=diagnostics,
+                sessions=tuple(sorted(sessions)), feature_versions=tuple(sorted(versions)), missing_visits=tuple(missing),
+                excluded={arm: (excluded[arm], count) for (arm, option), count in totals.items() if option is None},
+                bounded=dict(bounded), unseen=np.concatenate(unseen))
 
 
 def trace_reward(rows, value, lam, bootstrap=None):
     """GAE up to the segment handoff, with lambda applied per underlying input."""
     carry = rows.discount * ~rows.end
+    if rows.unseen.any():
+        # No critic can judge the steps after a fault, so the draw before them
+        # gets what was really earned. They run to the end of their segment.
+        value = value.copy()
+        for index in np.flatnonzero(rows.unseen)[::-1]:
+            value[index] = rows.reward[index] + (0. if bootstrap is None else rows.discount[index] * bootstrap[index])
+            if carry[index]:
+                value[index] += carry[index] * value[index + 1]
     next_value = np.r_[value[1:], 0.]
     delta = rows.reward + carry * next_value - value
     if bootstrap is not None:
@@ -261,6 +320,7 @@ def _critic(rows, returns, train):
     x = np.column_stack((rows.x, rows.prior_value))
     penalty = np.full(x.shape[1], 96.)
     penalty[0] = 8.
+    train = train & ~rows.unseen
     beta = _ridge(x[train], (returns - rows.prior_value)[train], penalty)
     limit = np.isfinite(rows.tail).all(axis=1)
     bootstrap = rows.archived_tail.copy()
@@ -363,22 +423,22 @@ _NODES, _WEIGHTS = np.polynomial.legendre.leggauss(24)
 
 
 @lru_cache(maxsize=128)
-def _t95(df):
-    """Find the .975 Student quantile by integrating its density."""
+def _t95(df, level=.95):
+    """Find the central Student interval's critical value."""
     constant = math.exp(math.lgamma((df + 1) / 2) - math.lgamma(df / 2)) / math.sqrt(df * math.pi)
-    left, right = 0., 4.
+    left, right = 0., 16.
     for _ in range(24):
         middle = (left + right) / 2
         x = middle * (_NODES + 1) / 2
         area = constant * middle / 2 * (_WEIGHTS @ (1 + x * x / df) ** (-(df + 1) / 2))
-        if area < .475:
+        if area < level / 2:
             left = middle
         else:
             right = middle
     return (left + right) / 2
 
 
-def _interval(numerator, denominator, group):
+def _interval(numerator, denominator, group, level=.95):
     _, index = np.unique(group, return_inverse=True)
     total = np.bincount(index, weights=numerator)
     count = np.bincount(index, weights=denominator)
@@ -389,7 +449,7 @@ def _interval(numerator, denominator, group):
     if groups >= MIN_GROUPS:
         residual = total[nonzero] - estimate * count[nonzero]
         error = residual.std(ddof=1) / np.sqrt(groups) / count[nonzero].mean()
-        margin = _t95(groups - 1) * error
+        margin = _t95(groups - 1, level) * error
         result.update(low=float(estimate - margin), high=float(estimate + margin))
     return result
 
@@ -415,15 +475,16 @@ def _effects(rows, outcome):
     return effects
 
 
-def _passes_screen(room, observed, look):
+def _passes_screen(room, observed, look, override_attempts):
     return (room["low"] is not None and room["low"] > 0
-            and observed["estimate"] > 0 and look in (4, 8, 12))
+            and observed["estimate"] > 0 and look in (4, 8, 12)
+            and override_attempts >= MIN_GROUPS)
 
 
 def fit_pool(rows, *, seed, lam=DEFAULT_LAMBDA, look=None):
     """Screen a candidate for live evaluation. Improvement requires the live teacher comparison."""
-    if not .9 <= lam <= .98:
-        raise ValueError("Expected lambda in [.9, .98]")
+    if lam != DEFAULT_LAMBDA:
+        raise ValueError("The candidate lambda is fixed at .95")
     n = len(rows.x)
     possible = rows.choice
     returns = trace_reward(rows, np.zeros(n), 1., rows.archived_tail)
@@ -458,12 +519,14 @@ def fit_pool(rows, *, seed, lam=DEFAULT_LAMBDA, look=None):
     _, first = np.unique(rows.room[rows.randomised], return_index=True)
     room = np.zeros(n)
     room[np.flatnonzero(rows.randomised)[first]] = 1.
-    room_value = _interval(gain, room, rows.group)
+    room_value = _interval(gain, room, rows.group, SCREEN_LEVEL)
     observed_value = _interval(gain_observed, room, rows.group)
-    accepted = _passes_screen(room_value, observed_value, look)
+    override_attempts = len(np.unique(rows.group[votes[:, 1:].any(axis=1)]))
+    accepted = _passes_screen(room_value, observed_value, look, override_attempts)
     scorer = None
     refit_counts = majority_counts = consensus_counts = None
     agreement = None
+    held_disagreement = None
     if accepted:
         train = np.ones(n, dtype=bool)
         scorer = _candidate(rows, fitted_trace(rows, returns, train, lam), train)
@@ -473,11 +536,14 @@ def fit_pool(rows, *, seed, lam=DEFAULT_LAMBDA, look=None):
         majority_counts = np.bincount(majority, minlength=len(OPTIONS)) / len(majority)
         consensus_counts = np.bincount(actual, minlength=len(OPTIONS)) / len(actual)
         agreement = float(np.mean(majority == refit))
+        held_disagreement = float(np.mean(actual != votes[possible].argmax(axis=1)))
         if not actual.any():
             scorer = None
         else:
-            scorer.provenance = {"seed": seed, "lambda": lam, "attempts": room_value["groups"], "look": look}
+            scorer.provenance = {"seed": seed, "lambda": lam, "attempts": room_value["groups"], "look": look,
+                                 "source_features": list(rows.feature_versions)}
     return {"effects": _effects(rows, outcome), "room_value": room_value, "observed_value": observed_value,
             "choice_value": _interval(gain, possible, rows.group), "votes": votes,
             "chosen": votes.argmax(axis=1), "scorer": scorer, "refit_shares": refit_counts,
-            "majority_shares": majority_counts, "consensus_shares": consensus_counts, "agreement": agreement}
+            "majority_shares": majority_counts, "consensus_shares": consensus_counts, "agreement": agreement,
+            "held_disagreement": held_disagreement, "override_attempts": override_attempts}

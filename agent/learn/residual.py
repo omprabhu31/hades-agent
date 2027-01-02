@@ -28,7 +28,8 @@ SHOT_FIELDS = 6 + len(SHOT_KINDS)
 SHOT_COUNT = 4
 FEATURE_SIZE = OBSERVATION_SIZE + len(MOVEMENTS) + CALL + 1 + AIM_SECTORS + len(FLAGS) + SHOT_FIELDS * SHOT_COUNT + 8 + 3
 # Raise this whenever a feature means something else, also at the same width.
-FEATURE_VERSION = 4
+FEATURE_VERSION = 5
+OFFLINE_FEATURE_VERSIONS = (4, FEATURE_VERSION)
 WALK_LENGTH = 3
 _THREAT_DISTANCE = 700
 _CLEARANCE_LIMIT = 400.0
@@ -60,12 +61,15 @@ def option_action(option: int, proposed: np.ndarray, headings: tuple[int, ...]) 
     return action
 
 
-def _terrain(raw, anchors, approach, base, position, dash_ready):
-    """Probe the teacher's aligned map. Never turn an uncertain map into permission."""
+def _terrain(raw, anchors, approach, base, position, dash_ready, shown):
+    """Probe the teacher's aligned map. Never turn an uncertain map into permission.
+
+    The map also covers ground outside the picture, which a player can't see: what
+    ends outside `shown` is never clear. Before the first picture nothing is."""
     distances = np.zeros(8, dtype=np.float32)
     walk = np.zeros(8, dtype=bool)
     dash = walk.copy()
-    if position is None or not hasattr(base, "config"):
+    if shown is None or position is None or not hasattr(base, "config"):
         return distances, walk, dash
     _, grid, (aligned, mirror) = approach.terrain_view({**raw, **anchors})
     if not aligned:
@@ -81,10 +85,14 @@ def _terrain(raw, anchors, approach, base, position, dash_ready):
     reaches = sorted({_CLEARANCE_LIMIT, hold, guard, stride}, reverse=True)
     for index, move in enumerate(range(1, 9)):
         nominal = lava.end(position, move, stride)
+        if not cue_in_view(shown, nominal):
+            continue
         # Recheck on each continuation. Also check the full nominal hold when
         # deciding to start it, with one pulse's normal guard beyond it.
         for reach in reaches:
             end = lava.end(position, move, reach)
+            if not cue_in_view(shown, end):
+                continue
             mapped_end = planner.transform(end, mirror)
             if (not grid.terrain_step_clear(start, mapped_end, include_lava=False)
                     or (has_lava and not lava.walk_clear(position, nominal, end))):
@@ -96,7 +104,7 @@ def _terrain(raw, anchors, approach, base, position, dash_ready):
             near, far = lava.landing_span(position, move, dash_distance)
             end = planner.transform(far, mirror)
             # Keep crossings that need a planned takeoff with the teacher.
-            dash[index] = (grid.dash_clear(start, end)
+            dash[index] = (cue_in_view(shown, near) and cue_in_view(shown, far) and grid.dash_clear(start, end)
                            and (not has_lava or (lava.landing_clear(near, far) and not lava.intervals(position, far)))
                            and (not has_pits or gap_step_clear(grid, start, end)))
     return distances, walk, dash
@@ -208,7 +216,8 @@ class Features:
         anchors = {key: list(rows.values()) for key, rows in self.anchors.items()}
         movement_open = can_choose and not getattr(base, "rooted_by_cast", False)
         terrain = {**raw, **anchors, "seen_magma": self.magma}
-        distances, walk, dash = _terrain(terrain, anchors, self.approach, base, position, dash_ready and movement_open)
+        distances, walk, dash = _terrain(terrain, anchors, self.approach, base, position,
+                                         dash_ready and movement_open, screen)
         extra[-11:-3] = distances
         headings = (0, 0, 0, 0)
         walk_headings = ()

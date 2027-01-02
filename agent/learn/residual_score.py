@@ -54,6 +54,8 @@ class PooledScorer:
             raise ValueError("Incompatible pooled feature layout")
         self.coefficients = np.asarray(coefficients, dtype=np.float64)
         self.covariance = np.asarray(covariance, dtype=np.float64)
+        if not np.isfinite(self.coefficients).all() or not np.isfinite(self.covariance).all():
+            raise ValueError("Non-finite pooled coefficients or covariance")
         self.supported = np.asarray(supported, dtype=bool)
         self.members = tuple(members)
         self.provenance = {} if provenance is None else provenance
