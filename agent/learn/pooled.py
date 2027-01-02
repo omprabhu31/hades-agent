@@ -4,7 +4,7 @@ from collections import Counter
 import math
 import json
 import warnings
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
@@ -20,14 +20,14 @@ RIDGE = 96.
 FIXED_SPLITS = (430, 431, 432, 433, 434)
 MIN_GROUPS = 8
 # The screen is read at up to three looks. A rule that overrides seldom meets few
-# deaths, so its interval is too narrow. At 98% a look, at most 6.4% of null rules
-# pass any of the three (runtime/analysis/430/revision3/looks.py).
-SCREEN_LEVEL = .98
+# deaths, so its interval is too narrow. At 97% a look some 9% of null rules pass
+# any of the three (the fourth review's simulation).
+SCREEN_LEVEL = .97
 DEFAULT_LAMBDA = .95  # fixed before any live session was fitted
-# Schema 2 stops recording at a fault of the learner. Every draw of the visit
-# shares what followed, so no single value is the cautious one: a candidate has to
-# pass with each of these in its place. The worst is the loss of a whole bar and a
-# death (spent Death Defiances could be worse), the best all that a room can pay.
+# The least and the most that an unrecorded rest of a visit can be worth. The worst
+# is the loss of a whole bar and a death (spent Death Defiances could be worse), the
+# best all that a room can pay. Schema 2 stops recording at a fault of the learner:
+# such a rest counts as the worst, and the pool releases no candidate.
 UNSEEN_WORST = -REWARD.hero_damage_weight - REWARD.death_penalty
 UNSEEN_BEST = DAMAGE_BUDGET + REWARD.room_clear_bonus
 
@@ -60,12 +60,15 @@ class Rows:
     bounded: dict | None = None
     unseen: np.ndarray | None = None  # steps after a fault: a reward, but no features
     unfinished: np.ndarray | None = None  # last rows whose reward holds UNSEEN_WORST for the unrecorded rest
+    sent: np.ndarray | None = None  # whether the choice's first input reached the game as chosen
 
     def __post_init__(self):
         if self.unseen is None:
             self.unseen = np.zeros(len(self.x), dtype=bool)
         if self.unfinished is None:
             self.unfinished = np.zeros(len(self.x), dtype=bool)
+        if self.sent is None:
+            self.sent = np.ones(len(self.x), dtype=bool)
 
     @property
     def choice(self):
@@ -172,7 +175,7 @@ def _room(data, path, critic, rescue_death, unfinished=False):
             if old and not stored[row]:  # schema 2 stored a value only at a step limit
                 archived[index] = tail[index, -1]
     return (compact, kind, mask, action, probability, reward, steps, discount,
-            end, prior, eligible, tail, deaths, distribution, archived, unseen)
+            end, prior, eligible, tail, deaths, distribution, archived, unseen, data["sent"][starts].astype(bool))
 
 
 def rollout_run(path):
@@ -210,7 +213,7 @@ def load_pool(paths, critic=None):
     previous_run, previous_depth, previous_episode, dead = None, -1, None, False
     episode_deaths = set()
     group = -1
-    rooms, unseen, ends = [], [], []
+    rooms, unseen, ends, sent = [], [], [], []
     totals, unusable, excluded, bounded = Counter(), Counter(), Counter(), Counter()
     sessions, versions, evaluation_seeds = set(), set(), {}
     missing = []
@@ -270,8 +273,9 @@ def load_pool(paths, critic=None):
                     reason = data["fault_reason"].item() if "fault_reason" in data else ""
                     missing.append((assigned, str(path), last_option, reason or outcome))
                 continue
-            *columns, prior, randomised, tail, deaths, distribution, archived, blind = decoded
+            *columns, prior, randomised, tail, deaths, distribution, archived, blind, delivered = decoded
             unseen.append(blind)
+            sent.append(delivered)
             count = len(prior)
             ends.append(unfinished & (np.arange(count) == count - 1))
             versions.add(int(data["feature_version"].item()))
@@ -286,7 +290,8 @@ def load_pool(paths, critic=None):
     return Rows(*(np.concatenate(column) for column in zip(*rooms, strict=True)), diagnostics=diagnostics,
                 sessions=tuple(sorted(sessions)), feature_versions=tuple(sorted(versions)), missing_visits=tuple(missing),
                 excluded={arm: (excluded[arm], count) for (arm, option), count in totals.items() if option is None},
-                bounded=dict(bounded), unseen=np.concatenate(unseen), unfinished=np.concatenate(ends))
+                bounded=dict(bounded), unseen=np.concatenate(unseen), unfinished=np.concatenate(ends),
+                sent=np.concatenate(sent))
 
 
 def trace_reward(rows, value, lam, bootstrap=None):
@@ -493,17 +498,11 @@ def _passes_screen(room, observed, look, override_attempts):
 def fit_pool(rows, *, seed, lam=DEFAULT_LAMBDA, look=None):
     """Screen a candidate for live evaluation. Improvement requires the live teacher comparison.
 
-    With unfinished visits in the pool it must pass with the worst and with the
-    best rest in all of them. The less favourable of the two fits is returned.
+    A pool with unfinished visits releases none: each of their rests could be worth
+    something else, and no uniform value for all of them is the cautious one.
     """
-    if not rows.unfinished.any():
-        return _fit_pool(rows, seed=seed, lam=lam, look=look)
-    lift = rows.unfinished * rows.discount * (UNSEEN_BEST - UNSEEN_WORST)
-    fits = {UNSEEN_WORST: _fit_pool(rows, seed=seed, lam=lam, look=look),
-            UNSEEN_BEST: _fit_pool(replace(rows, reward=rows.reward + lift), seed=seed, lam=lam, look=look)}
-    result = min(fits.values(), key=lambda fit: -np.inf if fit["room_value"]["low"] is None else fit["room_value"]["low"])
-    result["bounds"] = {bound: (fit["room_value"], fit["scorer"] is not None) for bound, fit in fits.items()}
-    if not all(passed for _, passed in result["bounds"].values()):
+    result = _fit_pool(rows, seed=seed, lam=lam, look=look)
+    if rows.unfinished.any():
         result["scorer"] = None
     return result
 
@@ -547,9 +546,9 @@ def _fit_pool(rows, *, seed, lam, look):
     room[np.flatnonzero(rows.randomised)[first]] = 1.
     room_value = _interval(gain, room, rows.group, SCREEN_LEVEL)
     observed_value = _interval(gain_observed, room, rows.group)
-    # An override that was never played adds only the model's own opinion of it.
+    # An override that was never played, or never reached the game, adds only the model's own opinion of it.
     chosen = votes.argmax(axis=1)
-    override_attempts = len(np.unique(rows.group[possible & (chosen != 0) & (chosen == rows.action)]))
+    override_attempts = len(np.unique(rows.group[possible & (chosen != 0) & (chosen == rows.action) & rows.sent]))
     accepted = _passes_screen(room_value, observed_value, look, override_attempts)
     scorer = None
     refit_counts = majority_counts = consensus_counts = None
@@ -574,4 +573,4 @@ def _fit_pool(rows, *, seed, lam, look):
             "choice_value": _interval(gain, possible, rows.group), "votes": votes,
             "chosen": chosen, "scorer": scorer, "refit_shares": refit_counts,
             "majority_shares": majority_counts, "consensus_shares": consensus_counts, "agreement": agreement,
-            "held_disagreement": held_disagreement, "override_attempts": override_attempts, "bounds": {}}
+            "held_disagreement": held_disagreement, "override_attempts": override_attempts}

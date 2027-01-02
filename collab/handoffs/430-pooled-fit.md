@@ -145,3 +145,13 @@ Fixes for the third review's findings (`runtime/analysis/430/review3-claude/`), 
 6. **Smaller.** `source_features` names the versions of the rollouts and of the critic. Archives list draws cut off by a pause or STOP (`cut_draws`), and the fitter prints them. They also hold `rescue_loss` and `last_episode`, so evaluation archives written before this revision cannot be compared.
 
 Verification, through the lock: `tests/test_pooled.py` and `tests/test_residual_ppo.py` 81 passed, `tests/test_learn_cli.py` and `tests/test_step_limit_rescue.py` 49 passed, pyflakes clean. Not run: the full suite, the sweep, a live session. The lead's sweep command is the one in revision 3.
+
+### Revision 5 (after Codex's second and the handoff's fourth review; by the lead)
+Codex: merge after fixes, all four findings taken.
+1. `compare_arms.py`: the number of sessions is fixed by `--plan CANDIDATE --folder RUNS --sessions N` before the first one; sessions that started before the plan are refused. The learner writes `residual_end.json` (the number of visits) when a session is over. Every archive is checked against `episodes.jsonl`: a visit without a step, with another outcome than the log's, without the end of its rescue, or with a later fight in the same room counts as lost, as does one more visit after a session that broke off. Lost visits are set against the result, as before.
+2. A pool with visits that schema 2 cut at a fault of the learner releases no candidate. The two uniform bounds are gone. Sessions collected from this revision on record such visits to their end.
+3. The gate of eight attempts counts only overrides whose first input reached the game as chosen (`Rows.sent`). A choice whose input was lost keeps its row, marked as not sent, and the fault is charged to it, no longer to the row before.
+4. The fit log holds SHA-256 digests of the critic and of every rollout. Changed contents at a look already used are refused, and so are changed visits of an earlier look.
+5. The level of the screen is 97% in place of 98%; see the measurement below.
+
+Tests: 85 passed in `test_pooled.py` and `test_residual_ppo.py`, pyflakes clean.

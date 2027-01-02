@@ -1,3 +1,4 @@
+import json
 import random
 from types import SimpleNamespace
 
@@ -856,6 +857,31 @@ def test_lost_input_is_charged_like_a_step_limit(tmp_path):
     rows = load_pool([path])
     assert rows.choice.tolist() == [True, True, False] and not rows.unseen.any()
     assert rows.archived_tail[-1] == pytest.approx(2.)
+
+
+def test_a_choice_whose_input_was_lost_keeps_its_row_and_the_fault(tmp_path):
+    from agent.learn.pooled import load_pool
+
+    session = ResidualRun(ResidualTrainer(ResidualPolicy()), collect=True, keep=.6, seed=3)
+    visit = 1
+    while session.arm(visit) != "learner":
+        visit += 1
+    teacher, proposal, env = mapped_teacher(flat_grid()), np.array([1, ATTACK, 0]), FakeEnv([])
+    session.begin(env, danger(), "learner", 1)
+    chosen, _ = session.choose(danger(), teacher, proposal)
+    session.observe(env, {"raw_obs": danger(), "applied_action": chosen}, 0.)
+    session.choose(danger(), teacher, proposal)
+    option = session.pending.option
+    session.episode_end({"outcome": "input_lost", "episode": 1, "depth": 1}, SimpleNamespace(dir=tmp_path))
+    session.finish()
+    path, = (tmp_path / "rollouts").glob("*.npz")
+    with np.load(path) as data:
+        assert data["option"].tolist()[-1] == option and data["sent"].tolist()[-1] is False
+        assert data["terminal_index"].tolist() == [1] and data["terminal_reason"].tolist() == ["fault"]
+        assert not len(data["cut_draws"])
+    rows = load_pool([path])
+    assert rows.choice.tolist()[-1] and not rows.sent[-1] and not rows.missing_visits
+    assert json.loads((tmp_path / "residual_end.json").read_text()) == {"visits": visit}
 
 
 def test_draw_cut_off_by_a_pause_and_rescue_loss_are_archived(tmp_path):

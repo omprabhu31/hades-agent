@@ -1,6 +1,7 @@
 """Screen a frozen candidate for live randomised evaluation against the teacher."""
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 
@@ -17,6 +18,10 @@ def _format_result(result, scale):
         return "unavailable"
     interval = "CI unavailable" if low is None else f"[{low * scale:+.4f}, {high * scale:+.4f}]"
     return f"{estimate * scale:+.4f} {interval}"
+
+
+def _digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def main(argv=None):
@@ -58,8 +63,8 @@ def main(argv=None):
             parser.error("The run folders must lie side by side: their looks share one log")
         log = folders.pop() / "pooled_fits.jsonl"
         settings = {"sessions": [str(run) for run in rows.sessions],
-                    "inputs": sorted({str(path.resolve()) for path in paths}),
-                    "seed": args.seed, "lambda": args.gae_lambda, "critic": str(args.critic.resolve())}
+                    "inputs": {str(path): _digest(path) for path in sorted({path.resolve() for path in paths})},
+                    "seed": args.seed, "lambda": args.gae_lambda, "critic": _digest(args.critic)}
         previous = []
         if log.exists():
             with log.open() as stream:
@@ -77,8 +82,9 @@ def main(argv=None):
             if any(item["look"] == look and item["settings"] != settings for item in official):
                 refusal = "Different settings already used at this look; use --exploratory"
             elif left_out := sorted({str(rollout_run(path)) for item in official
-                                     for path in set(item["settings"]["inputs"]) - set(settings["inputs"])}):
-                refusal = f"Visits of an earlier look are left out, from {', '.join(left_out)}"
+                                     for path, digest in item["settings"]["inputs"].items()
+                                     if settings["inputs"].get(path) != digest}):
+                refusal = f"Visits of an earlier look are left out or changed, from {', '.join(left_out)}"
             if refusal:
                 record(result="refused", reason=refusal)
                 parser.error(refusal)
@@ -107,10 +113,8 @@ def main(argv=None):
     for arm, (left_out, total) in sorted(rows.excluded.items()):
         print(f"Visits left out | {arm} | {left_out}/{total} ({left_out/total:.1%})")
     if rows.bounded:
-        print(f"Schema 2 visits cut by a fault of the learner: {rows.bounded}. A candidate must pass with either "
-              "value for all their unrecorded rests. The figures here are those of the less favourable one.")
-        for bound, (value, passed) in result["bounds"].items():
-            print(f"Rest worth {bound:+.2f} | room gain {_format_result(value, 1)} | {'passed' if passed else 'withheld'}")
+        print(f"Schema 2 visits cut by a fault of the learner: {rows.bounded}. Their unrecorded rests count here as "
+              "the worst possible, and this pool releases no candidate.")
     if explored:
         print(f"{explored} exploratory fits were made at this look before this one. Read its intervals with that in mind.")
     print(f"Room screen level {SCREEN_LEVEL:.1%} | attempts that played a held-out override {result['override_attempts']}")

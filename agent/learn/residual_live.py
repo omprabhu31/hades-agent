@@ -21,6 +21,7 @@ DAMAGE_BUDGET = REWARD.death_penalty - 0.25
 NORMAL_DAMAGE = 0.25
 BOSS_DAMAGE = 2.0
 STEP_LIMIT_PENALTY = 3.0
+END_RECORD = "residual_end.json"  # written once the session is over, with the number of visits
 # How an episode that has no end of its own closes its trace. Only a pause and
 # STOP cannot depend on what was chosen. A lost input or a stalled step may, so
 # it is charged like a step limit.
@@ -226,6 +227,7 @@ class ResidualRun:
 
     def _choose(self, raw, teacher, proposal):
         self.pending = None
+        self.last_raw = raw  # where the trace ends if this step's outcome is never seen
         if self.failed:
             self._unseen_choice(proposal)
             return proposal, False
@@ -332,7 +334,13 @@ class ResidualRun:
         self.recorder = recorder
         outcome = record["outcome"]
         self.open_segment = False
-        self._note_cut_draw(CUTOFFS.get(outcome, outcome))
+        reason = CUTOFFS.get(outcome, outcome)
+        if reason == "fault" and self.pending is not None:
+            # The step that failed may have failed because of its choice: it is
+            # kept as not sent, and the fault below is charged to it.
+            self.visit_data.append(self.pending)
+            self.pending = None
+        self._note_cut_draw(reason)
         usable = self.valid and not self.failed and not record.get("interrupted") and outcome in (
             "cleared", "dead", "step_limit")
         self.visit_usable &= usable
@@ -433,6 +441,12 @@ class ResidualRun:
     def finish(self):
         if self.recorder is None:
             return
+        try:
+            # What the archives are checked against: a visit missing here was never assigned.
+            with atomic_file(self.recorder.dir / END_RECORD) as stream:
+                stream.write(json.dumps({"visits": self.visit_index}).encode())
+        except Exception as error:
+            self._report({"kind": "end_record_failed", "error": type(error).__name__})
         try:
             broken_clips = getattr(self.recorder, "broken_episode_clips", lambda: ())
             for clip in sorted(self.clips.intersection(broken_clips())):

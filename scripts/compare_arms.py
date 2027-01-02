@@ -3,13 +3,16 @@
 Every visit counts for the arm it was assigned to, also after a fault, a fallback or a rescue. The endpoint is the
 visit's undiscounted return, with the rescue's HP loss and death and the step limit's penalty charged. It is adjusted
 for what was known before the visit: the critic's value of the first state, the hero's share of HP and the region.
-Errors are clustered by escape attempt. The first call writes the number of sessions beside the run folders. There is
-no verdict before that number is reached, and none that visits without an archive could overturn. The learner is not
-called better while it dies in a larger share of its visits than the teacher.
+Errors are clustered by escape attempt. `--plan CANDIDATE --folder RUNS` fixes the number of sessions before the first
+one is played. There is no verdict before that number is reached, and none that visits whose outcome is missing could
+overturn: every archive is checked against the session's episode log and its end record. The learner is not called
+better while it dies in a larger share of its visits than the teacher.
 """
 
 import argparse
 from collections import Counter
+from datetime import datetime, timezone
+import hashlib
 import json
 from pathlib import Path
 import random
@@ -17,7 +20,7 @@ import random
 import numpy as np
 
 from agent.learn.pooled import UNSEEN_BEST, UNSEEN_WORST, _episode_deaths, _t95
-from agent.learn.residual_live import REWARD, cut_penalty
+from agent.learn.residual_live import END_RECORD, REWARD, cut_penalty
 
 ENDPOINT = "undiscounted visit return, rescue loss and death and step limit charged, v2"
 MIN_ATTEMPTS = 8
@@ -90,7 +93,8 @@ def _visit(path, run, seed, checkpoint):
         episode = data["episode"] if len(data["episode"]) else [last]
         return {
             "run": run, "visit": int(get("visit")), "depth": get("depth"), "region": get("region"),
-            "room": get("room") if "room" in data else None, "first": int(episode[0]), "last": max(last, int(episode[-1])),
+            "room": get("room") if "room" in data else None, "outcome": get("outcome"), "steps": len(data["reward"]),
+            "rescue": get("rescue_outcome") if limited else None, "first": int(episode[0]), "last": max(last, int(episode[-1])),
             "arm": get("assigned_arm"), "dead": dead,
             "failed": dead or limited and get("rescue_outcome") not in ENDED_WELL,
             "return": value, "critic": get("first_value"),
@@ -111,33 +115,52 @@ def check_complete(sessions, checkpoint):
         raise ValueError(f"Sessions of this checkpoint are left out: {', '.join(left_out)}")
 
 
-def unrecorded(records, sessions):
-    """The visits without an archive, as (run, visit, arm). The seed tells which arm each had drawn."""
-    lost = []
+def _complete(row, later, log):
+    """Whether the archive holds this visit to its end. `later` is the first episode of the next archive."""
+    final = log.get(row["last"])
+    if final is None or not row["steps"] or final["outcome"] != row["outcome"]:
+        return False
+    if row["rescue"] is not None and (not row["rescue"] or final.get("rescue_outcome") not in (None, row["rescue"])):
+        return False
+    return not any(row["last"] < episode < later and (entry.get("room"), entry.get("depth")) == (row["room"], row["depth"])
+                   for episode, entry in log.items())
+
+
+def reconcile(records, sessions):
+    """(the visits archived to their end, the others as (run, visit, arm)). The seed tells which arm each had drawn."""
+    kept, lost = [], []
     for run, seed in sessions.items():
         own = [row for row in records if row["run"] == run]
+        log = {row["episode"]: row for row in _episodes(run)}
+        following = [row["first"] for row in own[1:]] + [np.inf]
+        whole = {row["visit"] for row, later in zip(own, following) if _complete(row, later, log)}
         found = {row["visit"]: row["arm"] for row in own}
         last = max((row["last"] for row in own), default=0)
         place = (own[-1]["room"], own[-1]["depth"]) if own else None
         end = max(found, default=0)
-        for row in _episodes(run):  # fights after the last archive
+        for episode, row in sorted(log.items()):  # fights after the last archive
             here = row.get("room"), row.get("depth")
-            if row["episode"] > last and here != place:
+            if episode > last and here != place:
                 place = here
                 end += 1
+        if (run / END_RECORD).is_file():
+            end = max(end, json.loads((run / END_RECORD).read_text())["visits"])
+        else:
+            end += 1  # it broke off, perhaps in one more visit
         draw = random.Random(seed)
         for visit in range(1, end + 1):
             arm = "learner" if draw.random() < .5 else "teacher"  # as ResidualRun.arm draws it
             if found.get(visit, arm) != arm:
                 raise ValueError(f"Visit {visit} of {run} was not assigned by its seed")
-            if visit not in found:
+            if visit not in whole:
                 lost.append((run, visit, arm))
-    return lost
+        kept += [row for row in own if row["visit"] in whole]
+    return kept, lost
 
 
 def bounded(records, lost, favoured):
     """Add the lost visits at their best for the `favoured` arm and at their worst for the other."""
-    if not lost:
+    if not lost or not records:
         return records
     worst = min(UNSEEN_WORST, *(row["return"] for row in records))
     best = max(UNSEEN_BEST, *(row["return"] for row in records))
@@ -169,7 +192,7 @@ def verdict(records, lost):
     if lost:
         bound = adjusted(cautious)
         if bound is None or not (bound[1] > 0 if better else bound[2] < 0):
-            return (f"No verdict: {len(lost)} visits have no archive, and set against the result they could "
+            return (f"No verdict: {len(lost)} visits have no known outcome, and set against the result they could "
                     "overturn it."), result
     if worse:
         return "The learner is worse per room.", result
@@ -219,18 +242,38 @@ def adjusted(records):
     return beta[0], beta[0] - margin, beta[0] + margin, int(count)
 
 
-def fixed_plan(sessions, checkpoint, number):
-    """Write or check the plan. A session once shown can't be left out later."""
-    path = next(iter(sessions)).parent / f"comparison_{checkpoint[:12]}.json"
-    names = sorted(run.name for run in sessions)
-    plan = {"sessions": number, "checkpoint": checkpoint, "endpoint": ENDPOINT}
-    shown = []
+def _plan_path(folder, checkpoint):
+    return folder / f"comparison_{checkpoint[:12]}.json"
+
+
+def write_plan(folder, candidate, number):
+    """Fix the number of sessions of a candidate that has not been evaluated yet."""
+    checkpoint = hashlib.sha256(candidate.read_bytes()).hexdigest()
+    path = _plan_path(folder, checkpoint)
     if path.exists():
-        old = json.loads(path.read_text())
-        shown = old.pop("shown")
-        if old != plan:
-            raise ValueError(f"The comparison was fixed with other settings in {path}")
-    if left_out := sorted(set(shown) - set(names)):
+        raise ValueError(f"The comparison is already fixed in {path}")
+    if played := [run.name for run in sorted(folder.iterdir()) if run.is_dir()
+                  and (found := evaluation_of(run)) is not None and found[0] == checkpoint]:
+        raise ValueError(f"Sessions of this checkpoint were played before the plan: {', '.join(played)}")
+    path.write_text(json.dumps({"sessions": number, "checkpoint": checkpoint, "endpoint": ENDPOINT,
+                                "written": datetime.now(timezone.utc).isoformat(), "shown": []}, indent=1) + "\n")
+    return path
+
+
+def check_plan(sessions, checkpoint, number):
+    """Hold the sessions against the plan. One once shown can't be left out later."""
+    path = _plan_path(next(iter(sessions)).parent, checkpoint)
+    if not path.is_file():
+        raise ValueError(f"No plan {path.name} beside the sessions: fix their number with --plan before the first one")
+    plan = json.loads(path.read_text())
+    if (plan["sessions"], plan["checkpoint"], plan["endpoint"]) != (number, checkpoint, ENDPOINT):
+        raise ValueError(f"The comparison was fixed with other settings in {path}")
+    for run in sessions:
+        started = json.loads((run / "meta.json").read_text())["started"]
+        if datetime.fromisoformat(started) < datetime.fromisoformat(plan["written"]):
+            raise ValueError(f"{run.name} was played before the plan was written")
+    names = sorted(run.name for run in sessions)
+    if left_out := sorted(set(plan["shown"]) - set(names)):
         raise ValueError(f"Sessions of this comparison are left out: {', '.join(left_out)}")
     if len(names) > number:
         raise ValueError(f"The comparison is fixed at {number} sessions; {len(names)} supplied")
@@ -240,19 +283,29 @@ def fixed_plan(sessions, checkpoint, number):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("runs", metavar="RUN", nargs="+", type=Path, help="run folders of --evaluate sessions")
-    parser.add_argument("--sessions", type=int, required=True, help="number of sessions, fixed by the first call")
+    parser.add_argument("runs", metavar="RUN", nargs="*", type=Path, help="run folders of --evaluate sessions")
+    parser.add_argument("--sessions", type=int, required=True, help="number of sessions, as fixed by --plan")
+    parser.add_argument("--plan", type=Path, metavar="CANDIDATE", help="fix the comparison of this checkpoint and stop")
+    parser.add_argument("--folder", type=Path, help="with --plan: where the run folders will lie")
     args = parser.parse_args(argv)
     if args.sessions < 1:
         parser.error("--sessions must be positive")
+    if (args.plan is None) != (args.folder is None) or (args.plan is None) == (not args.runs):
+        parser.error("Supply run folders, or --plan with --folder")
+    if args.plan is not None:
+        try:
+            print(f"Plan: {write_plan(args.folder.resolve(), args.plan, args.sessions)}")
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        return 0
     runs = {path.resolve() for path in args.runs}
     if wrong := [str(run) for run in runs if not run.is_dir()]:
         parser.error(f"Supply whole run folders, not {', '.join(wrong)}")
     try:
         records, sessions, checkpoint = gather(sorted(runs))
         check_complete(sessions, checkpoint)
-        lost = unrecorded(records, sessions)
-        plan = fixed_plan(sessions, checkpoint, args.sessions)
+        records, lost = reconcile(records, sessions)
+        plan = check_plan(sessions, checkpoint, args.sessions)
     except (OSError, ValueError, KeyError) as error:
         parser.error(str(error))
     print(f"Plan: {plan}")
@@ -261,7 +314,7 @@ def main(argv=None):
     for arm in ("teacher", "learner"):
         subset = [row for row in records if row["arm"] == arm]
         hp = [row["hp_lost"] for row in subset if np.isfinite(row["hp_lost"])]
-        print(f"{arm}: {len(subset)} visits ({lost_arms[arm]} more without an archive), deaths and failed rescues "
+        print(f"{arm}: {len(subset)} visits ({lost_arms[arm]} more without a known outcome), deaths and failed rescues "
               f"{sum(row['failed'] for row in subset)} ({death_share(subset, arm):.1%}), net HP lost a visit "
               f"{np.mean(hp) if hp else np.nan:.2f} ({len(hp)} known)")
     if len(sessions) < args.sessions:
