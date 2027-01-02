@@ -24,7 +24,7 @@ from contextlib import closing
 from dataclasses import asdict
 from datetime import datetime, timezone
 
-from agent.bridge import LogTailBridge, running_game_pids
+from agent.bridge import PAUSE_SPEED, LogTailBridge, running_game_pids
 from agent.env import CombatConfig, HadesCombatEnv, RewardConfig
 from agent.env.observations import WEAPON_NAMES
 from agent.env.combat import (
@@ -347,6 +347,7 @@ def main(argv=None, *, policy=None, policy_name=None, episode_fn=None,
         extra_meta = {**(extra_meta or {}), **prepare_run(a)}
 
     bridge = LogTailBridge()
+    bridge.wake()
     if bridge.policy_obs() is None:
         raise SystemExit("no observations: start scripts.run_game --obs-every 1 first")
     combat_cfg = CombatConfig(reset_timeout=5.0, game_speed=a.speed,
@@ -478,9 +479,9 @@ def _refocus(backend, env, macro, check_stop=None) -> dict:
 
 
 FOCUS_SETTLE_S = 0.5  # between bringing Hades to the front and sending keys
-# The quiet asked for after a stall that nobody caused. The game goes on at a
-# tenth of its speed meanwhile, and the hero may be standing in lava: the usual
-# 20 s cost him 31 health in live114 (handoff 254).
+# The quiet asked for after a stall that nobody caused. The game went on at
+# a tenth of its speed in live114 and the usual 20 s in lava cost him 31 health
+# (handoff 254); it nearly stands still now (431), but a stall need not wait.
 STALL_QUIET_S = 1.0
 OWN_INPUT_S = 2.0  # so long after it was sent the agent's own input may count as new: the Mac is overloaded then
 
@@ -500,11 +501,6 @@ class ObservationStalled(InputOverride):
         self.frame = frame
         detail = "no observation received" if age is None else f"frame {frame} is {age:.2f} s old"
         super().__init__(f"Hades observation stream stalled ({detail})")
-
-
-# The game cannot be paused without a key, and no key may go out under a macOS
-# prompt (handoff 382). live163: 17 minutes at 0.1 cost a run all its lives.
-PAUSE_SPEED = 0.005
 
 
 class InterruptionPause:

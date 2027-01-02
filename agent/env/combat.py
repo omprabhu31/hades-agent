@@ -599,12 +599,16 @@ class HadesCombatEnv(gym.Env):
         """Where magma landed in this room and may still burn. The bridge shows a
         landing in one frame only, and the pool stays drawn for 8 s."""
         recent = getattr(self.bridge, "recent_magma_observations", None)
+        still = getattr(self.bridge, "still_frames", None)
         pools = []
         for message in (*(recent() if recent is not None else ()), after.message):
             shown = _Snapshot(message.frame, message.data.get("obs") or {}, message)
             if message.frame is None or _room_changed(shown, after):
                 continue
-            since = (after.frame - message.frame) * _FRAME_SECONDS
+            since = after.frame - message.frame
+            if still is not None:  # a pool burns on while an interruption nearly stops the game
+                since -= still(message.frame, after.frame)
+            since *= _FRAME_SECONDS
             pools += [(row["x"], row["y"]) for row in shown.visible.get("magmaLandings") or ()
                       if None not in (row.get("x"), row.get("y"))
                       and abs(since) + (row.get("age") or 0) < MAGMA_SECONDS]

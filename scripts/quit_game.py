@@ -247,6 +247,7 @@ def main():
                 except (OSError, ValueError) as e:
                     print(f"no bridge log ({e}); quit through the menus by hand", file=sys.stderr)
                     return 1
+                bridge.wake()
                 state = settled_state(bridge)
                 if state is None:
                     print("no fresh, settled bridge state (mod not loaded, game paused, or a "

@@ -186,7 +186,7 @@ def test_the_flag_takes_only_known_weapons_and_reaches_the_policy(monkeypatch):
         seen.update(fields)
         raise Configured
 
-    monkeypatch.setattr(run_agent, "LogTailBridge", lambda: SimpleNamespace(policy_obs=lambda: {}))
+    monkeypatch.setattr(run_agent, "LogTailBridge", lambda: SimpleNamespace(policy_obs=lambda: {}, wake=lambda: None))
     monkeypatch.setattr(run_agent, "HeuristicConfig", config)
     with pytest.raises(Configured):
         run_agent.main(["--weapon", RAIL])

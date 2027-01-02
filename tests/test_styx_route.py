@@ -345,9 +345,10 @@ def test_the_runner_counts_the_house_frame_it_started_on(play, monkeypatch):
     assert fairs[0][1]
 
 
-def test_an_interruption_pause_does_not_spoil_a_run_but_slow_play_does():
+@pytest.mark.parametrize("speed", [run_agent.PAUSE_SPEED, 0.1], ids=["now", "older mod"])
+def test_an_interruption_pause_does_not_spoil_a_run_but_slow_play_does(speed):
     fair = styx.Fairness()
-    slow, normal = message(0.1, **FAIR), message(**FAIR)
+    slow, normal = message(speed, **FAIR), message(**FAIR)
     for seen, paused in zip(in_order(AT_HOME, normal, normal, slow, slow, normal), (0, 0, 1, 1, 1, 0)):
         fair.note(seen, bool(paused))
     assert not fair.spoiled and fair.pauses == 1
