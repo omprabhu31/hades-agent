@@ -31,8 +31,29 @@ In a fight, walking that does not move him no longer goes on for seconds: he bre
 - Count over closed sessions (`runtime/analysis/432/count.py`: recorded places and orders, the real `_break_pots`; no mapped lava, so rather too many): live158 1, live159 2, live160 0, live161 0, live162 0, live163 0, live078 (17 December) 0. The three: C_Combat02 depth 31, A_Combat13 depth 5, A_Combat14 depth 8, each with a pot 35 to 43 units off. The change to the beam's dodge was not counted over sessions.
 - Tests: new `tests/test_wedged_by_pots.py` (12). It, `test_policy_heuristic.py` (288) and the files on stalls, lava, beams, casts, combos, Calls, approach, environment and the residual pass. An earlier run failed 102 + 2 tests with a KeyError for observations without `room`; fixed. Pyflakes clean. No full suite, as briefed.
 
-**Open**
+**Open** (first round; see also the second below)
 - Not seen live.
 - A snare that the log does not show would look the same to the rule; the nearby pot and the limit of 4 bound the cost.
 - Other last-word guards (Styx fans, marks, bombs) also ignore the stall memory. They come after the swing and can replace it. Not changed.
 - The long A_Combat15 fights of 14 December (live075c) and 17 December (live077, live078b, live080, live082b) were not replayed; live078's fires nothing.
+
+### After the review (second round)
+1. Holds in a beam: while a stall is on record (`_stall_origin`) and an estimated beam lies on him, a hold counts like a failed walk, and the swing may replace a hold, a cast or a special there. So a swing that frees nothing is followed by the next about 1.6 s later.
+2. Last resort, `_dash_off_beam`: after four pressed swings in one place, still held in a beam, he dashes where `_safe_dash` and `_brimstone_step_clear` both allow it (landing, walls at his width, pits, lava, traps, fuses, shots) and the dash ends off every beam. Each heading once per place.
+3. `_off_brimstone` on a beam with no heading left, where walks have failed: no cast or special any more.
+4. A swing or a dash counts only if it was the button pressed at the last look.
+
+Replay of the case with the policy's own orders (`runtime/analysis/432/own.py START`, seconds after the room's first row; he stays where the log has him, so nothing can free him):
+
+| start | swings | dashes (heading) |
+|---|---|---|
+| 0 | 13.7, 15.4, 17.0, 18.7 | 20.2 right, 22.1 down-right, 40.5 up-right, 42.6 down-left |
+| 14 | 16.1, 17.6, 19.3, 20.9 | 22.7 right, 25.4 down-right, 40.5 up-right, 42.6 down-left |
+| 15.3 | 16.4, 18.0, 19.5, 21.2 | 22.8 right, 26.3 down-right, 40.3 up-right, 42.5 down-left |
+| 23 | 24.0, 25.6, 27.1, 28.9 | 33.8 right, 39.1 down-right, 40.7 up-right, 42.5 down-left |
+
+Beam rooms of live158 to live163 with the whole policy and the recorded orders fed back (`beam2.py`, the reviewer's script without its output file): swings only in live159 A_Combat13 depth 5, the place already listed (three there, because the recorded orders take each press back); no last-resort dash. live163 A_Combat07 frame 77783: the dodge's cast is now IDLE, and the look ends in a walk left.
+
+Tests: `test_wedged_by_pots.py` now 16; `test_policy_heuristic.py` (288) and the files on stalls, lava, beams, casts, combos, Calls, approach, environment, imitation and the residual pass; pyflakes clean. No full suite.
+
+Open: whether a dash carries him past vases that did not break is not known from the logs. If a later guard takes the swing back at every look, the limit of four is never reached and he goes on asking for it; not seen in the replays.

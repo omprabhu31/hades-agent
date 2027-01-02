@@ -3088,7 +3088,9 @@ class HeuristicPolicy:
         self._wedge_failed: tuple = (None, {})  # the slot, and heading to when it last failed there
         self._wedge_steps: deque = deque()  # (seconds, distance) of the last walks, newest last
         self._wedge_free = -math.inf  # from when on standing still tells of an obstacle
-        self._wedge_tries = None, 0  # (visit, place), swings there
+        self._wedge_tries = None, 0, frozenset()  # (visit, place), swings there, headings dashed there
+        self._wedge_due = None  # the swing (0) or the dash (its heading) chosen at the last look
+        self._in_beam = False  # whether an estimated Brimstone beam lies on him
         self._motion_decision = 0
         self._escape_heading = 0
         self._stuck_anchor: tuple[float, float] | None = None
@@ -3846,7 +3848,13 @@ class HeuristicPolicy:
         """Remember how far the walks really sent have carried him, for `_break_pots`.
 
         The stall memory wants him still within 5 units; between vases he moves
-        more than that as the orders turn (live164). Holds tell nothing either way."""
+        more than that as the orders turn (live164). A hold tells nothing, unless
+        walks have failed here and a beam lies on him: then it only means that
+        its dodge has no heading left."""
+        due, self._wedge_due = self._wedge_due, None
+        if due is not None and self._previous_button == (DASH if due else ATTACK):  # really pressed
+            slot, tries, dashes = self._wedge_tries
+            self._wedge_tries = slot, tries + (not due), dashes | {due} if due else dashes
         hp = (obs.get("hero") or {}).get("hp")
         if (not self.infer_stalls or None in (position, self._previous_position, hp) or hp <= 0
                 or self._adjacent_room != _room_visit(obs) or not (obs.get("room") or {}).get("combat")
@@ -3857,7 +3865,7 @@ class HeuristicPolicy:
             self._wedge_free = self._game_now + _WEDGE_SWING
         if self._game_now < self._wedge_free:
             self._wedge_steps.clear()
-        elif self._previous_move:
+        elif self._previous_move or self._held_in_beam:
             steps = self._wedge_steps
             steps.append((self._frame_delta_seconds, math.dist(position, self._previous_position)))
             while sum(seconds for seconds, _ in steps) - steps[0][0] >= _WEDGE_SECONDS - 1e-6:
@@ -3865,12 +3873,17 @@ class HeuristicPolicy:
         elif math.dist(position, self._previous_position) > _STALL_DISPLACEMENT:
             self._wedge_steps.clear()  # something else carried him off
 
+    @property
+    def _held_in_beam(self) -> bool:
+        return self._stall_origin is not None and self._in_beam
+
     def _break_pots(self, obs, position):
-        """The aim of a swing at the pots that hold him, or None (handoff 432).
+        """The swing at the pots that hold him as (move, button, aim), or None (handoff 432).
 
         Only after a second of walking that got him nowhere, beside a pot that
         is drawn. Never towards lava, a pit or a trap, as the swing steps
-        forward, nor where it could set off a fuse."""
+        forward, nor where it could set off a fuse. When the swings have not
+        freed him and a beam lies on him, a dash off it is the last resort."""
         steps = self._wedge_steps
         walked = sum(seconds for seconds, _ in steps)
         if (position is None or walked < _WEDGE_SECONDS - 1e-6
@@ -3881,11 +3894,14 @@ class HeuristicPolicy:
                 if hazard_class(row[3]) == "pot" and row[0] <= _WEDGE_POTS]
         if not pots or pots[0][0] > _WEDGE_POT:
             return None
-        visit, (slot, tries) = _room_visit(obs), self._wedge_tries
+        visit, (slot, tries, dashes) = _room_visit(obs), self._wedge_tries
         if slot is None or slot[0] != visit or math.dist(slot[1], position) > _WEDGE_POTS:
-            slot, tries = (visit, position), 0
+            slot, tries, dashes = (visit, position), 0, frozenset()
+        self._wedge_tries = slot, tries, dashes
         if tries >= _WEDGE_TRIES:
-            return None
+            dash = self._dash_off_beam(obs, position, dashes) if self._held_in_beam else 0
+            self._wedge_due = dash or None
+            return (dash, DASH, dash - 1) if dash else None
         view, (_, hazards) = self._lava_view, planner.combat_zones(obs)
         middle = sum(row[1] for row in pots), sum(row[2] for row in pots)
         for dx, dy in (middle, *(row[1:3] for row in pots)):  # most of them at once, else one
@@ -3895,9 +3911,26 @@ class HeuristicPolicy:
                     and self._dash_clears_pits(obs, position, aim + 1, reach=COMBAT_GUARD_STEP)
                     and planner.RoomGrid.zones_clear(position, end, hazards, tight=True)
                     and self._standing_swing_clear(obs, aim)):
-                self._wedge_tries = slot, tries + 1
-                return aim
+                self._wedge_due = 0
+                return 0, ATTACK, aim
         return None
+
+    def _dash_off_beam(self, obs, position, tried) -> int:
+        """A dash that the ordinary checks allow and that ends off every beam, or 0. No heading twice."""
+        if not self._protective_dash_ready or self._previous_button == DASH:
+            return 0
+        beams = self.estimate_brimstone(obs, position)
+        fuses = _fuse_rows(nearest_units(obs["hero"], [*(obs.get("traps") or ()), *(obs.get("breakables") or ())]))
+        reach = self.config.dash_distance * _LANDING_FRACTIONS[-1]
+
+        def gap(move):
+            end = LavaView.end(position, move, self.config.dash_distance)
+            return min((_brimstone_line_distance(beam, end) for beam in beams), default=math.inf)
+
+        return self._safe_dash(obs, position, lambda move: -gap(move), allowed=lambda move: (
+            move not in tried and not any(_brimstone_hits(beam, LavaView.end(position, move, self.config.dash_distance))
+                                          for beam in beams)
+            and self._brimstone_step_clear(obs, position, move, reach, fuses)))
 
     def _observe_lava_exit(self, hero, position) -> None:
         """Note a way out of the lava as shut when he stays where he is although he walks on it.
@@ -4427,6 +4460,7 @@ class HeuristicPolicy:
                                     raw_obs.get("view"))
         if position is not None:
             beams = self.estimate_brimstone(raw_obs, position)  # each decision: it follows them step by step
+            self._in_beam = any(_brimstone_hits(beam, position) for beam in beams)
             here, before = (_room_visit(raw_obs), hp), self._brim_hp
             if (hp is not None and before[1] is not None and here[0] == before[0]
                     and 0 < before[1] - hp <= _BRIMSTONE_TICK and room.startswith("A_") and not hero.get("lava")):
@@ -4692,10 +4726,12 @@ class HeuristicPolicy:
             movement, button, aim = self._cast_on_approach(movement, button, aim)
         opening_cast = walk == IDLE and button == CAST
         pots = (self._break_pots(raw_obs, position)
-                if (movement or stall_recovery is not None) and button == IDLE and not self._leaving_lava else None)
+                if not self._leaving_lava and (
+                    button == IDLE and (movement or stall_recovery is not None)
+                    or self._held_in_beam and button in (IDLE, CAST, SPECIAL)) else None)
         if pots is not None:
             # Whatever the walk was for, it does not happen: a beam's dodge too.
-            movement, button, aim = 0, ATTACK, pots
+            movement, button, aim = pots
             self.reflex_movement = True
             self.approach_pulse = self._following_approach = False
             self._spawn_walks = None
@@ -14027,7 +14063,8 @@ class HeuristicPolicy:
             # non-dash exit that is itself clear, including one that starts
             # in lava and is already walking out.
             if button != DASH and action_clear():
-                return action
+                # Where walks have failed, a cast or a special would only hold him in it longer.
+                return (move, IDLE, aim) if self._stall_origin is not None and button in (CAST, SPECIAL) else action
             return 0, IDLE, aim
         chosen = min(pool, key=lambda sector: rank(sector, committed))
         point = self._brimstone_end(position, chosen + 1, stride)

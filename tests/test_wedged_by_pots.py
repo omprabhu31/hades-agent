@@ -4,7 +4,7 @@ import math
 
 import pytest
 
-from agent.env.actions import ATTACK, DASH, IDLE
+from agent.env.actions import ATTACK, CAST, DASH, IDLE, SPECIAL
 from agent.env.navigation import LavaView
 from agent.policy import HeuristicPolicy, UnstickPolicy
 from agent.policy.heuristic import _WEDGE_TRIES
@@ -97,15 +97,71 @@ def test_what_else_holds_him_empties_the_memory():
         assert not policy._wedge_steps, held
 
 
-def test_only_so_many_swings_in_one_place():
+def test_only_so_many_swings_in_one_place_and_only_pressed_ones_count():
     policy, obs = HeuristicPolicy(), scene()
-    assert wedged(policy, obs) is not None
+    assert wedged(policy, obs)[:2] == (0, ATTACK)
+
+    def look(button):
+        policy._previous_button = button
+        policy._observe_wedge(obs, HERE)
+        policy._wedge_steps.extend([(0.1, 2.0)] * 10)
+        return policy._break_pots(obs, HERE)
+
+    for _ in range(6):
+        assert look(IDLE) is not None  # a guard took the swing back each time
+    assert policy._wedge_tries[1] == 0
     for _ in range(_WEDGE_TRIES - 1):
-        assert policy._break_pots(obs, HERE) is not None
-    assert policy._break_pots(obs, HERE) is None
+        assert look(ATTACK) is not None
+    assert look(ATTACK) is None
     away = HERE[0] + 200, HERE[1]
     there = scene(away, [(dx + 200, dy) for dx, dy in VASES])
     assert policy._break_pots(there, away) is not None
+
+
+def in_a_beam(policy):
+    """One beam along x that lies on him at every look."""
+    policy.estimate_brimstone = lambda obs, at=None: [((HERE[0] - 900, HERE[1]), (1, 0), (0, 1), 1300.0, 1.0, 99)]
+    policy._brimstones.beams = {99: None}
+    policy._brimstones.burnt = lambda *_: None
+
+
+def test_holds_in_a_beam_bring_the_next_swing_and_at_last_a_dash():
+    policy, pressed = HeuristicPolicy(), []
+    in_a_beam(policy)
+    step_clear = policy._brimstone_step_clear
+    # No walk is left to the dodge, so it holds; only the longer dash south has room.
+    policy._brimstone_step_clear = lambda obs, at, move, stride, fuses, **k: (
+        move == 7 and stride > 150 or not move and step_clear(obs, at, move, stride, fuses, **k))
+    for _ in range(110):
+        policy._stall_origin = HERE
+        pressed.append(tuple(map(int, policy.act(scene()))))
+    at = [n for n, row in enumerate(pressed) if row[1] == ATTACK]
+    assert len(at) == _WEDGE_TRIES
+    assert all(later - first <= 16 for first, later in zip(at, at[1:])), at  # looks of 0.1 s
+    dashes = [(n, move) for n, (move, button, _) in enumerate(pressed) if button == DASH]
+    assert [move for _, move in dashes] == [7] and dashes[0][0] > at[-1]  # once: it did not help either
+
+
+def test_holds_out_of_a_beam_say_nothing():
+    policy, obs = HeuristicPolicy(), scene()
+    policy.act(obs)
+    policy._stall_origin, policy._previous_move = HERE, 0
+    policy._observe_wedge(obs, HERE)
+    assert not policy._wedge_steps
+    policy._in_beam = True
+    policy._observe_wedge(obs, HERE)
+    assert len(policy._wedge_steps) == 1
+
+
+@pytest.mark.parametrize("button", [CAST, SPECIAL])
+def test_no_cast_on_a_beam_where_walks_have_failed(button):
+    policy, obs = HeuristicPolicy(), scene(vases=[])
+    policy.act(obs)
+    in_a_beam(policy)
+    policy._brimstone_step_clear = lambda obs, at, move, *_, **__: not move
+    assert policy._off_brimstone(obs, HERE, (0, button, 2), []) == (0, button, 2)
+    policy._stall_origin = HERE
+    assert policy._off_brimstone(obs, HERE, (0, button, 2), []) == (0, IDLE, 2)
 
 
 def test_no_swing_into_lava_a_trap_or_a_fuse():
@@ -116,7 +172,7 @@ def test_no_swing_into_lava_a_trap_or_a_fuse():
         policy._lava_view = LavaView(obs) if changes else None
         return policy._break_pots(obs, HERE)
 
-    assert aims() == 6
+    assert aims() == (0, ATTACK, 6)
     assert aims(traps=[{"id": 1, "name": "LavaTile", "x": HERE[0], "y": HERE[1] + 220}]) is None
     assert aims(traps=[{"id": 1, "name": "SpikeTrap", "x": HERE[0], "y": HERE[1] + 180}]) is None
     policy, obs = HeuristicPolicy(), scene(vases=[(0, 40)])
