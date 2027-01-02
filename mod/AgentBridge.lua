@@ -2049,7 +2049,16 @@ function AB.Loop(gen)
     -- wait() runs on _worldTime, a 32-bit float that grows through the whole
     -- session: from about 1000 s on, a frame at the interruption speed is too
     -- small to move it, and the command to go on would never be read.
-    if AB.Speed < 0.1 then waitScreenTime(0.5) else wait(AB.Interval) end
+    if AB.Speed < 0.1 then
+      -- The game's own hit effects end at full speed: take it back at once.
+      for _ = 1, 10 do
+        waitScreenTime(0.05)
+        if AB.Gen ~= gen then return end
+        pcall(AB.MaintainSpeed)
+      end
+    else
+      wait(AB.Interval)
+    end
   end
 end
 

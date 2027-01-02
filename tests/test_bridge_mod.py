@@ -631,6 +631,27 @@ def test_the_command_to_go_on_is_read_in_time(lua, slow, clock, fps):
     assert acked(12, 1.0, 4.0)
 
 
+def test_the_speed_is_taken_back_soon_after_a_hit_effect_in_an_interruption(lua):
+    """The game ends its effects at full speed (CombatPresentation.lua:2132)."""
+    lua.cmd_path.write_text("return " + lua_literal({"seq": 7, "cmd": "speed", "value": 0.005}))
+    poll(lua)
+    lua.execute("""
+      _waited = 0
+      function waitScreenTime(s) _waited = _waited + s; coroutine.yield() end
+      _loop = coroutine.create(AgentBridge.Loop)
+      MapState = MapState or {}
+      for _ = 1, 3 do coroutine.resume(_loop, AgentBridge.Gen) end
+      MapState.SimSpeedChanges = { Hit = true }
+      coroutine.resume(_loop, AgentBridge.Gen)
+      MapState.SimSpeedChanges = {}
+      speeds, _waited = {}, 0
+      AdjustSimulationSpeed({ Fraction = 1.0 })
+      while #speeds < 2 and _waited < 5 do coroutine.resume(_loop, AgentBridge.Gen) end
+    """)
+    assert list(lua.globals().speeds.values()) == [1.0, 0.005]
+    assert lua.globals()._waited <= 0.1
+
+
 def test_command_file_cannot_call_game_functions(lua):
     lua.cmd_path.write_text('DangerousGameFn(); return { seq = 1, cmd = "ping" }')
     lua.execute("AgentBridge.PollCommand()")
