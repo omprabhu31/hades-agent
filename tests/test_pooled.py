@@ -23,7 +23,7 @@ def visit(folder, number, depth, rows, **metadata):
     path = folder / f"room_{number:04}.npz"
     save_rollout(path, rows, {"visit": number, "depth": depth, "region": "A", "gamma": .9,
                               "arm": "learner", "outcome": "cleared", "usable": True,
-                              "mode": "collect", **metadata}, np.zeros(FEATURE_SIZE))
+                              "mode": "collect", "rescue_outcome": "", **metadata}, np.zeros(FEATURE_SIZE))
     return path
 
 
@@ -70,6 +70,18 @@ def test_dr_matches_counterfactual_under_mixed_assignment():
     np.testing.assert_array_equal(gain[3:], 0.)
 
 
+def test_rescue_death_ends_attempt_and_charges_terminal_death(tmp_path):
+    row = [decision(0, .6, -1.)]
+    paths = [visit(tmp_path, 1, 2, row, outcome="step_limit", rescue_outcome="dead"),
+             visit(tmp_path, 2, 2, row, outcome="step_limit", rescue_outcome="cleared"),
+             visit(tmp_path, 3, 3, row)]
+    pool = load_pool(paths)
+    assert pool.group.tolist() == [0, 1, 1]
+    assert pool.rescue_death.tolist() == [True, False, False]
+    assert pool.reward == pytest.approx([-10., -3.7, -1.])
+    assert np.isfinite(pool.tail).all(axis=1).tolist() == [False, True, False]
+
+
 def test_exact_checkpoint_decision_and_sampling(tmp_path):
     features = np.zeros(FEATURE_SIZE, dtype=np.float32)
     width = compact_features(features)[0].shape[1]
@@ -111,3 +123,13 @@ def test_release_gate_recovers_planted_effect_on_held_attempts(tmp_path):
     assert result["room_value"]["estimate"] == pytest.approx(24.)
     assert result["chosen"].tolist() == [1] * 480
     assert result["scorer"] is not None
+
+
+def test_rejects_obsolete_features_even_at_the_same_width(tmp_path):
+    path = visit(tmp_path, 1, 1, [decision(0, .6, 0.)])
+    with np.load(path, allow_pickle=False) as archive:
+        data = dict(archive)
+    data["feature_version"] = 3
+    np.savez(path, **data)
+    with pytest.raises(ValueError, match="Incompatible residual rollout"):
+        load_pool([path])

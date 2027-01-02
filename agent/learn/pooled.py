@@ -8,6 +8,7 @@ import torch
 
 from .residual import FEATURE_SIZE, OPTIONS
 from .residual_data import FEATURE_VERSION, SCHEMA_VERSION
+from .residual_live import REWARD, STEP_LIMIT_PENALTY
 from .residual_score import PooledScorer, THREATS, compact_features
 
 PENALTIES = (24., 96., 384.)
@@ -31,13 +32,15 @@ class Rows:
     region: np.ndarray
     prior_value: np.ndarray
     randomised: np.ndarray
+    tail: np.ndarray
+    rescue_death: np.ndarray
 
     @property
     def choice(self):
         return self.randomised & (self.mask.sum(axis=1) > 1)
 
 
-def _room(data, path, critic):
+def _room(data, path, critic, rescue_death):
     features, mask = data["features"], data["mask"]
     if (data["schema_version"].item() != SCHEMA_VERSION or data["feature_version"].item() != FEATURE_VERSION
             or features.shape[1:] != (FEATURE_SIZE,) or mask.shape != (len(features), len(OPTIONS))):
@@ -72,10 +75,26 @@ def _room(data, path, critic):
             prior_value = critic(torch.from_numpy(features)).squeeze(-1).numpy().astype(float)
         if not np.isfinite(prior_value).all():
             raise ValueError("Non-finite prior critic predictions")
-    # 428's greedy runs log the softmax score, not the probability of assignment.
-    # They can inform the critic, but only sampled learner choices identify effects.
+    discount = gamma ** steps
+    deaths = np.zeros(len(starts), dtype=bool)
+    deaths[-1] = rescue_death
+    tail = np.full((len(starts), compact.shape[1] + 1), np.nan)
+    if data["outcome"].item() == "step_limit":
+        if rescue_death:
+            # The room was lost. Charge the usual terminal death cost at
+            # handoff, without treating rescue actions as randomised choices.
+            reward[-1] -= discount[-1] * REWARD.death_penalty
+        else:
+            reward[-1] -= discount[-1] * STEP_LIMIT_PENALTY
+            final = data["final_features"].astype(np.float32)
+            if final.shape == (FEATURE_SIZE,) and np.isfinite(final).all():
+                tail[-1, :-1] = compact_features(final)[0][0]
+                with torch.no_grad():
+                    tail[-1, -1] = 0. if critic is None else float(critic(torch.from_numpy(final)).item())
+    # Greedy play can inform the critic. Effects require randomised choices.
     randomised = data["arm"].item() == "learner" and data["mode"].item() in ("train", "collect")
-    return compact, kind, mask, action, probability, reward, steps, gamma ** steps, boundary[np.r_[starts[1:], 0]], prior_value, randomised
+    return (compact, kind, mask, action, probability, reward, steps, discount,
+            boundary[np.r_[starts[1:], 0]], prior_value, randomised, tail, deaths)
 
 
 def load_pool(paths, critic=None):
@@ -85,6 +104,8 @@ def load_pool(paths, critic=None):
         # Files normally live in RUN/rollouts. A flat folder is a single run.
         run = path.parent.parent if path.parent.name == "rollouts" else path.parent
         with np.load(path, allow_pickle=False) as data:
+            if data["schema_version"].item() != SCHEMA_VERSION or data["feature_version"].item() != FEATURE_VERSION:
+                raise ValueError(f"Incompatible residual rollout {path}")
             visit = int(data["visit"].item())
         if (run, visit) in visits:
             raise ValueError(f"Duplicate rollout visit {visit} in {run}")
@@ -104,23 +125,27 @@ def load_pool(paths, critic=None):
             previous_run = run
             if depth >= 0:
                 previous_depth = depth
-            dead = data["outcome"].item() == "dead"
+            outcome = data["outcome"].item()
+            rescue_death = outcome == "step_limit" and data["rescue_outcome"].item() == "dead"
+            dead = outcome == "dead" or rescue_death
             if not data["usable"].item() or data["arm"].item() == "fallback":
                 continue
-            *columns, prior, randomised = _room(data, path, critic)
+            *columns, prior, randomised, tail, deaths = _room(data, path, critic, rescue_death)
             count = len(prior)
             rooms.append((*columns, np.full(count, len(rooms)), np.full(count, group),
-                          np.full(count, data["region"].item()), prior, np.full(count, randomised)))
+                          np.full(count, data["region"].item()), prior, np.full(count, randomised), tail, deaths))
     if not rooms:
         raise ValueError("No usable residual visits")
     return Rows(*(np.concatenate(column) for column in zip(*rooms, strict=True)))
 
 
-def trace_reward(rows, value, lam):
+def trace_reward(rows, value, lam, bootstrap=None):
     """GAE up to the segment handoff, with lambda applied per underlying input."""
     carry = rows.discount * ~rows.end
     next_value = np.r_[value[1:], 0.]
     delta = rows.reward + carry * next_value - value
+    if bootstrap is not None:
+        delta += rows.discount * bootstrap
     decay = carry * lam ** rows.steps
     output = np.empty(len(delta))
     trace = 0.
@@ -146,7 +171,16 @@ def _critic(rows, returns, train):
     x = np.column_stack((rows.x, rows.prior_value))
     penalty = np.full(x.shape[1], 96.)
     penalty[0] = 8.
-    return rows.prior_value + x @ _ridge(x[train], (returns - rows.prior_value)[train], penalty)
+    beta = _ridge(x[train], (returns - rows.prior_value)[train], penalty)
+    limit = np.isfinite(rows.tail).all(axis=1)
+    bootstrap = np.zeros(len(rows.x))
+    bootstrap[limit] = rows.tail[limit, -1] + rows.tail[limit] @ beta
+    return rows.prior_value + x @ beta, bootstrap
+
+
+def fitted_trace(rows, returns, train, lam):
+    values, bootstrap = _critic(rows, returns, train)
+    return trace_reward(rows, values, lam, bootstrap)
 
 
 def ipw(rows, outcome, option):
@@ -202,7 +236,7 @@ def _choose_penalty(rows, returns, train, seed, lam):
         held = np.zeros(len(train), dtype=bool)
         held[train] = split
         inner_train = train & ~held
-        outcome = trace_reward(rows, _critic(rows, returns, inner_train), lam)
+        outcome = fitted_trace(rows, returns, inner_train, lam)
         for index, penalty in enumerate(PENALTIES):
             scorer = _fit(rows, outcome, inner_train, penalty)
             prediction = rows.x @ scorer.coefficients.T
@@ -254,7 +288,7 @@ def fit_pool(rows, *, seed, lam=DEFAULT_LAMBDA, draws=999):
         train = ~held
         # A single attempt can still give descriptive randomisation contrasts,
         # with raw returns and no learned nuisance or candidate policy.
-        estimate = trace_reward(rows, _critic(rows, returns, train), lam) if train.any() else returns
+        estimate = fitted_trace(rows, returns, train, lam) if train.any() else returns
         outcome[held] = estimate[held]
         if len(groups) < 3:
             continue
@@ -305,7 +339,7 @@ def fit_pool(rows, *, seed, lam=DEFAULT_LAMBDA, draws=999):
     scorer = None
     if accepted:
         train = np.ones(n, dtype=bool)
-        estimate = trace_reward(rows, _critic(rows, returns, train), lam)
+        estimate = fitted_trace(rows, returns, train, lam)
         scorer = _fit(rows, estimate, train, _choose_penalty(rows, returns, train, seed, lam))
     return {"effects": effects, "choice_value": choice_value, "room_value": room_value,
             "chosen": chosen, "scorer": scorer, "penalties": penalties}

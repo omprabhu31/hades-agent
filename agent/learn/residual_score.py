@@ -57,7 +57,7 @@ class PooledScorer:
 
     def bounds(self, compact):
         effect = compact @ self.coefficients.T
-        variance = np.einsum("ni,aij,nj->na", compact, self.covariance, compact, optimize=True)
+        variance = np.einsum("ni,aij,nj->na", compact, self.covariance, compact, optimize=len(compact) > 1)
         error = np.sqrt(np.maximum(variance, 0))
         return effect - error, effect + error
 

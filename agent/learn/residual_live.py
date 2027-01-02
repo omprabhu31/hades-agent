@@ -20,6 +20,7 @@ REWARD = RewardConfig(hero_damage_weight=10, revive_penalty=3, death_penalty=10,
 DAMAGE_BUDGET = REWARD.death_penalty - 0.25
 NORMAL_DAMAGE = 0.25
 BOSS_DAMAGE = 2.0
+STEP_LIMIT_PENALTY = 3.0
 
 
 def _ledger(env):
@@ -274,7 +275,7 @@ class ResidualRun:
                 if outcome == "step_limit":
                     # The teacher's rooms are cut at the limit too, and the
                     # archive is read by fits that use both arms.
-                    bootstrap = self.trainer.policy.value(final.features) - 3
+                    bootstrap = self.trainer.policy.value(final.features) - STEP_LIMIT_PENALTY
                     if not math.isfinite(bootstrap):
                         raise FloatingPointError("Non-finite step-limit value")
                     self.visit_data[-1].bootstrap = bootstrap
@@ -366,7 +367,7 @@ class ResidualRun:
             "room": room, "depth": -1 if depth is None else depth, "region": room.partition("_")[0],
             "visit": self.visit_index, "retry": self.retry_count, "outcome": record["outcome"],
             "rescued": self.rescued, "rescue_finished": self.rescue_finished,
-            "rescue_outcome": self.rescue_outcome,
+            "rescue_outcome": self.rescue_outcome or "",
             "rescue_hp_end": self.rescue_hp[0], "rescue_max_hp_end": self.rescue_hp[1],
             "hp_start": self.hp_start[0], "max_hp_start": self.hp_start[1],
             "hp_end": self.hp_end[0], "max_hp_end": self.hp_end[1],

@@ -21,4 +21,44 @@ New files above and `tests/test_pooled.py`; small additions to `agent/learn/resi
 - Tests for the weights, the groups, held walks, rows not sent (kept: intention to treat), fallbacks left out.
 - pyflakes clean, earlier residual tests pass.
 ## Report
-(owner)
+
+Implemented in `agent/learn/pooled.py`, `agent/learn/residual_score.py`, `scripts/fit_residual.py` and `tests/test_pooled.py`, with residual checkpoint and live decision hooks. Integrated 428's `e04bcf9d`. The fitter requires schema 2, feature version 4 rollouts and an independently pretrained feature version 4 critic. The checkpoint carries the exact scorer for `train_residual.py --resume ... --evaluate` or `--collect`. The latter samples with 10–50% total override probability and logs the actual chosen probability. Frozen checkpoints do not support PPO updates.
+
+- Attempt groups come from the run folder, visit order, death or a run-depth reset. Fallback and unusable visits are omitted, including watchdog and interruption traces. Unsent decisions remain in their assigned arms. Continued walks contribute reward and elapsed discount to their original draws. Greedy and teacher rooms can train the critic but cannot identify effects. The fitted policy uses only saved feature vectors. Region is available for reporting from visit metadata. Threat strata use the saved visible shot, beam and remaining cue proxies, since the vector does not label which cue supplied the nearest-threat bearing.
+- A rescue death closes the attempt and incurs the normal death cost at the step-limit boundary. Other final step limits retain the 428 penalty and use the held-fold critic prediction on the saved final features when available. Rescue actions and detailed rescue rewards stay out. Earlier retry segments lack their own final features and end at handoff. The supplied critic is frozen and a small ridge correction is refitted on both room arms outside each outer or inner fold. Lambda .95 is provisional until calibration.
+- Effect tables use inverse-probability contrasts. Value is the doubly robust single-choice gain with future play under the logged behaviour, summed over the observed choice states per learner room for the room estimate. Survival and repeated deployment need a live teacher comparison. Percentile intervals resample attempt contributions to the cross-fitted estimates. At least five contributing attempts and positive lower bounds per choice and per room are required to save a checkpoint. The intervals condition on cross-fitted predictions and their coverage needs empirical calibration. Inference is for archived usable visits and can be affected by action-dependent visit exclusion. Reward is also shown as percentage points of maximum HP equivalent, since ten reward units equal one maximum health bar in the damage term.
+
+### Simulation
+
+The simulator and source refresher live in `runtime/analysis/430/`. It uses real masks and choice contexts with synthetic rewards and assignment. The following single-seed tests used 429's original feature version 3 rows, before the 428 merge. The four-session cases each had 12 attempts and 8,082 choices. The deployed-gain column measures the gated cross-fitted decisions, in reward units per choice.
+
+| Plant | Sessions | Released | Beneficial choices taken / available | Overrides with no gain | Deployed gain / oracle | Overall effect intervals covering truth |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| +0.1 everywhere | 1 | No, 3 attempts | 0 / 1,344 | 0 | 0 / .0735 | No intervals |
+| Zero | 4 | No | 0 / 0 | 0 | 0 / 0 | 5 / 5 |
+| +0.1 everywhere | 4 | Yes | 3,217 / 5,574 | 652 | .0398 / .0690 | 5 / 5 |
+| +0.3 near, −0.3 far | 4 | Yes | 3,751 / 3,896 | 576 | .1392 / .1446 | 5 / 5 |
+
+The first case round-tripped 1,828 choices through the then-current archive format. These results do not establish a false release rate or interval coverage. The simulator now requires refreshed feature version 4 data.
+
+Between games, refresh the twelve historical sessions into `runtime/analysis/430/features/`, then run the sweep. The sweep calibrates lambda on separate synthetic draws and uses five new seeds per scenario and session count. It reports coverage, false releases, recovery and oracle gains. Sweep runtime and calibration remain unverified.
+
+```sh
+cd "$HOME/projects/hades-430"
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
+analysis="$HOME/projects/hades-agent/runtime/analysis"
+for session in $(seq 150 161); do
+  bash "$analysis/353/run" hades-430 "$analysis/430/refresh_source.py" "$session" </dev/null || break
+done
+bash "$analysis/353/run" hades-430 "$analysis/430/simulate.py" --workers 4 </dev/null
+```
+
+Use the sweep's selected lambda with the fitter's `--gae-lambda`. The older 429 critic also needs refitting with the current encoder and a source independent of the live fit.
+
+After the merge, `refresh_source.py 150 --seconds 7` extracted 3,542 decisions from 13 complete historical fights, with 195 choice states. `simulate.py --smoke --day-data runtime/analysis/430/features-smoke --write runtime/analysis/430/smoke-v4` round-tripped 121 randomised choices in one attempt as schema 2. The positive case did not release a checkpoint, with no interval at that attempt count.
+
+### Verification
+
+- Locked `-m pytest -q -p no:cacheprovider tests/test_pooled.py tests/test_residual_ppo.py tests/test_step_limit_rescue.py` passed all 85 tests. The tests cover mixed-propensity estimates, grouping, unsent inputs, held walks, rescue deaths, version rejection, a positive release and exact checkpoint choices.
+- The pre-merge CLI smoke on the old archive format printed the contrast table and withheld the checkpoint. The final tests exercised current-format archive and checkpoint loading. Live play and the calibration sweep were deferred during the live session.
+- Locked `-m pyflakes scripts agent tests/test_pooled.py runtime/analysis/430/simulate.py runtime/analysis/430/refresh_source.py` and `git diff --check` passed. The first lint pass identified one unused simulator import, which was removed before the final check.

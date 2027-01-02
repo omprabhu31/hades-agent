@@ -50,7 +50,8 @@ def main(argv=None):
         parser.error("The output must use a different path from the rollouts")
     try:
         load_critic(args.critic, policy)
-        result = fit_pool(load_pool(paths, policy.critic), seed=args.seed, lam=args.gae_lambda)
+        rows = load_pool(paths, policy.critic)
+        result = fit_pool(rows, seed=args.seed, lam=args.gae_lambda)
     except (OSError, KeyError, ValueError, RuntimeError) as error:
         parser.error(str(error))
     print("Option | Stratum | Choices | Option/teacher draws | Attempts | Reward (95% CI) | % max HP-equivalent (95% CI)")
@@ -58,6 +59,7 @@ def main(argv=None):
         print(f"{option} | {label} | {effect['choices']} | {effect['trials']}/{effect['teacher_trials']} | "
               f"{effect['groups']} | {_format_result(effect, 1)} | {_format_result(effect, 10)}")
     print(f"GAE lambda {args.gae_lambda} | fold ridge penalties {result['penalties']}")
+    print(f"Rescue deaths charged at step-limit handoff: {rows.rescue_death.sum()}")
     for unit in ("choice", "room"):
         value = result[f"{unit}_value"]
         print(f"Held-attempt gain per {unit} ({value['groups']} attempts), "
