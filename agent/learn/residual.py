@@ -240,6 +240,7 @@ class ResidualPolicy(nn.Module):
                                     nn.Tanh(), nn.Linear(128, 1))
         nn.init.zeros_(self.actor[-1].weight)
         nn.init.zeros_(self.actor[-1].bias)
+        self.pooled = None
 
     @property
     def device(self):
@@ -260,6 +261,11 @@ class ResidualPolicy(nn.Module):
 
     @torch.no_grad()
     def decide(self, state, generator, *, keep=0.95, collect=False, greedy=False):
+        if self.pooled is not None:
+            probabilities = self.pooled.probabilities(state.features, state.mask, collect=collect)
+            option = (int(torch.multinomial(torch.from_numpy(probabilities), 1, generator=generator))
+                      if collect and state.mask.sum() > 1 else int(probabilities.argmax()))
+            return option, math.log(probabilities[option]), self.value(state.features)
         features = torch.as_tensor(state.features, device=self.device)
         prior = prior_logits(torch.as_tensor(state.mask, device=self.device),
                              torch.as_tensor(state.threat, device=self.device), keep)

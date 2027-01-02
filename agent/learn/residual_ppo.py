@@ -228,6 +228,8 @@ def save_checkpoint(path: Path, trainer: ResidualTrainer):
                "optimizer": trainer.optimizer.state_dict(), "updates": trainer.updates,
                "sampling": trainer.sampling.get_state(), "shuffle": trainer.shuffle.get_state(),
                "rooms": [[_pack(row) for row in room] for room in trainer.rooms]}
+    if trainer.policy.pooled is not None:
+        payload["pooled"] = trainer.policy.pooled.payload()
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}-", delete=False) as handle:
         temporary = Path(handle.name)
@@ -252,6 +254,10 @@ def load_checkpoint(path: Path, device="cpu"):
     config.pop("rollout_steps", None)  # format 2 checkpoints from the earlier step threshold
     trainer = ResidualTrainer(ResidualPolicy().to(device), ResidualConfig(**config))
     trainer.policy.load_state_dict(payload["policy"])
+    if "pooled" in payload:
+        from .residual_score import PooledScorer
+
+        trainer.policy.pooled = PooledScorer(**payload["pooled"])
     trainer.optimizer.load_state_dict(payload["optimizer"])
     trainer.updates = payload["updates"]
     trainer.sampling.set_state(payload["sampling"])

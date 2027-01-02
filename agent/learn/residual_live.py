@@ -93,6 +93,8 @@ _BOSS_ROOM = re.compile(r"^([A-Z])_(?:MiniBoss|Boss)\d+$")
 
 class ResidualRun:
     def __init__(self, trainer, *, evaluate=False, collect=False, keep=None, seed=0, checkpoint=""):
+        if trainer.policy.pooled is not None and not (evaluate or collect):
+            raise ValueError("Use --evaluate or --collect with a pooled residual checkpoint")
         self.trainer = trainer
         self.evaluate = evaluate
         self.collect = collect
@@ -335,6 +337,7 @@ class ResidualRun:
             "hp_start": self.hp_start[0], "max_hp_start": self.hp_start[1],
             "hp_end": self.hp_end[0], "max_hp_end": self.hp_end[1],
             "gamma": self.trainer.config.gamma, "keep": self.keep, "checkpoint": self.checkpoint,
+            "pooled": self.trainer.policy.pooled is not None,
             "update": self.visit_update,
             "mode": "collect" if self.collect else "evaluate" if self.evaluate else "train",
         }, self.final_features)
