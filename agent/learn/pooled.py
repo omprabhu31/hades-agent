@@ -20,8 +20,8 @@ RIDGE = 96.
 FIXED_SPLITS = (430, 431, 432, 433, 434)
 MIN_GROUPS = 8
 # The screen is read at up to three looks. A rule that overrides seldom meets few
-# deaths, so its interval is too narrow. At 97% a look some 9% of null rules pass
-# any of the three (the fourth review's simulation).
+# deaths, so its interval is too narrow. At 97% a look 8 of 101 null rules passed
+# any of the three in whole simulated fits (handoff 430).
 SCREEN_LEVEL = .97
 DEFAULT_LAMBDA = .95  # fixed before any live session was fitted
 # The least and the most that an unrecorded rest of a visit can be worth. The worst

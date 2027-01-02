@@ -1,5 +1,5 @@
 # 430: learning the corrections from pooled sessions
-Status: OPEN
+Status: DONE (merged 2 January 2027; the first fit waits for the fourth collecting session)
 Owner: Codex (implementation), Claude (lead)
 ## Goal
 From the rooms that 428's `--collect` sessions save, a policy that overrides the hand-written teacher only where that helps, with an honest estimate of how much on rooms it was not fitted on. It then plays in `train_residual.py --resume ... --evaluate` against the teacher, and later sessions collect under it.
@@ -157,3 +157,13 @@ Codex: merge after fixes, all four findings taken.
 Tests: 85 passed in `test_pooled.py` and `test_residual_ppo.py`, pyflakes clean.
 
 **Codex's check of revision 5** found two things, both taken: a session without `residual_end.json` may still be running, so there is no verdict until every session has one (`--close RUN` writes it for a session that broke off, with one visit more than is known); and an override does not count as sent when the learner failed after the draw and the teacher's action went out, nor when the input was lost or its watchdog was at work. At a lost input the state already encoded for the choice closes the trace. 86 tests passed, pyflakes clean. These last fixes were not reviewed again.
+
+**The level, measured with whole fits** (`runtime/analysis/430/nested.py`: simulated sessions of three attempts with rare deaths, one simulation read at 12, 24 and 36 attempts; runs that pass at any of the three looks; one seed each):
+
+| Effect | Runs | 95% | 96% | 97% | 98% |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| none | 101 | 11 | 9 | 8 | 6 |
+| small (+0.1) | 20 | 14 | 14 | 14 | 11 |
+| delayed | 20 | 10 | 9 | 9 | 7 |
+
+So 97% stays: 8 of 101 useless rules pass, under the limit of 10%.
