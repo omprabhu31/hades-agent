@@ -13,12 +13,13 @@ from agent.env.observations import (
 from .residual import FLAGS, OPTIONS, SHOT_FIELDS, SHOT_KINDS
 
 THREATS = ("windup-or-other", "shot", "beam")
+COMPACT_VERSION = 1
 _DISTANCE_SPLIT = .5  # 350 world units, half the residual encoder's threat radius
 
 
 def compact_features(features):
     """Summarise saved inputs. Cue flags can overlap, so the kind is a proxy."""
-    x = np.atleast_2d(features)
+    x = np.atleast_2d(features).astype(np.float16).astype(np.float32)
     enemies = x[:, len(HERO_FIELDS):len(HERO_FIELDS) + MAX_ENEMIES * len(ENEMY_FIELDS)]
     enemies = enemies.reshape(-1, MAX_ENEMIES, len(ENEMY_FIELDS))
     cues = x[:, CUE_START + len(HERO_CUE_FIELDS):][:, :MAX_ENEMIES * len(ENEMY_CUE_FIELDS)]
@@ -47,13 +48,26 @@ def compact_features(features):
 
 
 class PooledScorer:
-    def __init__(self, coefficients, covariance, supported):
+    def __init__(self, coefficients, covariance, supported, members=(), version=COMPACT_VERSION,
+                 provenance=None):
+        if version != COMPACT_VERSION:
+            raise ValueError("Incompatible pooled feature layout")
         self.coefficients = np.asarray(coefficients, dtype=np.float64)
         self.covariance = np.asarray(covariance, dtype=np.float64)
         self.supported = np.asarray(supported, dtype=bool)
+        self.members = tuple(members)
+        self.provenance = {} if provenance is None else provenance
 
     def payload(self):
-        return {key: torch.from_numpy(value) for key, value in vars(self).items()}
+        payload = {key: torch.from_numpy(getattr(self, key)) for key in ("coefficients", "covariance", "supported")}
+        return {**payload, "version": COMPACT_VERSION, "provenance": self.provenance,
+                "members": [member.payload() for member in self.members]}
+
+    @classmethod
+    def from_payload(cls, payload):
+        if payload.get("version") != COMPACT_VERSION:
+            raise ValueError("Incompatible pooled feature layout")
+        return cls(**{**payload, "members": [cls.from_payload(member) for member in payload["members"]]})
 
     def bounds(self, compact):
         effect = compact @ self.coefficients.T
@@ -70,19 +84,34 @@ class PooledScorer:
         option = np.where(lower[np.arange(len(best)), best] > 0, best + 1, 0)
         return option, upper
 
+    def consensus(self, compact, mask):
+        refit, upper = self.choose(compact, mask)
+        if not self.members:
+            return refit, refit, upper
+        majority = self.majority(compact, mask)
+        return np.where(majority == refit, refit, 0), refit, upper
+
+    def majority(self, compact, mask):
+        votes = np.stack([member.choose(compact, mask)[0] for member in self.members])
+        supported = np.r_[True, np.logical_and.reduce([member.supported for member in self.members])]
+        counts = np.stack([(votes == option).sum(axis=0) for option in range(len(OPTIONS))], axis=1)
+        winner = counts.argmax(axis=1)
+        return np.where((counts.max(axis=1) > len(votes) // 2) & supported[winner], winner, 0)
+
     def probabilities(self, features, mask, *, collect):
         compact, _ = compact_features(features)
-        chosen, upper = self.choose(compact, mask[None, :])
+        chosen, _, upper = self.consensus(compact, mask[None, :])
         option = int(chosen[0])
         probabilities = np.zeros(len(OPTIONS))
         if collect and mask[1:].any():
             # Every available override gets support. Explore more when any
             # available effect could still be positive or is unmeasured.
             uncertain = (mask[1:] & ((upper[0] >= 0) | ~self.supported)).any()
-            explore = .5 if uncertain or option else .1
-            probabilities[1:] = (.1 if option else explore) * mask[1:] / mask[1:].sum()
+            floor = .05 * mask[1:].sum()
+            explore = .5 if uncertain or option else max(.1, floor)
+            probabilities[1:] = (.05 if option else explore / mask[1:].sum()) * mask[1:]
             if option:
-                probabilities[option] += explore - .1
+                probabilities[option] += explore - floor
             probabilities[0] = 1 - explore
         else:
             probabilities[option] = 1

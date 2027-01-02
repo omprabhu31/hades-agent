@@ -192,25 +192,29 @@ class ResidualRun:
             mask[0] = True
             state.mask = mask
             option, log_prob, value = 0, 0.0, self.trainer.policy.value(state.features)
+            probabilities = mask.astype(float)
         else:
             continued = bool(self.remaining and self.walk_heading in state.walk_headings)
             if continued:
                 self.remaining -= 1
                 option, log_prob = self.current.option, self.current.log_prob
+                probabilities = self.walk_probabilities
                 value = self.trainer.policy.value(state.features)
             else:
-                option, log_prob, value = self.trainer.policy.decide(
-                    state, self.trainer.sampling, keep=self.keep, collect=self.collect, greedy=self.evaluate)
+                option, log_prob, value, probabilities = self.trainer.policy.decide(
+                    state, self.trainer.sampling, keep=self.keep, collect=self.collect,
+                    greedy=self.evaluate, distribution=True)
                 self.current = Transition(state, option, log_prob, value)
                 self.rows.append(self.current)
                 self.remaining = WALK_LENGTH - 1 if is_walk(option) else 0
                 self.walk_heading = state.headings[3]
+                self.walk_probabilities = probabilities
         if not (math.isfinite(log_prob) and math.isfinite(value)):
             raise FloatingPointError("Non-finite residual decision")
         headings = (*state.headings[:3], self.walk_heading) if continued else state.headings
         chosen = option_action(option, proposal, headings)
         self.pending = Decision(state, option, continued, log_prob, value, tuple(map(int, proposal)),
-                                tuple(map(int, chosen)), self.episode or 0, self.segment)
+                                tuple(map(int, chosen)), self.episode or 0, self.segment, probabilities=probabilities)
         return chosen, is_walk(option)
 
     def observe(self, env, info, default_reward):
@@ -234,6 +238,14 @@ class ResidualRun:
             if not math.isfinite(reward):
                 raise FloatingPointError("Non-finite residual reward")
             row.reward = reward
+            if self.valid and info.get("watchdog_recovery"):
+                # The flagged step can contain recovery inputs. End before it
+                # and bootstrap from the visible state that preceded it.
+                previous = self.visit_data[-2] if len(self.visit_data) > 1 else None
+                if previous is not None and previous.segment == row.segment:
+                    self._finish_trace(previous, "watchdog", row.state.features)
+                else:
+                    self._finish_trace(row, "watchdog_empty", row.state.features)
             self.valid = self.valid and not info.get("watchdog_recovery")
             if self.current is not None:
                 self.current.delivered &= row.sent
@@ -272,15 +284,12 @@ class ResidualRun:
             try:
                 final = self.features.encode(self.last_raw, self.teacher, self.proposal)
                 self.final_features = final.features
-                if outcome == "step_limit":
-                    # The teacher's rooms are cut at the limit too, and the
-                    # archive is read by fits that use both arms.
-                    bootstrap = self.trainer.policy.value(final.features) - STEP_LIMIT_PENALTY
-                    if not math.isfinite(bootstrap):
-                        raise FloatingPointError("Non-finite step-limit value")
-                    self.visit_data[-1].bootstrap = bootstrap
+                reason = ("pause" if record.get("interrupted") or outcome == "interrupted" else
+                          outcome if outcome in ("step_limit", "stopped") else "")
+                if reason and self.valid and self.visit_data[-1].segment == self.segment:
+                    self._finish_trace(self.visit_data[-1], reason, final.features)
                     if self.current is not None:
-                        self.current.bootstrap = bootstrap
+                        self.current.bootstrap = self.visit_data[-1].bootstrap
             except Exception as error:
                 self._fallback(error)
         if self.visit_data:
@@ -302,6 +311,15 @@ class ResidualRun:
                     self._update(record)
             except Exception as error:
                 self._drop_training(error, record)
+
+    def _finish_trace(self, row, reason, features=None):
+        if features is None:
+            features = self.features.encode(self.last_raw, self.teacher, self.proposal).features
+        penalty = STEP_LIMIT_PENALTY if reason in ("step_limit", "watchdog") else 0.
+        bootstrap = self.trainer.policy.value(features) - penalty
+        if not math.isfinite(bootstrap):
+            raise FloatingPointError("Non-finite residual bootstrap")
+        row.cutoff, row.final_features, row.bootstrap = reason, features, bootstrap
 
     def _update(self, record):
         metrics = self.trainer.update_ready()
@@ -371,7 +389,8 @@ class ResidualRun:
             "rescue_hp_end": self.rescue_hp[0], "rescue_max_hp_end": self.rescue_hp[1],
             "hp_start": self.hp_start[0], "max_hp_start": self.hp_start[1],
             "hp_end": self.hp_end[0], "max_hp_end": self.hp_end[1],
-            "gamma": self.trainer.config.gamma, "keep": self.keep, "checkpoint": self.checkpoint,
+            "gamma": self.trainer.config.gamma, "keep": np.nan if self.trainer.policy.pooled else self.keep,
+            "checkpoint": self.checkpoint, "assigned_arm": self.assigned,
             "pooled": self.trainer.policy.pooled is not None,
             "update": self.visit_update,
             "mode": "collect" if self.collect else "evaluate" if self.evaluate else "train",

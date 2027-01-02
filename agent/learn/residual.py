@@ -269,12 +269,13 @@ class ResidualPolicy(nn.Module):
         return float(self.critic(inputs).squeeze(-1))
 
     @torch.no_grad()
-    def decide(self, state, generator, *, keep=0.95, collect=False, greedy=False):
+    def decide(self, state, generator, *, keep=0.95, collect=False, greedy=False, distribution=False):
         if self.pooled is not None:
             probabilities = self.pooled.probabilities(state.features, state.mask, collect=collect)
             option = (int(torch.multinomial(torch.from_numpy(probabilities), 1, generator=generator))
                       if collect and state.mask.sum() > 1 else int(probabilities.argmax()))
-            return option, math.log(probabilities[option]), self.value(state.features)
+            decision = (option, math.log(probabilities[option]), self.value(state.features))
+            return (*decision, probabilities) if distribution else decision
         features = torch.as_tensor(state.features, device=self.device)
         prior = prior_logits(torch.as_tensor(state.mask, device=self.device),
                              torch.as_tensor(state.threat, device=self.device), keep)
@@ -283,11 +284,16 @@ class ResidualPolicy(nn.Module):
         else:
             log_probs, value = self(features, prior)
         if greedy:  # the behaviour policy takes its best option for certain
-            return int(log_probs.argmax()), 0.0, float(value)
-        option = 0
-        if state.mask.sum() > 1:
-            option = int(torch.multinomial(log_probs.exp().cpu(), 1, generator=generator))
-        return option, float(log_probs[option]), float(value)
+            option = int(log_probs.argmax())
+            probabilities = np.eye(len(OPTIONS))[option]
+            decision = (option, 0., float(value))
+        else:
+            probabilities = log_probs.exp().cpu().numpy()
+            option = int(torch.multinomial(torch.from_numpy(probabilities), 1, generator=generator)) if state.mask.sum() > 1 else 0
+            probabilities = probabilities.astype(np.float64)
+            probabilities /= probabilities.sum()
+            decision = (option, math.log(probabilities[option]), float(value))
+        return (*decision, probabilities) if distribution else decision
 
 
 def _headings(angle, allowed, clearance):

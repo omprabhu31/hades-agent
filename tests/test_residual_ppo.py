@@ -200,7 +200,11 @@ def test_walk_hold_ends_on_reflex_and_delivers_teacher_feedback(monkeypatch, ref
     session = ResidualRun(ResidualTrainer(ResidualPolicy()))
     session.arm(1)
     choices = iter((4, 0, 0, 0))
-    monkeypatch.setattr(session.trainer.policy, "decide", lambda *_, **_kw: (next(choices), 0.0, 0.0))
+    def decide(*_, **_kw):
+        option = next(choices)
+        return option, 0., 0., np.eye(6)[option]
+
+    monkeypatch.setattr(session.trainer.policy, "decide", decide)
     teacher = FakeTeacher(flat_grid())
     monkeypatch.setattr("agent.learn.residual_live.Features", lambda: Features(teacher.base._combat_approach))
     game = FakeEnv([danger(-100, reflex=i == reflex_at, button=ATTACK) for i in range(4)])
@@ -422,7 +426,7 @@ def test_sent_history_and_step_limit_bootstrap(monkeypatch, tmp_path):
     session.arm(1)
     session.begin(FakeEnv([]), danger(), "learner")
     teacher = FakeTeacher()
-    monkeypatch.setattr(session.trainer.policy, "decide", lambda *_, **_kw: (5, 0.0, 0.0))
+    monkeypatch.setattr(session.trainer.policy, "decide", lambda *_, **_kw: (5, 0., 0., np.eye(6)[5]))
     monkeypatch.setattr(session.trainer.policy, "value", lambda _: 7.0)
     session.choose(danger(), teacher, np.array([1, ATTACK, 0]))
     session.observe(FakeEnv([]), {"raw_obs": danger(), "outcome": "step_limit",
@@ -541,7 +545,7 @@ def test_rerouted_residual_walk_retains_reward_without_policy_credit(monkeypatch
     session = ResidualRun(ResidualTrainer(ResidualPolicy()))
     teacher = FakeTeacher(flat_grid())
     monkeypatch.setattr("agent.learn.residual_live.Features", lambda: Features(teacher.base._combat_approach))
-    monkeypatch.setattr(session.trainer.policy, "decide", lambda *_, **_kw: (4, 0.0, 0.0))
+    monkeypatch.setattr(session.trainer.policy, "decide", lambda *_, **_kw: (4, 0., 0., np.eye(6)[4]))
     session.arm(1)
     env = FakeEnv([])
     session.begin(env, danger(), "learner")
@@ -592,7 +596,9 @@ def test_collection_ignores_actor_and_evaluation_does_not_sample():
         model.actor[-1].bias[5] = 20
     state = sample_state(5)
     generator = torch.Generator().manual_seed(8)
-    option, log_prob, _ = model.decide(state, generator, keep=.6, collect=True)
+    option, log_prob, _, probabilities = model.decide(state, generator, keep=.6, collect=True, distribution=True)
+    np.testing.assert_allclose(probabilities, [.6, 0., 0., 0., 0., .4], rtol=1e-6)
+    assert probabilities.sum() == pytest.approx(1.)
     assert np.exp(log_prob) == pytest.approx(.6 if option == 0 else .4)
     generator_state = generator.get_state()
     assert model.decide(state, generator, greedy=True)[0] == 5
@@ -632,6 +638,8 @@ def test_fallback_archives_prior_decisions(monkeypatch, tmp_path):
     with np.load(path) as data:
         assert data["arm"].item() == "fallback" and not data["usable"].item()
         assert data["outcome"].item() == "stopped"
+        assert data["schema_version"].item() == 3
+        assert data["probabilities"][0, 0] == 1.
     assert len(load_rollouts([path], usable_only=False)) == 1
     assert load_rollouts([path]) == []
 
@@ -740,3 +748,28 @@ def test_online_update_waits_for_the_rescue(monkeypatch, tmp_path):
 def test_greedy_choice_is_logged_as_certain():
     option, log_prob, _ = ResidualPolicy().decide(sample_state(5), torch.Generator(), greedy=True)
     assert option == 0 and log_prob == 0
+
+
+def test_watchdog_archive_ends_before_recovery_input(tmp_path):
+    from agent.learn.pooled import load_pool
+
+    session = ResidualRun(ResidualTrainer(ResidualPolicy()), collect=True)
+    session.arm(1)
+    env = FakeEnv([])
+    session.begin(env, raw(), "learner", 1)
+    teacher = FakeTeacher()
+    proposal = np.array([0, IDLE, 0])
+    for recovery in (False, True, False):
+        session.choose(raw(), teacher, proposal)
+        session.observe(env, {"raw_obs": raw(), "applied_action": proposal,
+                              "watchdog_recovery": recovery}, 0.)
+    session.episode_end({"outcome": "cleared", "episode": 1, "room": "A_Combat01", "depth": 1},
+                        SimpleNamespace(dir=tmp_path))
+    path = tmp_path / "rollouts" / "room_0001.npz"
+    with np.load(path) as data:
+        assert data["terminal_index"].tolist() == [0]
+        assert data["terminal_reason"].tolist() == ["watchdog"]
+        np.testing.assert_array_equal(data["terminal_features"][0], data["features"][1])
+    rows = load_pool([path])
+    assert rows.steps.tolist() == [1]
+    assert rows.end.tolist() == [True]

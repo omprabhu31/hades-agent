@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import torch
 
-from agent.learn.pooled import dr_gain, fit_pool, folds, ipw, load_pool, trace_reward
+from agent.learn.pooled import _passes_screen, _t95, dr_gain, fit_pool, folds, ipw, load_pool, overlap, trace_reward
 from agent.learn.residual import FEATURE_SIZE, OPTIONS, ResidualPolicy, State
 from agent.learn.residual_data import Decision, save_rollout
 from agent.learn.residual_ppo import ResidualTrainer, load_checkpoint, save_checkpoint
@@ -16,11 +16,18 @@ def decision(option, probability, reward, *, continued=False, sent=True, segment
     state = State(np.zeros(FEATURE_SIZE, dtype=np.float32), mask, True)
     action = (0, 0, 0)
     return Decision(state, option, continued, np.log(probability), 0., action, action,
-                    0, segment, reward=reward, sent=sent, bootstrap=99.)
+                    0, segment, reward=reward, sent=sent)
 
 
 def visit(folder, number, depth, rows, **metadata):
     path = folder / f"room_{number:04}.npz"
+    for row in rows:
+        if row.probabilities is None:
+            other = row.state.mask.copy()
+            other[row.option] = False
+            p = np.exp(row.log_prob)
+            row.probabilities = other.astype(float) * ((1 - p) / other.sum())
+            row.probabilities[row.option] = p
     save_rollout(path, rows, {"visit": number, "depth": depth, "region": "A", "gamma": .9,
                               "arm": "learner", "outcome": "cleared", "usable": True,
                               "mode": "collect", "rescue_outcome": "", **metadata}, np.zeros(FEATURE_SIZE))
@@ -56,7 +63,7 @@ def test_groups_use_deaths_and_depth_resets_and_omit_fallbacks(tmp_path):
     assert pool.choice.tolist() == [True, True, True, True, False]
     for held in folds(pool.group, 1):
         assert set(pool.group[held]).isdisjoint(pool.group[~held])
-    assert fit_pool(pool, seed=1, draws=100)["scorer"] is None
+    assert fit_pool(pool, seed=1, look=4)["scorer"] is None
 
 
 def test_dr_matches_counterfactual_under_mixed_assignment():
@@ -97,32 +104,49 @@ def test_exact_checkpoint_decision_and_sampling(tmp_path):
     option, log_probability, _ = reloaded.decide(state, torch.Generator(), greedy=True)
     assert (option, log_probability) == (1, 0.)
     probabilities = reloaded.pooled.probabilities(features, mask, collect=True)
-    assert probabilities == pytest.approx([.5, .42, .02, .02, .02, .02])
+    assert probabilities == pytest.approx([.5, .30, .05, .05, .05, .05])
     option, log_probability, _ = reloaded.decide(state, torch.Generator().manual_seed(3), collect=True)
     assert np.exp(log_probability) == pytest.approx(probabilities[option])
     mask[1] = False
     assert reloaded.pooled.probabilities(features, mask, collect=True) == pytest.approx(
-        [.9, 0., .025, .025, .025, .025],
+        [.8, 0., .05, .05, .05, .05],
     )
     assert reloaded.decide(state, torch.Generator(), greedy=True)[0] == 0
 
 
 def test_release_gate_recovers_planted_effect_on_held_attempts(tmp_path):
+    from scripts.fit_residual import main
+
     paths = []
-    for group in range(6):
+    for group in range(8):
         rows = []
         for segment in range(80):
             option = segment % 2
             row = decision(option, .5, .3 * option, segment=segment)
             row.state.mask[2:] = False
             rows.append(row)
-        paths.append(visit(tmp_path / f"attempt_{group}", 1, 1, rows))
-    result = fit_pool(load_pool(paths), seed=2, draws=100)
+        paths.append(visit(tmp_path / f"session_{group // 2}", 1 + group % 2, 1, rows, outcome="dead"))
+    pool = load_pool(paths)
+    result = fit_pool(pool, seed=2, look=4)
     assert result["choice_value"]["low"] > 0
     assert result["choice_value"]["estimate"] == pytest.approx(.3)
     assert result["room_value"]["estimate"] == pytest.approx(24.)
-    assert result["chosen"].tolist() == [1] * 480
+    assert result["chosen"].tolist() == [1] * 640
     assert result["scorer"] is not None
+    assert fit_pool(pool, seed=9, look=3)["scorer"] is None
+    assert fit_pool(pool, seed=9, look=4)["room_value"] == result["room_value"]
+    assert result["observed_value"]["estimate"] > 0
+    critic_path, output = tmp_path / "critic.pt", tmp_path / "candidate.pt"
+    critic = ResidualPolicy()
+    with torch.no_grad():
+        for parameter in critic.critic.parameters():
+            parameter.zero_()
+    save_checkpoint(critic_path, ResidualTrainer(critic))
+    assert main([*(str(path) for path in paths), "--critic", str(critic_path),
+                 "--out", str(output), "--seed", "9"]) == 0
+    provenance = load_checkpoint(output).policy.pooled.provenance
+    assert provenance["attempts"] == 8 and provenance["look"] == 4 and provenance["seed"] == 9
+    assert len(provenance["inputs"]) == len(paths)
 
 
 def test_rejects_obsolete_features_even_at_the_same_width(tmp_path):
@@ -133,3 +157,83 @@ def test_rejects_obsolete_features_even_at_the_same_width(tmp_path):
     np.savez(path, **data)
     with pytest.raises(ValueError, match="Incompatible residual rollout"):
         load_pool([path])
+
+
+def test_schema_two_prior_reconstruction_and_overlap(tmp_path):
+    path = visit(tmp_path, 1, 1, [decision(1, .08, 1.), decision(0, .6, 2.)], keep=.6)
+    with np.load(path, allow_pickle=False) as archive:
+        data = dict(archive)
+    data.pop("probabilities")
+    data["schema_version"] = 2
+    np.savez(path, **data)
+    rows = load_pool([path])
+    np.testing.assert_allclose(rows.distribution, [[.6, .08, .08, .08, .08, .08]] * 2)
+    assert overlap(rows, 1) == pytest.approx([.6 * .08 / .68] * 2)
+    assert _t95(7) == pytest.approx(2.3646, abs=.0001)
+
+
+def test_watchdog_prefix_and_retry_keep_separate_tails(tmp_path):
+    cutoff = decision(1, .2, 1.)
+    cutoff.cutoff = "watchdog"
+    cutoff.bootstrap = 2.
+    cutoff.final_features = np.zeros(FEATURE_SIZE)
+    prior_limit = decision(0, .6, 2., segment=1)
+    prior_limit.bootstrap = 4.
+    path = visit(tmp_path, 1, 1, [cutoff, decision(0, .6, 99.), prior_limit,
+                                  decision(0, .6, 3., segment=2)], usable=False)
+    rows = load_pool([path])
+    assert rows.end.tolist() == [True, True, True]
+    assert rows.diagnostics["learner", 1] == (1, 1)
+    assert trace_reward(rows, np.zeros(3), 1., rows.archived_tail) == pytest.approx([2.8, 5.6, 3.])
+
+
+def test_checkpoint_majority_and_float16_parity(tmp_path):
+    features = np.zeros(FEATURE_SIZE, dtype=np.float32)
+    features[-1] = .49999
+    compact, _ = compact_features(features)
+    assert compact[0, 2] == 0
+    width = compact.shape[1]
+    coefficient = np.zeros((5, width))
+    coefficient[0, 0] = 1
+    covariance = np.zeros((5, width, width))
+    supported = np.ones(5, dtype=bool)
+    agree = PooledScorer(coefficient, covariance, supported)
+    abstain = PooledScorer(-coefficient, covariance, supported)
+    candidate = PooledScorer(coefficient, covariance, supported, members=(agree, abstain, abstain),
+                             provenance={"look": 4})
+    policy = ResidualPolicy()
+    policy.pooled = candidate
+    path = tmp_path / "pool.pt"
+    save_checkpoint(path, ResidualTrainer(policy))
+    loaded = load_checkpoint(path).policy.pooled
+    assert loaded.provenance == {"look": 4}
+    choice, refit, _ = loaded.consensus(compact, np.ones((1, 6), dtype=bool))
+    assert choice.tolist() == [0]
+    assert refit.tolist() == [1]
+
+
+def test_episode_log_death_in_gap_splits_attempt(tmp_path):
+    first = decision(0, .6, 0.)
+    second = decision(0, .6, 0.)
+    first.episode, second.episode = 3, 6
+    paths = [visit(tmp_path / "rollouts", 1, 1, [first]), visit(tmp_path / "rollouts", 2, 2, [second])]
+    (tmp_path / "episodes.jsonl").write_text('{"episode": 5, "outcome": "dead"}\n')
+    assert load_pool(paths).group.tolist() == [0, 1]
+
+
+def test_room_screen_checks_observed_return_direction_and_look():
+    room = {"low": .1}
+    assert _passes_screen(room, {"estimate": .2}, 4)
+    assert not _passes_screen(room, {"estimate": -.2}, 4)
+    assert not _passes_screen(room, {"estimate": .2}, 5)
+    assert not _passes_screen({"low": None}, {"estimate": .2}, 4)
+
+
+def test_pause_bootstrap_without_step_limit_penalty(tmp_path):
+    row = decision(0, .6, .25)
+    row.cutoff = "pause"
+    row.bootstrap = 2.
+    row.final_features = np.zeros(FEATURE_SIZE)
+    rows = load_pool([visit(tmp_path, 1, 1, [row], outcome="interrupted", usable=False)])
+    assert rows.reward == pytest.approx([.25])
+    assert trace_reward(rows, np.zeros(1), 1., rows.archived_tail) == pytest.approx([2.05])

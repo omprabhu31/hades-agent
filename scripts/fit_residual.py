@@ -1,12 +1,12 @@
-"""Fit a frozen residual scorer on archived randomised room decisions."""
+"""Screen a frozen candidate for live randomised evaluation against the teacher."""
 
 import argparse
 from pathlib import Path
 
 import torch
 
-from agent.learn.pooled import DEFAULT_LAMBDA, fit_pool, load_pool
-from agent.learn.residual import ResidualPolicy
+from agent.learn.pooled import DEFAULT_LAMBDA, fit_pool, load_pool, rollout_run
+from agent.learn.residual import OPTIONS, ResidualPolicy
 from agent.learn.residual_ppo import ResidualTrainer, load_critic, save_checkpoint
 
 
@@ -51,26 +51,39 @@ def main(argv=None):
     try:
         load_critic(args.critic, policy)
         rows = load_pool(paths, policy.critic)
-        result = fit_pool(rows, seed=args.seed, lam=args.gae_lambda)
+        look = len({rollout_run(path) for path in paths})
+        result = fit_pool(rows, seed=args.seed, lam=args.gae_lambda, look=look)
     except (OSError, KeyError, ValueError, RuntimeError) as error:
         parser.error(str(error))
+    print("Contrasts target the overlap population, weighted by the harmonic assignment information "
+          "of teacher and option. Intervals use attempt totals.")
     print("Option | Stratum | Choices | Option/teacher draws | Attempts | Reward (95% CI) | % max HP-equivalent (95% CI)")
     for (option, label), effect in result["effects"].items():
         print(f"{option} | {label} | {effect['choices']} | {effect['trials']}/{effect['teacher_trials']} | "
               f"{effect['groups']} | {_format_result(effect, 1)} | {_format_result(effect, 10)}")
-    print(f"GAE lambda {args.gae_lambda} | fold ridge penalties {result['penalties']}")
+    print(f"GAE lambda {args.gae_lambda} | session count {look} | scheduled looks 4, 8, 12")
     print(f"Rescue deaths charged at step-limit handoff: {rows.rescue_death.sum()}")
-    for unit in ("choice", "room"):
-        value = result[f"{unit}_value"]
-        print(f"Held-attempt gain per {unit} ({value['groups']} attempts), "
+    for title, key in (("GAE", "room_value"), ("lambda 1", "observed_value")):
+        value = result[key]
+        print(f"Held-attempt gain per learner room, {title} ({value['groups']} attempts), "
               f"reward {_format_result(value, 1)}, % max HP-equivalent {_format_result(value, 10)}")
+    for (arm, option), (bad, count) in sorted(rows.diagnostics.items(), key=str):
+        label = "all options" if option is None else OPTIONS[option]
+        print(f"Unusable visits | {arm} | {label} | {bad}/{count} ({bad/count:.1%})")
+    if result["agreement"] is not None:
+        print("Refit shares:", dict(zip(OPTIONS, result["refit_shares"], strict=True)))
+        print("Fold majority shares:", dict(zip(OPTIONS, result["majority_shares"], strict=True)))
+        print("Candidate shares:", dict(zip(OPTIONS, result["consensus_shares"], strict=True)))
+        print(f"Refit and fold majority action agreement: {result['agreement']:.1%}")
     print("Room estimates sum single-choice gains under logged continuation. Reward includes more than HP.")
     if result["scorer"] is None:
-        print("No positive lower bound for both estimates. Keep the prior and collect more data. Output left untouched.")
+        print("Offline candidate screen did not pass at a scheduled look. Output left untouched.")
         return 0
     policy.pooled = result["scorer"]
+    policy.pooled.provenance["inputs"] = sorted({str(path.resolve()) for path in paths})
+    policy.pooled.provenance["critic"] = str(args.critic.resolve())
     save_checkpoint(args.out, ResidualTrainer(policy, seed=args.seed))
-    print(f"Saved exact pooled scorer to {args.out}")
+    print(f"Saved candidate to {args.out}. Only live randomised evaluation against the teacher can show improvement.")
     return 0
 
 

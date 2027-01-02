@@ -259,7 +259,7 @@ def load_checkpoint(path: Path, device="cpu"):
     if "pooled" in payload:
         from .residual_score import PooledScorer
 
-        trainer.policy.pooled = PooledScorer(**payload["pooled"])
+        trainer.policy.pooled = PooledScorer.from_payload(payload["pooled"])
     trainer.optimizer.load_state_dict(payload["optimizer"])
     trainer.updates = payload["updates"]
     trainer.sampling.set_state(payload["sampling"])
